@@ -1,5 +1,7 @@
 // Transcription history: every meeting saved to the signed-in account, grouped by day, with a
 // short readable preview of each transcript. Read-only except for Delete (with confirmation).
+// Saved transcripts can be exported as plain text: one meeting from its card, or every meeting
+// in the account at once (Export all). Files are built on this device; nothing else is sent.
 //
 // Follows the local session like the other pages: on sign-out or an account switch the list is
 // cleared and in-flight loads are discarded (each load carries the generation it started in).
@@ -85,7 +87,13 @@ function buildCard(item) {
   del.setAttribute('aria-label', `Delete meeting ${heading.title}`);
   del.append(svg('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>'));
   del.addEventListener('click', () => removeMeeting(item, del));
-  actions.append(open, askAi, del);
+  const dl = el('button', 'btn small ghost');
+  dl.type = 'button';
+  dl.title = 'Download this transcript as a .txt file';
+  dl.setAttribute('aria-label', `Download meeting ${heading.title} as a text file`);
+  dl.append(svg('<path d="M12 4v12"/><path d="m6 10 6 6 6-6"/><path d="M4 20h16"/>'), '.txt');
+  dl.addEventListener('click', () => downloadMeeting(item, dl));
+  actions.append(open, askAi, dl, del);
 
   const preview = el('div', 'preview');
   preview.append(el('span', 'skeleton'), el('span', 'skeleton'));
@@ -225,6 +233,101 @@ async function removeMeeting(item, button) {
     if (myGen !== gen) return;
     setError(`Couldn't delete the meeting. ${friendly(e)}`);
     button.disabled = false;
+  }
+}
+
+// ---- Export saved transcripts as .txt ----
+const EXPORT_CONCURRENCY = 3;
+let exporting = false;
+
+function exportStatus(msg, kind = '') {
+  const s = $('export-status');
+  s.textContent = msg || '';
+  s.className = `notice${kind ? ` ${kind}` : ''}`;
+  s.hidden = !msg;
+}
+
+// The whole saved transcript of one meeting as text. A transcript too long to load completely
+// is exported with what loaded and says so in its header, never passed off as complete.
+async function meetingText(m, uid) {
+  const { items, complete } = await api.listAllSegments(m.id, { expectUid: uid });
+  const note = complete ? '' : 'Incomplete: this transcript is too long to export completely; only the first part is included.';
+  return { text: F.transcriptText(m, items, { note }), complete };
+}
+
+async function downloadMeeting(item, button) {
+  const myGen = gen;
+  const user = currentUser;
+  if (!user) return;
+  button.disabled = true;
+  try {
+    const { text, complete } = await meetingText(item.m, user.uid);
+    if (myGen !== gen) return;
+    F.downloadText(F.exportFileName(item.heading.title, item.created), F.exportFile([text]));
+    exportStatus(complete ? '' : `${item.heading.title}: only the first part of this long transcript was exported.`, complete ? '' : 'warn');
+  } catch (e) {
+    if (myGen !== gen || e.code === 'account_changed') return;
+    exportStatus(`Couldn't export the transcript. ${friendly(e)}`, 'error');
+  } finally {
+    button.disabled = false;
+  }
+}
+
+// Every meeting in the account (not only the pages loaded so far), newest first, in one file.
+async function exportAll() {
+  if (exporting) return;
+  const myGen = gen;
+  const user = currentUser;
+  if (!user) return;
+  const stale = () => myGen !== gen;
+  exporting = true;
+  $('export-all').disabled = true;
+  try {
+    exportStatus('Finding your meetings…');
+    const all = [];
+    let next;
+    do {
+      const r = await api.listMeetings(next, { expectUid: user.uid });
+      if (stale()) return;
+      all.push(...r.items);
+      next = r.next;
+    } while (next);
+    if (!all.length) { exportStatus('There are no saved meetings to export.'); return; }
+
+    const texts = new Array(all.length);
+    const failed = [];
+    let partial = 0;
+    let done = 0;
+    let at = 0;
+    const worker = async () => {
+      while (at < all.length) {
+        const i = at++;
+        try {
+          const r = await meetingText(all[i], user.uid);
+          texts[i] = r.text;
+          if (!r.complete) partial += 1;
+        } catch (e) {
+          if (e.code === 'account_changed') throw e;
+          failed.push(F.meetingHeading(all[i]).title);
+        }
+        done += 1;
+        if (!stale()) exportStatus(`Exporting transcripts… ${done} of ${all.length}`);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(EXPORT_CONCURRENCY, all.length) }, worker));
+    if (stale()) return;
+    const parts = texts.filter(Boolean);
+    if (!parts.length) { exportStatus(`Couldn't export any transcripts. Try again in a moment.`, 'error'); return; }
+    F.downloadText(F.exportFileName(`${parts.length} meeting${parts.length === 1 ? '' : 's'}`, new Date()), F.exportFile(parts));
+    const notes = [];
+    if (partial) notes.push(`${partial} long transcript${partial === 1 ? ' was' : 's were'} only partly included (marked in the file)`);
+    if (failed.length) notes.push(`couldn't load ${failed.length === 1 ? `"${failed[0]}"` : `${failed.length} meetings`}; try again to include ${failed.length === 1 ? 'it' : 'them'}`);
+    exportStatus(`Exported ${parts.length} meeting${parts.length === 1 ? '' : 's'}.${notes.length ? ` Note: ${notes.join('; ')}.` : ''}`, notes.length ? 'warn' : 'ok');
+  } catch (e) {
+    if (stale() || e.code === 'account_changed') return;
+    exportStatus(`Couldn't export your meetings. ${friendly(e)}`, 'error');
+  } finally {
+    if (!stale()) { exporting = false; $('export-all').disabled = false; }
   }
 }
 
@@ -379,6 +482,7 @@ $('doc-file').addEventListener('change', (ev) => {
 });
 
 $('search').addEventListener('input', applySearch);
+$('export-all').addEventListener('click', exportAll);
 $('more').addEventListener('click', () => load({ more: true }));
 $('sign-in').addEventListener('click', () => {
   chrome.windows.create({ url: chrome.runtime.getURL('auth.html'), type: 'popup', width: 380, height: 640 });
@@ -393,6 +497,7 @@ auth.onAuthStateChanged((user) => {
   $('groups').replaceChildren();
   $('search').value = '';
   setError(null);
+  exporting = false; $('export-all').disabled = false; exportStatus('');
   $('nav-who').textContent = user ? (user.email || user.displayName || '') : '';
   docs = []; $('doc-list').replaceChildren(); $('doc-empty').hidden = true; docStatus('');
   $('context-docs').hidden = !user;

@@ -74,7 +74,9 @@
     "*://teams.microsoft.com/*",
     "*://teams.live.com/*",
     "*://teams.cloud.microsoft/*",
-    "*://gov.teams.microsoft.us/*"
+    "*://gov.teams.microsoft.us/*",
+    "*://*.upwork.com/nx/meeting/*",
+    "*://*.upwork.com/nx/UVM_*"
    ],
    "css": [
     "content.css"
@@ -104,7 +106,9 @@
     "*://teams.microsoft.com/*",
     "*://teams.live.com/*",
     "*://teams.cloud.microsoft/*",
-    "*://gov.teams.microsoft.us/*"
+    "*://gov.teams.microsoft.us/*",
+    "*://*.upwork.com/nx/meeting/*",
+    "*://*.upwork.com/nx/UVM_*"
    ],
    "js": [
     "extension-auth/session.js",
@@ -113,6 +117,7 @@
     "extension-auth/panelPrivacy.js",
     "sync/live-detect.js",
     "sync/platforms.js",
+    "sync/upwork-captions.js",
     "sync/content.js",
     "sync/claude-dock.js",
     "sync/assist-dock.js"
@@ -157,7 +162,8 @@
     "*://teams.microsoft.com/*",
     "*://teams.live.com/*",
     "*://teams.cloud.microsoft/*",
-    "*://gov.teams.microsoft.us/*"
+    "*://gov.teams.microsoft.us/*",
+    "*://*.upwork.com/*"
    ]
   }
  ],

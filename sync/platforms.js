@@ -10,7 +10,8 @@
 //               (browser web client only; the desktop app has no captions the extension can read)
 //   msteams     teams.microsoft.com, teams.live.com,   code = id reported by msteams.inline.js
 //               teams.cloud.microsoft (+ gov / MCAS)   ('meeting-id' event), else one per tab
-//   upwork      www.upwork.com/nx/meeting/<id>          code = <id> (Upwork's own video calls)
+//   upwork      www.upwork.com/nx/meeting/<id>[/...]    code = <id> (Upwork's own video calls;
+//                                                       captions: sync/upwork-captions.js)
 //               www.upwork.com/nx/UVM_<id>              code = UVM_<id>
 //               any other upwork.com page is not a meeting (code = null)
 (() => {
@@ -20,9 +21,10 @@
   const MEET_CODE = /^\/(?:meet\/)?([a-z]{3}-[a-z]{4}-[a-z]{3})(?:$|[/?#])/;
   const ZOOM_WC = /^\/wc\/(\d{6,})(?:$|[/?#])/;
   const UPWORK_HOST = /^(?:[a-z0-9-]+\.)?upwork\.com$/;
-  // /nx/meeting/<id> (any id), or /nx/<id> when the id is an Upwork meeting id (UVM_…). Other
-  // /nx/ pages (find-work, messages, proposals, …) are the rest of Upwork, not meetings.
-  const UPWORK_MEETING = /^\/nx\/(?:meeting\/([A-Za-z0-9_-]{4,100})|(UVM_[A-Za-z0-9_-]{4,96}))\/?(?:$|[?#])/i;
+  // /nx/meeting/<id> (any id), or /nx/<id> when the id is an Upwork meeting id (UVM_…), plus any
+  // sub-page of the call (e.g. a lobby step), which is the same meeting. Other /nx/ pages
+  // (find-work, messages, proposals, …) are the rest of Upwork, not meetings.
+  const UPWORK_MEETING = /^\/nx\/(?:meeting\/([A-Za-z0-9_-]{4,100})|(UVM_[A-Za-z0-9_-]{4,96}))(?:\/[^?#]*)?(?:$|[?#])/i;
   const MAX_CODE = 100; // backend limit for meetingCode
 
   const NAMES = { googlemeet: 'Google Meet', zoom: 'Zoom', msteams: 'Microsoft Teams', upwork: 'Upwork' };

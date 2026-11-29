@@ -138,8 +138,13 @@ test('PLATFORM-02: Zoom and Teams get the same scripts, pages and permissions as
   for (const c of meetingEntries) {
     for (const h of MEETING_HOSTS) assert.ok(c.matches.includes(h), `${c.js[0]} runs on ${h}`);
   }
-  assert.deepEqual(meetingEntries[0].matches, meetingEntries[1].matches);
-  assert.deepEqual(meetingEntries[0].matches, meetingEntries[2].matches);
+  // The panel and the sync layer also run on Upwork meeting pages; the page-world adapter
+  // injector does not (Upwork's captions are read from the DOM by sync/upwork-captions.js).
+  const panel = meetingEntries.find((c) => c.js.includes('content.js'));
+  const sync = meetingEntries.find((c) => c.js.includes('sync/content.js'));
+  const rtc = meetingEntries.find((c) => c.js.includes('rtcinjector.js'));
+  assert.deepEqual(panel.matches, sync.matches);
+  assert.deepEqual(panel.matches.filter((m) => !m.includes('upwork.com')), rtc.matches);
   assert.equal(meetingEntries.find((c) => c.js.includes('rtcinjector.js')).run_at, 'document_start', 'adapter hooks must be installed before the meeting app loads');
   for (const h of [...MEETING_HOSTS, '*://*.upwork.com/*']) assert.ok(manifest.host_permissions.includes(h), `host permission ${h}`);
   const war = manifest.web_accessible_resources.find((w) => w.resources.includes('auth.html'));

@@ -83,7 +83,7 @@ After editing extension files, press **Reload** on `chrome://extensions` and ref
 * As a safety net, the static ruleset `rules/block-hosted.json` blocks every request to
   `meetmemo.io` and its subdomains, including page navigations.
 
-### Meeting platforms: Google Meet, Zoom, Microsoft Teams (+ Upwork client calls)
+### Meeting platforms: Google Meet, Zoom, Microsoft Teams, Upwork
 
 The bundled panel (`content.js`) and its page adapters (`googlemeet.inline.js`, `zoom.inline.js`,
 `msteams.inline.js`, injected by `rtcinjector.js`) always supported all three platforms. In the
@@ -104,11 +104,22 @@ happened, and the local sync layer only understood Google Meet URLs. Now:
   redirects `zoom.us/j|s|w/<n>` links to `/wc/<n>/join|start` (previously gated on a hosted
   account setting that never gets set). It is on by default; **Settings → Meeting platforms**
   turns it off.
-* Upwork: client calls started from Upwork Messages run on Zoom (or a shared Meet link) and are
-  captured by those adapters. `sync/upwork.js` (upwork.com only) records which Zoom/Meet links
-  were shared there (just `platform:code` keys, 14 days, at most 200), so those meetings are
-  titled "Upwork client call". Upwork's own built-in video meetings are not captured: they expose
-  no caption stream, and MeetMemo never records audio.
+* Upwork video meetings (`upwork.com/nx/meeting/<id>`, also `/nx/UVM_<id>` and sub-pages):
+  Upwork shows live captions (Uma transcription, controlled by the host) in the meeting page's
+  feed (`ul.transcript-scroller > li.transcript-feed-item`: speaker, clock time, text revised in
+  place). `sync/upwork-captions.js` reads that feed from the DOM (no page-world adapter needed)
+  and emits the same `deviceinfo` / `speech` events as the other adapters. Caption ids are
+  `upw:<time>|<speaker>#<n>`, so a re-rendered feed or a reload updates lines instead of
+  duplicating them. It also exposes `self.MEETMEMO_UPWORK`; two patches in `content.js` (`JL()`
+  and `xf()`) start the panel from it, using the meeting id from the URL, so in-app navigation
+  into or out of a call starts or ends the panel's meeting. The manifest runs the panel and sync
+  layer on Upwork meeting URLs only. For in-app navigation (no page load) `sync/upwork.js`
+  reports the meeting to `sync/upwork-worker.js`, which injects the same scripts. The worker also
+  starts them in meeting tabs that are already open when the extension is installed or updated.
+  Saved meetings carry `platform: upwork` and are titled "Upwork client call".
+* Upwork calls on Zoom or Google Meet: captured by those adapters. `sync/upwork.js` (upwork.com
+  only) records which Zoom/Meet links were shared in Messages (just `platform:code` keys, 14
+  days, at most 200), so those meetings are titled "Upwork client call" too.
 
 ### Local sync (chat excluded)
 
