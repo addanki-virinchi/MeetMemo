@@ -1,0 +1,266 @@
+/* MeetMemo meeting widget theme: dark surface, green accents, 474 x 688 draggable panel.
+ *
+ * Loaded after content.css on every meeting page (manifest content_scripts). The bundled panel
+ * (content.js) tags its frame with mm-* classes; everything here keys off those classes or the
+ * panel root #MeetMemo-content-div, so the host page is never restyled.
+ *
+ * Cascade: content.css puts every Tailwind utility in @layer MeetMemo-utilities with !important.
+ * For !important declarations an EARLIER layer wins, so this file lives in the earlier
+ * MeetMemo-theme layer and marks its component rules !important; the token overrides on
+ * #MeetMemo-content-div simply come after content.css's own MeetMemo-theme tokens.
+ *
+ * The heights below must agree with mmBodyH() in content.js:
+ *   widget = min(688px, 100vh - 24px) = header 56 + tabs 60 + body + toolbar 80
+ */
+
+@layer properties, MeetMemo-theme, MeetMemo-base, MeetMemo-components, MeetMemo-utilities;
+
+@layer MeetMemo-theme {
+
+#MeetMemo-content-div {
+  /* ---- MeetMemo tokens (also inherited by the Claude tab's shadow-DOM widgets) ---- */
+  --mm-font: 'Google Sans', 'Segoe UI', Roboto, system-ui, -apple-system, sans-serif;
+  --mm-bg: #212226;
+  --mm-header: #1b1c1f;
+  --mm-surface: #26282c;
+  --mm-surface-2: #2c2e33;
+  --mm-surface-3: #34363c;
+  --mm-toolbar: #26272b;
+  --mm-border: #34363b;
+  --mm-border-strong: #45484e;
+  --mm-text: #f2f3f5;
+  --mm-text-2: #c4c7cc;
+  --mm-text-3: #8f939a;
+  --mm-green: #66dd95;
+  --mm-green-strong: #4cc47b;
+  --mm-green-deep: #2f8a57;
+  --mm-green-tint: rgba(102, 221, 149, 0.12);
+  --mm-green-line: rgba(102, 221, 149, 0.6);
+  --mm-orange: #f5a524;
+  --mm-claude: #d97757;
+  --mm-danger: #ff8a7a;
+  --mm-radius-lg: 16px;
+  --mm-radius: 12px;
+  --mm-radius-sm: 10px;
+  --mm-widget-h: min(688px, calc(100vh - 24px));
+  --mm-header-h: 56px;
+  --mm-tabs-h: 60px;
+  --mm-toolbar-h: 80px;
+
+  /* ---- re-point the bundle's own tokens at the MeetMemo palette ---- */
+  --color-brand: var(--mm-green-deep);
+  --color-brand-hover: #37a066;
+  --color-brand-focus: var(--mm-green);
+  --color-surface: var(--mm-bg);
+  --color-surface-elevated: var(--mm-surface);
+  --color-surface-raised: var(--mm-surface-2);
+  --color-surface-hover: var(--mm-surface-2);
+  --color-surface-subtle: var(--mm-border);
+  --color-content-primary: var(--mm-text);
+  --color-content-secondary: var(--mm-text-2);
+  --color-content-muted: var(--mm-text-2);
+  --color-content-subtle: var(--mm-text-3);
+  --color-accent-success: var(--mm-green-strong);
+}
+
+/* ---------------- frame ---------------- */
+.mm-widget {
+  font-family: var(--mm-font) !important;
+  background: var(--mm-bg) !important;
+  border: 1px solid var(--mm-border) !important;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.35) !important;
+  color: var(--mm-text) !important;
+}
+.mm-widget.mm-floating { border-radius: 22px !important; }
+.mm-widget-inner { width: 474px !important; max-width: calc(100vw - 16px) !important; }
+.mm-widget-col { display: flex !important; flex-direction: column !important; }
+.mm-main-float {
+  height: calc(var(--mm-widget-h) - var(--mm-header-h)) !important;
+  border-radius: 0 0 22px 22px !important;
+}
+.mm-main { background: var(--mm-bg) !important; display: flex !important; flex-direction: column !important; }
+/* The views fill whatever lies between the tabs and the toolbar. CSS, not the bundle's pixel
+   heights, decides: those are computed at render time and go stale when the window resizes. */
+.mm-main > .mm-claude,
+.mm-main > .mm-transcript,
+.mm-main > #MeetMemo-notes-container {
+  flex: 1 1 0 !important;
+  height: auto !important;
+  min-height: 0 !important;
+}
+.mm-transcript { display: flex !important; flex-direction: column !important; }
+.mm-transcript-scroll { flex: 1 1 0 !important; min-height: 0 !important; padding: 0 6px !important; }
+
+/* ---------------- header ---------------- */
+.mm-header {
+  height: var(--mm-header-h) !important;
+  box-sizing: border-box !important;
+  padding: 0 12px 0 18px !important;
+  justify-content: center !important;
+  background: var(--mm-header) !important;
+  border-bottom: 1px solid var(--mm-border) !important;
+  box-shadow: none !important;
+  cursor: grab !important;
+}
+.mm-widget.mm-floating .mm-header { border-radius: 22px 22px 0 0 !important; }
+.mm-header:active { cursor: grabbing !important; }
+.mm-grip {
+  position: absolute !important;
+  top: 9px !important;
+  left: 50% !important;
+  width: 30px !important;
+  height: 8px !important;
+  margin-left: -15px !important;
+  background: radial-gradient(circle, #7d8189 1.3px, transparent 1.7px) 0 0 / 6px 4px !important;
+  opacity: 0.9 !important;
+  pointer-events: none !important;
+}
+.mm-brand-row { width: 100% !important; }
+.mm-brand { display: inline-flex !important; align-items: center !important; gap: 8px !important; flex: none !important; }
+.mm-brand-mark { display: block !important; flex: none !important; }
+.mm-brand-name { font: 700 19px/1 var(--mm-font) !important; letter-spacing: -0.01em !important; color: var(--mm-text) !important; white-space: nowrap !important; }
+.mm-header-actions { gap: 2px !important; }
+.mm-header-actions button {
+  width: 32px !important;
+  height: 32px !important;
+  border-radius: 9px !important;
+  color: #d3d5d9 !important;
+}
+.mm-header-actions button:hover { background: var(--mm-surface-2) !important; }
+.mm-header-actions svg { width: 19px !important; height: 19px !important; }
+.mm-header-actions svg path[fill="#B9BBBE"], .mm-header-actions svg[fill="#B9BBBE"] { fill: #d3d5d9 !important; }
+
+/* ---------------- tabs: Transcript | Claude | Notes ---------------- */
+.mm-tabs-wrap { height: var(--mm-tabs-h) !important; box-sizing: border-box !important; padding: 8px 14px !important; flex: none !important; }
+.mm-tabs {
+  display: flex !important;
+  gap: 4px !important;
+  height: 44px !important;
+  box-sizing: border-box !important;
+  padding: 3px !important;
+  background: var(--mm-surface) !important;
+  border: 1px solid var(--mm-border) !important;
+  border-radius: 14px !important;
+}
+.mm-tabs > * { flex: 1 1 0 !important; min-width: 0 !important; display: flex !important; }
+.mm-tab {
+  flex: 1 1 0 !important;
+  min-width: 0 !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 8px !important;
+  margin: 0 !important;
+  padding: 0 8px !important;
+  border: 1px solid transparent !important;
+  border-radius: 11px !important;
+  background: transparent !important;
+  color: var(--mm-text-2) !important;
+  font: 600 14px/1 var(--mm-font) !important;
+  cursor: pointer !important;
+  transition: background 0.15s, color 0.15s, border-color 0.15s !important;
+}
+.mm-tab:hover { background: var(--mm-surface-2) !important; color: var(--mm-text) !important; }
+.mm-tab.is-active {
+  background: var(--mm-green-tint) !important;
+  border-color: rgba(102, 221, 149, 0.45) !important;
+  color: var(--mm-green) !important;
+}
+.mm-tab:focus-visible { outline: 2px solid var(--mm-green) !important; outline-offset: 1px !important; }
+.mm-tab-icon { width: 18px !important; height: 18px !important; flex: none !important; color: currentColor !important; }
+.mm-tab-label { white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; }
+
+/* ---------------- toolbar ---------------- */
+.mm-toolbar {
+  height: var(--mm-toolbar-h) !important;
+  box-sizing: border-box !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-evenly !important;
+  padding: 0 14px !important;
+  flex: none !important;
+  margin-top: auto !important;
+  background: var(--mm-toolbar) !important;
+  border-top: 1px solid var(--mm-border) !important;
+}
+.mm-main-float .mm-toolbar { border-radius: 0 0 22px 22px !important; }
+.mm-toolbar .rounded-\[50\%\] {
+  margin: 0 !important;
+  width: 56px !important;
+  height: 56px !important;
+  border: 1px solid var(--mm-border) !important;
+  background: #1d1e21 !important;
+  box-shadow: none !important;
+  transition: background 0.15s, transform 0.1s !important;
+}
+.mm-toolbar .rounded-\[50\%\]:hover { background: var(--mm-surface-3) !important; }
+.mm-toolbar .rounded-\[50\%\]:active { transform: scale(0.96) !important; }
+.mm-toolbar .size-\[50px\] { width: 54px !important; height: 54px !important; }
+
+/* ---------------- transcript + notes ---------------- */
+#MeetMemo-notes-container { padding: 4px 14px 10px !important; }
+#MeetMemo-notes-container textarea {
+  background: var(--mm-surface) !important;
+  border: 1px solid var(--mm-border) !important;
+  border-radius: var(--mm-radius) !important;
+  padding: 12px 14px !important;
+  color: var(--mm-text) !important;
+  font: 14px/1.55 var(--mm-font) !important;
+}
+#MeetMemo-notes-container textarea:focus { border-color: var(--mm-green-line) !important; outline: none !important; }
+
+/* ---------------- Claude tab ---------------- */
+.mm-claude { background: var(--mm-bg) !important; }
+.mm-claude-scroll {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  overscroll-behavior: contain !important;
+  padding: 0 8px 8px 14px !important;
+  scrollbar-gutter: stable !important;
+  scrollbar-width: thin !important;
+  scrollbar-color: #4a4d53 transparent !important;
+}
+.mm-assist-host { display: block !important; }
+.mm-prev-meeting { margin-top: 10px !important; }
+.mm-chat { padding: 12px 0 4px !important; }
+.mm-chat-loading { display: flex !important; justify-content: center !important; padding: 14px 0 !important; }
+.mm-composer { padding: 8px 14px 4px !important; background: var(--mm-bg) !important; }
+.mm-composer .mb-1\.5 { margin-bottom: 0 !important; }
+textarea.mm-input {
+  display: block !important;
+  box-sizing: border-box !important;
+  width: 100% !important;
+  height: 48px !important;
+  min-height: 48px !important;
+  padding: 13px 56px 13px 16px !important;
+  border: 1px solid var(--mm-border-strong) !important;
+  border-radius: 14px !important;
+  background: var(--mm-surface-2) !important;
+  color: var(--mm-text) !important;
+  font: 15px/20px var(--mm-font) !important;
+  box-shadow: none !important;
+  overflow-y: auto !important;
+}
+textarea.mm-input::placeholder { color: var(--mm-text-3) !important; }
+textarea.mm-input:focus-visible { border-color: var(--mm-green-line) !important; --tw-ring-shadow: 0 0 #0000 !important; outline: none !important; }
+.mm-composer .mm-send {
+  top: 6px !important;
+  right: 6px !important;
+  bottom: auto !important;
+  width: 36px !important;
+  height: 36px !important;
+  min-width: 0 !important;
+  padding: 0 !important;
+  border-radius: 10px !important;
+  background: var(--mm-green) !important;
+  color: #0e2a19 !important;
+  opacity: 0.45 !important;
+}
+.mm-composer .mm-send.is-ready { opacity: 1 !important; }
+.mm-composer .mm-send.is-ready:hover { background: #7fe7a8 !important; }
+.mm-composer .top-2.right-2 { top: 10px !important; right: 48px !important; }
+.mm-private { margin: 6px 0 0 !important; color: var(--mm-text-3) !important; font-size: 12px !important; line-height: 16px !important; }
+
+} /* @layer MeetMemo-theme */

@@ -79,7 +79,8 @@
     "*://*.upwork.com/nx/UVM_*"
    ],
    "css": [
-    "content.css"
+    "content.css",
+    "ui/widget-theme.css"
    ],
    "js": [
     "content.js"

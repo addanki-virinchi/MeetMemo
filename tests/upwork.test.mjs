@@ -211,7 +211,7 @@ test('UPWORK-03: in-app navigation into a meeting starts the same scripts the ma
   const sync = w.manifest.content_scripts.find((c) => c.js.includes('sync/upwork-captions.js'));
   assert.deepEqual(w.calls, [
     ['js', 9, 'probe'],
-    ['css', 9, ['content.css']],
+    ['css', 9, ['content.css', 'ui/widget-theme.css']],
     ['js', 9, sync.js],
     ['js', 9, ['content.js']],
   ]);

@@ -370,8 +370,26 @@ test('ROUTE-01: bundle bridge anchors are present exactly once', () => {
   const manifest = JSON.parse(read('manifest.json'));
   const sync = manifest.content_scripts.find((c) => c.js.includes('sync/content.js'));
   assert.deepEqual(sync.js, ['extension-auth/session.js', 'extension-auth/localBridge.js', 'extension-auth/links.js', 'extension-auth/panelPrivacy.js', 'sync/live-detect.js', 'sync/platforms.js', 'sync/upwork-captions.js', 'sync/content.js', 'sync/claude-dock.js', 'sync/assist-dock.js']);
-  // The Claude tab, its switch and the answer feed live in the panel's tab bar (sync/claude-dock.js).
-  once(content, 'vi.default.createElement("span",{"data-meetmemo-claude-toggle":"",className:"flex shrink-0 items-center"})');
+  // Three equal tabs (Transcript | Claude | Notes). The Claude switch moved from the tab bar into the
+  // Claude tab's controls row: sync/assist-dock.js hands its host to sync/claude-dock.js.
+  assert.equal(content.split('data-meetmemo-claude-toggle').length - 1, 0, 'no toggle placeholder left in the tab bar');
+  once(content, 'className:"mm-tabs",role:"tablist"');
+  once(content, 'onClick:()=>{mmD(Iw("Notes")),t("LiveTranscript"),G("Change meeting content tab",{tab:"Notes"})}');
+  once(content, 'onClick:()=>{mmD(Iw("Transcript")),m({},"LiveTranscript")}');
+  once(content, 'ie.default.createElement("div",{className:"mm-claude-scroll"},ie.default.createElement(uNe,{onQuickPrompt:Je})');
+  assert.equal(content.split('createElement(yRe,').length - 1, 0, 'Notes is a top-level tab, not a sub-tab');
+  assert.match(read('sync/assist-dock.js'), /self\.MEETMEMO_CLAUDE_DOCK\?\.mountToggle\(toggleHost\)/);
+  assert.match(read('sync/claude-dock.js'), /self\.MEETMEMO_CLAUDE_DOCK = \{\s*mountToggle\(host\)/);
+  // Dragging starts from the header (grip + logo), so scrollbars and transcript text stay usable.
+  once(content, 'BNe.default,{nodeRef:p,handle:".mm-header",cancel:');
+  // Views fill the space between tabs and toolbar via CSS, so a window resize can't leave a gap.
+  once(content, 'Iv.default.createElement("div",{className:"mm-transcript",style:{position:"relative"}}');
+  // The widget keeps its 474 x 688 size: mmBodyH (content.js) and ui/widget-theme.css must agree.
+  once(content, '"mm-widget-inner box-content h-auto w-[474px]"');
+  once(content, 'var mmBodyH=()=>Math.max(200,(_n()?window.innerHeight-108:Math.min(688,window.innerHeight-24)-56)-60-80)');
+  const theme = read('ui/widget-theme.css');
+  for (const rule of ['--mm-widget-h: min(688px, calc(100vh - 24px));', '--mm-header-h: 56px;', '--mm-tabs-h: 60px;', '--mm-toolbar-h: 80px;']) assert.ok(theme.includes(rule), rule);
+  assert.ok(manifest.content_scripts.some((c) => c.css?.join() === 'content.css,ui/widget-theme.css'), 'theme loads after content.css');
   once(content, 'Iv.default.createElement("div",{"data-meetmemo-claude-feed":""})');
   assert.equal(content.split('defaultMessage:"Claude"').length - 1, 3, 'tab, minimised button and its tooltip say Claude');
   assert.equal(content.split('MeetMemo AI').length - 1, 0, 'no outdated assistant name left in the panel');
