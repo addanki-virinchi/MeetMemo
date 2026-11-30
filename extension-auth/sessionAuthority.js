@@ -12,6 +12,7 @@
   const MSG = 'meetmemo-auth';
   const REFRESH_MARGIN_MS = 60_000;
   const REQUEST_TIMEOUT_MS = 60_000; // a sleeping free-tier host can take ~50 s to wake up
+  const GOOGLE_CLIENT_KEY = 'meetmemo_google_client_id'; // public OAuth client id, cached
 
   const fail = (code, message, status) => Object.assign(new Error(message), { code, status });
 
@@ -40,16 +41,56 @@
       return data;
     }
 
+    // Fetches the Google OAuth client id from the backend and caches it locally. A non-2xx or
+    // "google disabled" answer clears the cache; a network failure/timeout leaves it alone.
+    let configFetch = null;
+    function fetchGoogleClientId() {
+      if (configFetch) return configFetch;
+      configFetch = (async () => {
+        const cfgRes = await fetchImpl(`${baseUrl}/v1/auth/config`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+        const cfg = await cfgRes.json().catch(() => ({}));
+        if (!cfgRes.ok || !cfg.google || !cfg.googleClientId) {
+          await storage.remove(GOOGLE_CLIENT_KEY);
+          throw fail('provider_disabled', 'Google sign-in is not configured on the server');
+        }
+        await storage.set({ [GOOGLE_CLIENT_KEY]: cfg.googleClientId });
+        return cfg.googleClientId;
+      })().finally(() => { configFetch = null; });
+      return configFetch;
+    }
+
+    // Primes the client-id cache and wakes a sleeping backend before the user clicks
+    // "Continue with Google" (called when the signed-out popup opens). Never throws.
+    function prefetchGoogleConfig() {
+      return fetchGoogleClientId().then(() => true, () => false);
+    }
+
     // Google sign-in. Runs here (not in the popup) because the popup closes as soon as the
     // Google window takes focus, which would abandon the flow half-way. Flow: Google OAuth
     // (implicit, id_token) via chrome.identity -> backend /v1/auth/google -> Firebase session.
     // The OAuth client id comes from the backend (/v1/auth/config), so rotating or moving it
     // is an environment-variable change on the server, never an extension release.
+    // Speed: the backend may be asleep (~50 s cold start on Render free). With a cached client
+    // id the Google window opens at once, and the config refresh runs alongside it, waking the
+    // backend while the user picks an account, so the /v1/auth/google exchange is fast too.
     async function googleSignIn() {
       if (!identity?.launchWebAuthFlow) throw fail('unsupported', 'Google sign-in is not available in this browser');
-      const cfgRes = await fetchImpl(`${baseUrl}/v1/auth/config`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
-      const cfg = await cfgRes.json().catch(() => ({}));
-      if (!cfgRes.ok || !cfg.google || !cfg.googleClientId) throw fail('provider_disabled', 'Google sign-in is not configured on the server');
+      const cached = (await storage.get(GOOGLE_CLIENT_KEY))[GOOGLE_CLIENT_KEY];
+      const fresh = fetchGoogleClientId();
+      fresh.catch(() => {}); // with a cached id the refresh is best-effort
+      const clientId = cached || await fresh;
+      try {
+        return await runGoogleFlow(clientId);
+      } catch (err) {
+        // A stale cached client id (rotated on the server) fails here; drop it so the next
+        // attempt uses the server's current value.
+        if (cached && err.code !== 'cancelled') await storage.remove(GOOGLE_CLIENT_KEY);
+        throw err;
+      }
+    }
+
+    async function runGoogleFlow(clientId) {
+      const cfg = { googleClientId: clientId };
       const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
       const params = new URLSearchParams({
         client_id: cfg.googleClientId,
@@ -174,7 +215,7 @@
     async function getUser() { return toUser(await read()); }
 
     return {
-      commitLogin, googleSignIn, signOut, setProfileState, getAuth, getUser,
+      commitLogin, googleSignIn, prefetchGoogleConfig, signOut, setProfileState, getAuth, getUser,
       onChange(cb) { listeners.add(cb); return () => listeners.delete(cb); },
     };
   }
@@ -197,6 +238,7 @@
         const ops = {
           commitLogin: () => authority.commitLogin(msg.session),
           googleSignIn: () => authority.googleSignIn(),
+          prefetchGoogleConfig: () => authority.prefetchGoogleConfig(),
           signOut: () => authority.signOut(),
           getAuth: () => authority.getAuth({ forceRefresh: !!msg.forceRefresh }),
           setProfileState: () => authority.setProfileState(msg.sid, msg.state, msg.message),

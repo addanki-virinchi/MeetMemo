@@ -269,7 +269,9 @@ $('google-signin').addEventListener('click', async () => {
   }
 });
 $('sign-out').addEventListener('click', () => auth.signOut().catch((e) => alert(friendlyError(e))));
-const openPage = (name) => chrome.tabs.create({ url: chrome.runtime.getURL(`${name}.html`) });
+// Opened by the service worker so a popup shown in an incognito window still opens the page
+// (in a regular window: Chrome blocks extension pages in incognito tabs, see sync/worker.js).
+const openPage = (name) => chrome.runtime.sendMessage({ type: 'meetmemo-open', target: 'page', page: name }).catch(() => {});
 $('open-options').addEventListener('click', () => openPage('settings'));
 $('open-help').addEventListener('click', () => openPage('help'));
 $('open-privacy').addEventListener('click', () => openPage('privacy'));
@@ -289,7 +291,12 @@ auth.onAuthStateChanged((user) => {
   }
   currentUser = user;
   if (user) renderSignedIn(user, identityChanged);
-  else { setMode(mode); show('signed-out'); }
+  else {
+    setMode(mode);
+    show('signed-out');
+    // Wake the backend and cache the Google client id while the user reads the form.
+    auth.prefetchGoogleConfig();
+  }
 });
 
 checkBackend();

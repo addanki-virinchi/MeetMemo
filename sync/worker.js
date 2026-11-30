@@ -361,7 +361,21 @@
   const pageUrl = (p) => chrome.runtime.getURL(p);
   const openSignIn = () => chrome.windows.create({ url: pageUrl('auth.html'), type: 'popup', width: 380, height: 640 });
   const OWN_PAGES = ['history', 'settings', 'help', 'privacy'];
-  const openTab = (url, tab) => chrome.tabs.create({ url, ...(tab ? { index: tab.index + 1, windowId: tab.windowId } : {}) });
+  // The extension runs in Chrome's default "spanning" incognito mode, in which Chrome refuses to
+  // load the extension's own pages in an incognito tab ("This page has been blocked by Chrome").
+  // A request from an incognito meeting tab therefore opens the page in a regular window; the
+  // data is the same (one extension process, one chrome.storage).
+  async function openTab(url, tab) {
+    if (tab && !tab.incognito) return chrome.tabs.create({ url, index: tab.index + 1, windowId: tab.windowId });
+    if (!tab) {
+      const last = await chrome.windows.getLastFocused?.().catch(() => null);
+      if (!last?.incognito) return chrome.tabs.create({ url });
+    }
+    const regular = (await chrome.windows.getAll?.({ windowTypes: ['normal'] }).catch(() => []) || []).find((w) => !w.incognito);
+    if (!regular) return chrome.windows.create({ url, incognito: false, focused: true });
+    await chrome.windows.update?.(regular.id, { focused: true }).catch(() => {});
+    return chrome.tabs.create({ url, windowId: regular.id });
+  }
 
   async function openTranscript(meeting, tab, { ask = false } = {}) {
     const user = await authority.getUser();
