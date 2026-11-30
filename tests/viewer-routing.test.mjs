@@ -384,8 +384,18 @@ test('ROUTE-01: bundle bridge anchors are present exactly once', () => {
   assert.equal(content.split('createElement(yRe,').length - 1, 0, 'no Notes sub-tab either');
   assert.match(read('sync/assist-dock.js'), /self\.MEETMEMO_CLAUDE_DOCK\?\.mountToggle\(toggleHost\)/);
   assert.match(read('sync/claude-dock.js'), /self\.MEETMEMO_CLAUDE_DOCK = \{\s*mountToggle\(host\)/);
-  // Dragging starts from the header (grip + logo), so scrollbars and transcript text stay usable.
-  once(content, 'BNe.default,{nodeRef:p,handle:".mm-header",cancel:');
+  // Dragging starts from the header or the toolbar's empty space, so scrollbars and transcript
+  // text stay usable; buttons and other controls never start a drag.
+  once(content, 'BNe.default,{nodeRef:p,handle:".mm-header, .mm-toolbar",cancel:"#MeetMemo-notes-container, #MeetMemo-ai-chat-input, .lang-debug-panel, button, a, input, textarea, select, [role=button], [role=menu], [role=dialog], .cursor-pointer"}');
+  // The header's arrow collapses the widget to its header and expands it again; the body stays
+  // mounted (CSS folds it away) so transcription keeps running.
+  once(content, '"mm-floating",mmCol&&"mm-collapsed")');
+  once(content, 'createElement(Pke,{mmCollapsed:mmCol,onMmCollapse:mmToggleCol,');
+  once(content, '"aria-label":mmC?"Expand widget":"Collapse widget","aria-expanded":!mmC,onClick:mmT||e}');
+  assert.ok(read('ui/widget-theme.css').includes('.mm-widget.mm-collapsed .mm-widget-col > .mm-main'), 'collapsed body CSS');
+  // Ask me anything: voice input fills the box; questions are answered in the widget.
+  once(content, 'ie.default.createElement(mmMic,{value:r,onText:i}),ie.default.createElement(Fv,{entryMethod:"custom_user_prompt"');
+  once(content, 'if(self.MEETMEMO_ASSIST){self.MEETMEMO_ASSIST.ask(r)&&i("");return}');
   // Views fill the space between tabs and toolbar via CSS, so a window resize can't leave a gap.
   once(content, 'Iv.default.createElement("div",{className:"mm-transcript",style:{position:"relative"}}');
   // The widget keeps its 430 x 688 size: mmBodyH (content.js) and ui/widget-theme.css must agree.

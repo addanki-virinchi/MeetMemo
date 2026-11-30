@@ -781,7 +781,16 @@
     schedule();
   }
 
-  self.MEETMEMO_ASSIST = { ask: (question) => { ask(question); return true; }, close: closeAnswer };
+  // Returns false when the question was not taken (empty, or another answer is still running), so
+  // the panel keeps the typed or spoken text in the input instead of clearing it.
+  self.MEETMEMO_ASSIST = {
+    ask: (question) => {
+      if (busy || !String(question || '').trim()) return false;
+      ask(question);
+      return true;
+    },
+    close: closeAnswer,
+  };
 
   if (document.documentElement) start();
   else document.addEventListener('readystatechange', start, { once: true });

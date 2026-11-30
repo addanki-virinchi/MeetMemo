@@ -128,6 +128,33 @@
 .mm-header-actions button:hover { background: var(--mm-surface-2) !important; }
 .mm-header-actions svg { width: 19px !important; height: 19px !important; }
 .mm-header-actions svg path[fill="#B9BBBE"], .mm-header-actions svg[fill="#B9BBBE"] { fill: #d3d5d9 !important; }
+/* The header and the toolbar's empty space drag the widget; their controls never do. */
+.mm-header button, .mm-header a, .mm-toolbar .cursor-pointer, .mm-toolbar button { cursor: pointer !important; }
+.mm-toolbar { cursor: grab !important; }
+.mm-toolbar:active { cursor: grabbing !important; }
+.mm-header-actions .mm-collapse-btn svg { width: 20px !important; height: 20px !important; }
+
+/* ---------------- collapsed: only the header shows ----------------
+   The body stays mounted (transcription and answers keep running); it only folds away. */
+.mm-widget .mm-widget-col > .mm-main,
+.mm-widget .mm-widget-col > .select-text {
+  overflow: hidden !important;
+  max-height: 100vh !important;
+  opacity: 1 !important;
+  transition: max-height 0.24s ease, opacity 0.18s ease, visibility 0s linear 0s !important;
+}
+.mm-widget.mm-collapsed .mm-widget-col > .mm-main,
+.mm-widget.mm-collapsed .mm-widget-col > .select-text {
+  max-height: 0 !important;
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+  transition: max-height 0.24s ease, opacity 0.18s ease, visibility 0s linear 0.24s !important;
+}
+.mm-widget.mm-floating.mm-collapsed .mm-header { border-radius: 22px !important; border-bottom-color: transparent !important; }
+@media (prefers-reduced-motion: reduce) {
+  .mm-widget .mm-widget-col > .mm-main, .mm-widget .mm-widget-col > .select-text { transition: none !important; }
+}
 
 /* ---------------- tabs: Transcript | Claude ---------------- */
 .mm-tabs-wrap { height: var(--mm-tabs-h) !important; box-sizing: border-box !important; padding: 8px 14px !important; flex: none !important; }
@@ -253,7 +280,56 @@ textarea.mm-input:focus-visible { border-color: var(--mm-green-line) !important;
 }
 .mm-composer .mm-send.is-ready { opacity: 1 !important; }
 .mm-composer .mm-send.is-ready:hover { background: #7fe7a8 !important; }
-.mm-composer .top-2.right-2 { top: 10px !important; right: 48px !important; }
+.mm-composer .top-2.right-2 { top: 10px !important; right: 88px !important; }
+
+/* Voice input: mic button left of Send, plus a status/error line above the input. */
+.mm-composer textarea.mm-input { padding-right: 92px !important; }
+.mm-composer .mm-mic {
+  position: absolute !important;
+  top: 6px !important;
+  right: 46px !important;
+  z-index: 1 !important;
+  display: grid !important;
+  place-items: center !important;
+  width: 36px !important;
+  height: 36px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 10px !important;
+  background: transparent !important;
+  color: var(--mm-text-2) !important;
+  cursor: pointer !important;
+  transition: background 0.15s, color 0.15s !important;
+}
+.mm-composer .mm-mic:hover { background: var(--mm-surface-3) !important; color: var(--mm-text) !important; }
+.mm-composer .mm-mic:focus-visible { outline: 2px solid var(--mm-green) !important; outline-offset: 1px !important; }
+.mm-composer .mm-mic svg { width: 18px !important; height: 18px !important; }
+.mm-composer .mm-mic.is-on {
+  background: var(--mm-green-tint) !important;
+  color: var(--mm-green) !important;
+  animation: mm-mic-pulse 1.4s ease-out infinite !important;
+}
+@keyframes mm-mic-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(102, 221, 149, 0.45); }
+  100% { box-shadow: 0 0 0 8px rgba(102, 221, 149, 0); }
+}
+.mm-composer .mm-mic-note {
+  position: absolute !important;
+  left: 4px !important;
+  right: 4px !important;
+  bottom: calc(100% + 6px) !important;
+  z-index: 2 !important;
+  padding: 6px 10px !important;
+  border: 1px solid var(--mm-border-strong) !important;
+  border-radius: 10px !important;
+  background: var(--mm-surface-2) !important;
+  color: var(--mm-text-2) !important;
+  font: 12.5px/16px var(--mm-font) !important;
+  pointer-events: none !important;
+}
+.mm-composer .mm-mic-note.is-error { color: var(--mm-danger) !important; border-color: rgba(255, 138, 122, 0.45) !important; }
+@media (prefers-reduced-motion: reduce) { .mm-composer .mm-mic.is-on { animation: none !important; } }
 .mm-private { margin: 6px 0 0 !important; color: var(--mm-text-3) !important; font-size: 12px !important; line-height: 16px !important; }
 
 } /* @layer MeetMemo-theme */
