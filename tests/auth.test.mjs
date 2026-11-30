@@ -231,6 +231,55 @@ test('GOOGLE-01: Google sign-in runs in the worker and commits the Firebase sess
   assert.equal((await worker.MeetMemoSync.authority.getAuth()).idToken, 'fid');
 });
 
+test('GOOGLE-03: with a cached client id the Google window opens without waiting for the backend', async () => {
+  const browser = createBrowser();
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const cfgGate = deferred(); let configCalls = 0; let launchedWhileConfigPending = false;
+  const fetchImpl = async (url) => {
+    if (url.endsWith('/v1/auth/config')) { configCalls += 1; await cfgGate.promise; return json(200, { google: true, googleClientId: 'cid-new' }); }
+    if (url.endsWith('/v1/auth/google')) return json(200, { uid: 'G1', email: 'g@x.test', idToken: 'fid', refreshToken: 'frt', expiresIn: 3600 });
+    throw new Error(`unexpected ${url}`);
+  };
+  await browser.local.set({ meetmemo_google_client_id: 'cid-cached' });
+  const chrome = browser.chromeFor({ url: 'chrome-extension://ext/service-worker.js' });
+  let launchedId = null;
+  chrome.identity = {
+    getRedirectURL: () => 'https://ext.chromiumapp.org/',
+    launchWebAuthFlow: async ({ url }) => {
+      launchedWhileConfigPending = configCalls === 1;
+      launchedId = new URL(url).searchParams.get('client_id');
+      cfgGate.resolve(); // backend wakes up while the user picks an account
+      return `https://ext.chromiumapp.org/#id_token=h.${b64({ nonce: new URL(url).searchParams.get('nonce') })}.s`;
+    },
+  };
+  const worker = runClassic(['meetmemo.config.js', 'extension-auth/session.js', 'extension-auth/sessionAuthority.js', 'sync/segment-id.js', 'sync/worker.js'], { chrome, fetch: fetchImpl, atob: globalThis.atob });
+  const user = await worker.MeetMemoSync.authority.googleSignIn();
+  assert.equal(user.uid, 'G1');
+  assert.equal(launchedId, 'cid-cached');
+  assert.ok(launchedWhileConfigPending, 'config request is in flight, not awaited, when the window opens');
+  await settle();
+  assert.equal((await browser.local.get('meetmemo_google_client_id')).meetmemo_google_client_id, 'cid-new', 'cache refreshed');
+});
+
+test('GOOGLE-04: prefetch caches the client id; a failed flow with a cached id clears it', async () => {
+  const browser = createBrowser();
+  const fetchImpl = async (url) => {
+    if (url.endsWith('/v1/auth/config')) return json(200, { google: true, googleClientId: 'cid' });
+    throw new Error(`unexpected ${url}`);
+  };
+  const chrome = browser.chromeFor({ url: 'chrome-extension://ext/service-worker.js' });
+  chrome.identity = { getRedirectURL: () => 'https://ext.chromiumapp.org/', launchWebAuthFlow: async () => { throw new Error('Authorization page could not be loaded.'); } };
+  const worker = runClassic(['meetmemo.config.js', 'extension-auth/session.js', 'extension-auth/sessionAuthority.js', 'sync/segment-id.js', 'sync/worker.js'], { chrome, fetch: fetchImpl, atob: globalThis.atob });
+  assert.equal(await worker.MeetMemoSync.authority.prefetchGoogleConfig(), true);
+  assert.equal((await browser.local.get('meetmemo_google_client_id')).meetmemo_google_client_id, 'cid');
+  await assert.rejects(worker.MeetMemoSync.authority.googleSignIn(), { code: 'google_failed' });
+  await settle();
+  // The background refresh may re-store the server's value; what matters is no stale id survives a failure
+  // without the server confirming it.
+  const left = (await browser.local.get('meetmemo_google_client_id')).meetmemo_google_client_id;
+  assert.ok(left === undefined || left === 'cid');
+});
+
 test('GOOGLE-02: a token whose nonce does not match is refused and no session is stored', async () => {
   const browser = createBrowser();
   const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');

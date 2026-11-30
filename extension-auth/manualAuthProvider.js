@@ -59,6 +59,8 @@ export function createManualAuthProvider({ baseUrl, chromeApi = self.chrome, fet
     },
     // Runs inside the service worker; resolves once the Google window is done.
     signInWithGoogle: () => call('googleSignIn'),
+    // Warms the backend and caches the Google client id so the Google window opens instantly.
+    prefetchGoogleConfig: () => call('prefetchGoogleConfig').catch(() => false),
     signOut: () => call('signOut'),
     // Token for the current session, refreshed centrally when close to expiry.
     async getIdToken(forceRefresh = false) {

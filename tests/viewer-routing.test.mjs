@@ -335,6 +335,35 @@ test('ROUTE-01: worker opens the right page for each panel action', async () => 
   assert.equal(browser.opened.length, before, 'unknown pages are ignored');
 });
 
+test('ROUTE-03: pages requested from an incognito tab or window open in a regular window', async () => {
+  const browser = createBrowser();
+  const swChrome = browser.chromeFor({ url: 'chrome-extension://ext/service-worker.js' });
+  let windows = [{ id: 9, incognito: true }, { id: 2, incognito: false }];
+  let lastFocused = { id: 9, incognito: true };
+  swChrome.windows.getAll = async () => windows;
+  swChrome.windows.getLastFocused = async () => lastFocused;
+  swChrome.windows.update = async () => ({});
+  runClassic(['meetmemo.config.js', 'extension-auth/session.js', 'extension-auth/sessionAuthority.js', 'sync/segment-id.js', 'sync/worker.js'],
+    { chrome: swChrome, fetch: async () => { throw new TypeError('offline'); } });
+  const incognitoTab = browser.chromeFor({ url: 'https://meet.google.com/abc-defg-hij', tab: { id: 3, index: 4, windowId: 9, incognito: true } });
+  await incognitoTab.runtime.sendMessage({ type: 'meetmemo-open', target: 'page', page: 'settings' });
+  await settle(20);
+  assert.deepEqual(browser.opened.at(-1), { kind: 'tab', url: 'chrome-extension://ext/settings.html', windowId: 2 }, 'existing regular window');
+  // The popup (no tab) shown in an incognito window behaves the same.
+  const popup = browser.chromeFor({ url: 'chrome-extension://ext/auth.html' });
+  await popup.runtime.sendMessage({ type: 'meetmemo-open', target: 'page', page: 'help' });
+  await settle(20);
+  assert.deepEqual(browser.opened.at(-1), { kind: 'tab', url: 'chrome-extension://ext/help.html', windowId: 2 });
+  windows = [{ id: 9, incognito: true }];
+  await incognitoTab.runtime.sendMessage({ type: 'meetmemo-open', target: 'page', page: 'history' });
+  await settle(20);
+  assert.deepEqual(browser.opened.at(-1), { kind: 'window', url: 'chrome-extension://ext/history.html', incognito: false, focused: true }, 'no regular window: create one');
+  lastFocused = { id: 2, incognito: false };
+  await popup.runtime.sendMessage({ type: 'meetmemo-open', target: 'page', page: 'privacy' });
+  await settle(20);
+  assert.deepEqual(browser.opened.at(-1), { kind: 'tab', url: 'chrome-extension://ext/privacy.html' }, 'regular popup: current window');
+});
+
 test('ROUTE-01: bundle bridge anchors are present exactly once', () => {
   const content = read('content.js');
   const options = read('options.js');
