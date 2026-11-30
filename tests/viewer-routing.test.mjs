@@ -530,3 +530,19 @@ test('AUTH-01: local bridge hook hides sign-in prompts only while a local accoun
   await settle();
   assert.equal(L.showSignIn(React, true), true, 'logout restores the prompt without reload');
 });
+
+test('BUNDLE-01: every component content.js renders is declared (a hand edit must not drop one)', () => {
+  // A missing component throws a ReferenceError during render. React then unmounts the whole
+  // meeting widget, so it never appears even though the content script loaded fine. This happened
+  // when the logo swap also deleted the toolbar icons declared next to it (FA, yNe, vNe, SNe, LY).
+  const content = read('content.js');
+  const ID = '[A-Za-z_$][A-Za-z0-9_$]*';
+  const used = new Set([...content.matchAll(new RegExp('[.]createElement[(](' + ID + ')[,)]', 'g'))].map((m) => m[1]));
+  const rest = content.replace(new RegExp('[.]createElement[(]' + ID, 'g'), '.createElement(_');
+  const esc = (n) => n.replace(/[$]/g, '[$]');
+  const declared = (n) => new RegExp(
+    '(?:^|[^A-Za-z0-9_$.])' + esc(n) + '=(?!=)|function[*]? *' + esc(n) + ' *[(]|class ' + esc(n) + '[ {]|[({,] *' + esc(n) + ' *[,)}=]|[.][.][.]' + esc(n) + '[,)]',
+  ).test(rest);
+  assert.ok(used.size > 100, 'found the rendered components');
+  assert.deepEqual([...used].filter((n) => !declared(n)), []);
+});
