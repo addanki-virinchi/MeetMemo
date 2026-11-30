@@ -11,7 +11,9 @@
 //   Close the Conversation   a natural line that moves the call toward a next step
 //
 // The answer appears directly under the action that asked for it; the other actions shrink to a
-// single line while an answer is shown. Requests go to the service worker
+// single line while an answer is shown. Each action has an up/down arrow (the same chevron as the
+// widget's own collapse button) that folds it to its title and hides its answer; running the
+// action unfolds it again. Requests go to the service worker
 // (sync/assist-worker.js) over the "meetmemo-assist" port with this tab's newest caption lines;
 // the worker adds the account's token, and the backend adds the uploaded context documents.
 // The Auto switch (live answers) belongs to sync/claude-dock.js; this script only hosts it.
@@ -176,6 +178,20 @@
     .card.compact small { display: none; }
     .card.compact b { font-size: 14px; }
 
+    /* ---- per-action collapse arrow (same chevron as the widget header's collapse button) ---- */
+    .head { position: relative; }
+    .head .card { padding-inline-end: 48px; }
+    .fold { position: absolute; top: 50%; right: 8px; z-index: 1; display: grid; place-items: center;
+      width: 30px; height: 30px; padding: 0; transform: translateY(-50%); border: 0; border-radius: 8px;
+      background: none; color: var(--t2); cursor: pointer; transition: background .12s, color .12s; }
+    .fold:hover { background: var(--s3); color: var(--t1); }
+    .fold svg { width: 18px; height: 18px; }
+    .card.folded { min-height: 46px; padding-block: 6px; }
+    .card.folded .tile { width: 32px; height: 32px; border-radius: 9px; }
+    .card.folded .tile svg { width: 16px; height: 16px; }
+    .card.folded small { display: none; }
+    .card.folded b { font-size: 14px; }
+
     /* ---- the selected action and its answer ---- */
     .group { display: grid; gap: 8px; scroll-margin-top: 48px; }
     .group.open { padding: 0 0 8px; border-radius: 16px; background: #232428; }
@@ -226,12 +242,13 @@
 
     @media (prefers-reduced-motion: reduce) {
       .skeleton i, .spinner { animation: none; }
-      .card, .tile { transition: none; }
+      .card, .tile, .fold { transition: none; }
     }
   `;
 
   const ICONS = {
     chev: '<path d="m6 9 6 6 6-6"/>',
+    up: '<path d="m6 15 6-6 6 6"/>',
     doc: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/>',
     check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
     sparkle: '<path d="M12 2.5c.5 4.8 2.7 7 7.5 7.5-4.8.5-7 2.7-7.5 7.5-.5-4.8-2.7-7-7.5-7.5 4.8-.5 7-2.7 7.5-7.5z" fill="currentColor" stroke="none"/>',
@@ -275,6 +292,7 @@
   let token = 0; // bumped when an answer is closed, so a late result does not reopen it
   let current = null; // { action, at, data } | { action, at, error } | { action, at, loading: true }
   let expanded = false; // the answer fills the tab
+  const folded = new Set(); // action ids collapsed with their up/down arrow
   let docs = null; // { active, total } | null when unknown
   let docsAt = 0;
   const mounts = new Set(); // { host, root, update, reveal }
@@ -359,6 +377,7 @@
 
   async function run(action) {
     if (busy) return;
+    folded.delete(action); // asking an action shows its answer
     const ctx = meetingState();
     if (!ctx) { current = { action, at: Date.now(), error: { code: 'no_meeting' } }; render(); reveal(); return; }
     busy = action;
@@ -437,6 +456,16 @@
     expanded = false;
     const ctx = meetingState();
     if (ctx) { ctx.st.last = null; ctx.st.threadId = null; }
+    render();
+  }
+
+  // The up/down arrow on an action: fold it to its title (and hide its answer), or unfold it.
+  function toggleFold(action) {
+    if (folded.has(action)) folded.delete(action);
+    else {
+      folded.add(action);
+      if (current?.action === action) expanded = false; // nothing left to fill the tab with
+    }
     render();
   }
 
@@ -560,9 +589,13 @@
       const state = el('span', 'state');
       card.append(tile, txt, state);
       card.addEventListener('click', () => run(a.id));
-      group.append(card);
+      const fold = button('fold');
+      fold.addEventListener('click', () => toggleFold(a.id));
+      const head = el('div', 'head');
+      head.append(card, fold);
+      group.append(head);
       cards.append(group);
-      return { id: a.id, group, card, state };
+      return { id: a.id, label: a.label, group, card, state, fold };
     });
 
     const response = el('div', 'response');
@@ -669,14 +702,22 @@
         g.card.setAttribute('aria-busy', String(busy === g.id));
         g.card.setAttribute('aria-pressed', String(selected));
         g.card.classList.toggle('selected', selected);
+        const isFolded = folded.has(g.id);
         g.card.classList.toggle('compact', open && !selected);
-        g.group.classList.toggle('open', selected);
+        g.card.classList.toggle('folded', isFolded);
+        g.group.classList.toggle('open', selected && !isFolded);
+        g.fold.replaceChildren(svg(isFolded ? ICONS.chev : ICONS.up, 2.4));
+        const foldLabel = `${isFolded ? 'Expand' : 'Collapse'} ${g.label}`;
+        g.fold.title = foldLabel;
+        g.fold.setAttribute('aria-label', foldLabel);
+        g.fold.setAttribute('aria-expanded', String(!isFolded));
         const ok = selected && !loading && !current.error;
         g.state.classList.toggle('ok', ok);
         g.state.replaceChildren(...(loading ? [el('span', 'spinner')] : ok ? [svg(ICONS.check, 2.6)] : []));
         if (selected && response.parentNode !== g.group) g.group.append(response);
       }
-      response.hidden = !open;
+      response.hidden = !open || (!asking && folded.has(current.action));
+      wrap.classList.toggle('expanded', open && expanded && !response.hidden);
       if (!open) return;
 
       const d = current.data;

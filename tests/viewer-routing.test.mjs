@@ -416,6 +416,12 @@ test('ROUTE-01: bundle bridge anchors are present exactly once', () => {
   const war = manifest.web_accessible_resources.find((w) => w.resources.includes('auth.html'));
   for (const p of ['history.html', 'settings.html', 'help.html', 'privacy.html']) assert.ok(war.resources.includes(p), p);
   assert.match(read('options.html'), /extension-auth\/links\.js"><\/script>\s*<script src="\/options\.js">/);
+  // The leftover bundled popup (popup.html) signs in and links through the same local routing,
+  // never to app.MeetMemo.io.
+  const popup = read('popup.js');
+  once(popup, 'function vte(e){if(self.MEETMEMO_LINKS)return self.MEETMEMO_LINKS.signIn(e);');
+  once(popup, 'function qi(e){return self.MEETMEMO_LINKS?self.MEETMEMO_LINKS.appUrl(e):');
+  assert.match(read('popup.html'), /extension-auth\/links\.js"><\/script>\s*<script src="\/popup\.js">/);
   // Besides the meeting platforms (and Upwork), only the Render API is a host permission;
   // hosted MeetMemo hosts are blocked, never allowed.
   const PLATFORM_HOST = /meet\.google\.com|zoom\.us|teams\.|upwork\.com/;
