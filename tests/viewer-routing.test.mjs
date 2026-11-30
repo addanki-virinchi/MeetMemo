@@ -354,7 +354,9 @@ test('ROUTE-01: bundle bridge anchors are present exactly once', () => {
   once(content, 'u?.mustSignUp?Ln.default.createElement(self.MEETMEMO_LOCAL_AUTH?self.MEETMEMO_LOCAL_AUTH.hostedPrompt(Ln.default):Ln.default.Fragment,null,Ln.default.createElement(NY,null)):null');
   assert.equal(content.split('createElement(X7,null)').length - 1, 1, 'X7 mounted only behind the gate');
   assert.equal(content.split('createElement(NY,null)').length - 1, 1, 'NY mounted only behind the gate');
-  assert.equal(content.split('self.MEETMEMO_LINKS.signIn("ask-ai"):n($L());return}').length - 1, 2);
+  assert.equal(content.split('self.MEETMEMO_LINKS.signIn("ask-ai"):n($L());return}').length - 1, 1, 'quick prompts still open Ask Meet Memo');
+  // "Ask me anything" is answered inside the widget (sync/assist-dock.js), not on another page.
+  once(content, 'self.MEETMEMO_LOCAL_AUTH?.isSignedIn()&&self.MEETMEMO_ASSIST?(self.MEETMEMO_ASSIST.ask(r),i("")):n($L());return}');
   assert.equal(content.split('n($L());return}').length - 1, 2, 'no ungated Ask AI relogin trigger');
   // No unrouted navigation to the hosted MeetMemo domains.
   once(content, 'var YP=self.MEETMEMO_LINKS?self.MEETMEMO_LINKS.appUrl("/help"):');
@@ -386,11 +388,14 @@ test('ROUTE-01: bundle bridge anchors are present exactly once', () => {
   once(content, 'BNe.default,{nodeRef:p,handle:".mm-header",cancel:');
   // Views fill the space between tabs and toolbar via CSS, so a window resize can't leave a gap.
   once(content, 'Iv.default.createElement("div",{className:"mm-transcript",style:{position:"relative"}}');
-  // The widget keeps its 474 x 688 size: mmBodyH (content.js) and ui/widget-theme.css must agree.
-  once(content, '"mm-widget-inner box-content h-auto w-[474px]"');
-  once(content, 'var mmBodyH=()=>Math.max(200,(_n()?window.innerHeight-108:Math.min(688,window.innerHeight-24)-56)-60-80)');
+  // The widget keeps its 430 x 688 size: mmBodyH (content.js) and ui/widget-theme.css must agree.
+  once(content, '"mm-widget-inner box-content h-auto w-[430px]"');
+  assert.ok(read('ui/widget-theme.css').includes('.mm-widget-inner { width: 430px !important;'), 'CSS width matches');
+  // Share opens this meeting's saved transcript (MEETMEMO_LINKS), never the hosted share menu.
+  once(content, 'ee=()=>(G("Transcript Sharing Started",{source:fv,team_id:n?.team?.id}),Za("share-button"),!1)');
+  once(content, 'var mmBodyH=()=>Math.max(200,(_n()?window.innerHeight-108:Math.min(688,window.innerHeight-24)-56)-60-66)');
   const theme = read('ui/widget-theme.css');
-  for (const rule of ['--mm-widget-h: min(688px, calc(100vh - 24px));', '--mm-header-h: 56px;', '--mm-tabs-h: 60px;', '--mm-toolbar-h: 80px;']) assert.ok(theme.includes(rule), rule);
+  for (const rule of ['--mm-widget-h: min(688px, calc(100vh - 24px));', '--mm-header-h: 56px;', '--mm-tabs-h: 60px;', '--mm-toolbar-h: 66px;']) assert.ok(theme.includes(rule), rule);
   assert.ok(manifest.content_scripts.some((c) => c.css?.join() === 'content.css,ui/widget-theme.css'), 'theme loads after content.css');
   once(content, 'Iv.default.createElement("div",{"data-meetmemo-claude-feed":""})');
   assert.equal(content.split('defaultMessage:"Claude"').length - 1, 3, 'tab, minimised button and its tooltip say Claude');

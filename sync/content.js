@@ -293,6 +293,11 @@
         .slice(-max);
     },
     userName: () => selfName,
+    // Hand every captured line to the durable queue (bounded wait); the Claude tab's
+    // "Ask me anything" (sync/assist-dock.js) calls this so the answer sees the latest lines.
+    async flush() {
+      if (meetingCode()) await flushAll(OPEN_FLUSH_TIMEOUT_MS);
+    },
     async openTranscript({ ask = false } = {}) {
       const code = meetingCode();
       if (code) await flushAll(OPEN_FLUSH_TIMEOUT_MS);

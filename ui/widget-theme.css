@@ -1,4 +1,4 @@
-/* MeetMemo meeting widget theme: dark surface, green accents, 474 x 688 draggable panel.
+/* MeetMemo meeting widget theme: dark surface, green accents, 430 x 688 draggable panel.
  *
  * Loaded after content.css on every meeting page (manifest content_scripts). The bundled panel
  * (content.js) tags its frame with mm-* classes; everything here keys off those classes or the
@@ -10,7 +10,7 @@
  * #MeetMemo-content-div simply come after content.css's own MeetMemo-theme tokens.
  *
  * The heights below must agree with mmBodyH() in content.js:
- *   widget = min(688px, 100vh - 24px) = header 56 + tabs 60 + body + toolbar 80
+ *   widget = min(688px, 100vh - 24px) = header 56 + tabs 60 + body + toolbar 66
  */
 
 @layer properties, MeetMemo-theme, MeetMemo-base, MeetMemo-components, MeetMemo-utilities;
@@ -45,7 +45,7 @@
   --mm-widget-h: min(688px, calc(100vh - 24px));
   --mm-header-h: 56px;
   --mm-tabs-h: 60px;
-  --mm-toolbar-h: 80px;
+  --mm-toolbar-h: 66px;
 
   /* ---- re-point the bundle's own tokens at the MeetMemo palette ---- */
   --color-brand: var(--mm-green-deep);
@@ -72,7 +72,7 @@
   color: var(--mm-text) !important;
 }
 .mm-widget.mm-floating { border-radius: 22px !important; }
-.mm-widget-inner { width: 474px !important; max-width: calc(100vw - 16px) !important; }
+.mm-widget-inner { width: 430px !important; max-width: calc(100vw - 16px) !important; }
 .mm-widget-col { display: flex !important; flex-direction: column !important; }
 .mm-main-float {
   height: calc(var(--mm-widget-h) - var(--mm-header-h)) !important;
@@ -185,8 +185,8 @@
 .mm-main-float .mm-toolbar { border-radius: 0 0 22px 22px !important; }
 .mm-toolbar .rounded-\[50\%\] {
   margin: 0 !important;
-  width: 56px !important;
-  height: 56px !important;
+  width: 40px !important;
+  height: 40px !important;
   border: 1px solid var(--mm-border) !important;
   background: #1d1e21 !important;
   box-shadow: none !important;
@@ -194,7 +194,13 @@
 }
 .mm-toolbar .rounded-\[50\%\]:hover { background: var(--mm-surface-3) !important; }
 .mm-toolbar .rounded-\[50\%\]:active { transform: scale(0.96) !important; }
-.mm-toolbar .size-\[50px\] { width: 54px !important; height: 54px !important; }
+.mm-toolbar .size-\[50px\] { width: 38px !important; height: 38px !important; }
+/* Smaller glyphs inside the round toolbar buttons (Share, Screenshot, Pause, ...). */
+.mm-toolbar .rounded-\[50\%\] svg { width: 18px !important; height: 18px !important; }
+
+/* Nothing in the narrower panel is clipped: long labels wrap instead of running out of view. */
+.mm-widget .mm-private { flex-wrap: wrap !important; text-align: center !important; padding-inline: 10px !important; }
+.mm-widget .mm-tab-label { overflow: visible !important; text-overflow: clip !important; }
 
 /* ---------------- Claude tab ---------------- */
 .mm-claude { background: var(--mm-bg) !important; }

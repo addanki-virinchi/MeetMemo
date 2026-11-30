@@ -15,6 +15,10 @@
 // (sync/assist-worker.js) over the "meetmemo-assist" port with this tab's newest caption lines;
 // the worker adds the account's token, and the backend adds the uploaded context documents.
 // The Auto switch (live answers) belongs to sync/claude-dock.js; this script only hosts it.
+//
+// "Ask me anything" (the bundled panel's input, content.js) calls self.MEETMEMO_ASSIST.ask():
+// the question is answered here, above the actions, instead of opening another page. Every
+// answer has a close (X) button that returns the tab to the actions.
 (() => {
   const PORT_NAME = 'meetmemo-assist';
   const HOST_SEL = '[data-meetmemo-assist]';
@@ -44,6 +48,7 @@
     },
   ];
   const byId = Object.fromEntries(ACTIONS.map((a) => [a.id, a]));
+  byId.ask = { id: 'ask', label: 'Ask', result: 'Answer' };
 
   // Model picker (shared with the live answers and Ask Meet Memo through meetmemo_prefs).
   const PREFS_KEY = 'meetmemo_prefs';
@@ -78,6 +83,10 @@
     route_not_found: 'This MeetMemo server is out of date. Deploy the latest backend to use these actions.',
     not_found: 'This meeting is no longer in your account.',
     internal_error: 'The MeetMemo server hit an error. Try again in a moment.',
+    no_transcript: 'Nothing from this meeting is saved yet. Ask again once a few captions have come in.',
+    transcript_too_long: 'This transcript is too long for Claude to read in one go.',
+    stream_cut: 'The connection dropped before the answer finished. Try again.',
+    empty_question: 'Type a question first.',
   };
 
   // Colours come from the panel's --mm-* tokens (ui/widget-theme.css); custom properties inherit
@@ -98,8 +107,8 @@
     svg { display: block; flex: none; }
 
     /* ---- controls row (stays visible while the area scrolls) ---- */
-    .bar { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 5px;
-      height: 44px; margin: 0 -2px; padding: 0 2px; background: var(--bg); }
+    .bar { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 5px;
+      min-height: 44px; margin: 0 -2px; padding: 6px 2px; background: var(--bg); }
     .menuwrap { position: relative; display: flex; min-width: 0; }
     .scope { display: flex; align-items: center; gap: 3px; padding: 6px 3px; border: 0; border-radius: 8px;
       background: none; color: var(--t1); font-weight: 600; font-size: 14px; white-space: nowrap; cursor: pointer; }
@@ -110,7 +119,7 @@
       border: 1px solid var(--b2); border-radius: 10px; background: var(--s2); color: var(--t1);
       font-size: 12px; white-space: nowrap; cursor: pointer; transition: background .12s, border-color .12s; }
     .chip:hover { background: var(--s3); }
-    .chip span { overflow: hidden; text-overflow: ellipsis; }
+    .chip span { overflow: visible; }
     .chip svg { width: 14px; height: 14px; color: var(--t2); }
     .docs { flex: 0 1 auto; }
     .pick b { font-weight: 600; }
@@ -139,7 +148,7 @@
 
     /* ---- action cards ---- */
     .cards { display: grid; gap: 8px; padding: 2px 0 6px; }
-    .card { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 60px; padding: 8px 14px;
+    .card { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 60px; padding: 8px 12px;
       text-align: left; background: var(--s1); border: 1px solid var(--b2); border-radius: 14px; cursor: pointer;
       transition: background .12s, border-color .12s, min-height .15s, padding .15s; }
     .card:hover:not(:disabled) { background: #2b2d32; }
@@ -149,8 +158,8 @@
       background: var(--s3); color: var(--t1); transition: width .15s, height .15s; }
     .tile svg { width: 20px; height: 20px; }
     .txt { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
-    .txt b { font-size: 15.5px; font-weight: 600; color: var(--t1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .txt small { font-size: 13px; color: var(--t2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .txt b { font-size: 15px; font-weight: 600; color: var(--t1); line-height: 1.3; overflow-wrap: anywhere; }
+    .txt small { font-size: 12.5px; color: var(--t2); line-height: 1.35; overflow-wrap: anywhere; }
     .state { display: grid; place-items: center; width: 26px; height: 26px; flex: none; border-radius: 50%; }
     .card.selected { background: linear-gradient(0deg, var(--g-tint), var(--g-tint)), var(--s1);
       border-color: var(--g-line); box-shadow: 0 0 0 1px var(--g-line) inset; }
@@ -178,8 +187,15 @@
     .response.failed { border-color: rgba(255,138,122,.45); }
     .label { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; color: var(--t2); font-size: 13px; font-weight: 500; }
     .label svg { width: 15px; height: 15px; color: var(--g); }
-    .label time { margin-inline-start: auto; color: var(--t3); font-size: 11.5px; font-weight: 400; white-space: nowrap;
-      overflow: hidden; text-overflow: ellipsis; }
+    .label { flex-wrap: wrap; }
+    .label time { margin-inline-start: auto; color: var(--t3); font-size: 11.5px; font-weight: 400; }
+    .x { display: grid; place-items: center; width: 26px; height: 26px; flex: none; margin: -3px -8px -3px 2px; padding: 0;
+      border: 0; border-radius: 7px; background: none; color: var(--t2); cursor: pointer; }
+    .x:hover { background: var(--s3); color: var(--t1); }
+    .x svg { width: 15px; height: 15px; color: currentColor; }
+    .askgroup { display: grid; gap: 8px; scroll-margin-top: 48px; padding: 8px 0; border-radius: 16px; background: #232428; }
+    .askgroup .response::before { display: none; }
+    .q.ask { font-style: normal; color: var(--t1); font-weight: 500; font-size: 13.5px; }
     .q { margin: 0 0 6px; color: var(--t2); font-size: 12.5px; font-style: italic; }
     .text { margin: 0; color: var(--t1); font-size: 15px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
     .text.muted { color: var(--t2); font-size: 13.5px; }
@@ -205,6 +221,7 @@
 
     /* ---- expanded answer: the rest of the tab steps aside ---- */
     .wrap.expanded .bar, .wrap.expanded .card:not(.selected) { display: none; }
+    .wrap.asking .card { display: none; }
     .wrap.expanded .text { font-size: 16px; line-height: 1.6; }
 
     @media (prefers-reduced-motion: reduce) {
@@ -224,6 +241,7 @@
     expand: '<path d="M14 4h6v6"/><path d="m20 4-7 7"/><path d="M10 20H4v-6"/><path d="m4 20 7-7"/>',
     collapse: '<path d="M4 14h6v6"/><path d="m10 14-7 7"/><path d="M20 10h-6V4"/><path d="m14 10 7-7"/>',
     alert: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5h.01"/>',
+    close: '<path d="M6 6l12 12M18 6 6 18"/>',
   };
 
   const el = (tag, cls, text) => {
@@ -247,11 +265,14 @@
     return b;
   };
   const chev = () => { const s = svg(ICONS.chev, 2.2); s.classList.add('chev'); return s; };
+  // Ask answers mark transcript citations as [[cite:N]]; the widget shows plain text.
+  const stripCites = (t) => String(t || '').replace(/\s?\[\[cite:\d+\]\]/g, '');
   const clock = (ts) => { try { return new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); } catch { return ''; } };
 
   // ---- state (module-wide, so a re-mounted placeholder shows the same thing) ----
   const meetings = new Map(); // sessionId -> { previous: [{action, text}], last }
   let busy = null; // action id in flight
+  let token = 0; // bumped when an answer is closed, so a late result does not reopen it
   let current = null; // { action, at, data } | { action, at, error } | { action, at, loading: true }
   let expanded = false; // the answer fills the tab
   let docs = null; // { active, total } | null when unknown
@@ -290,6 +311,7 @@
   let dead = false;
   let seq = 0;
   const waiting = new Map(); // reqId -> resolve
+  const progressFns = new Map(); // reqId -> streamed-text callback (ask only)
   function connect() {
     if (port || dead) return port;
     try {
@@ -299,6 +321,8 @@
       return null;
     }
     port.onMessage.addListener((msg) => {
+      if (msg?.type === 'progress') { progressFns.get(msg.reqId)?.(msg.text); return; }
+      progressFns.delete(msg?.reqId);
       const done = waiting.get(msg?.reqId);
       if (!done) return;
       waiting.delete(msg.reqId);
@@ -312,12 +336,13 @@
     });
     return port;
   }
-  function request(msg) {
+  function request(msg, onProgress) {
     return new Promise((resolve) => {
       const p = connect();
       if (!p) { resolve({ ok: false, error: { code: 'reload' } }); return; }
       const reqId = ++seq;
       waiting.set(reqId, resolve);
+      if (onProgress) progressFns.set(reqId, onProgress);
       try { p.postMessage({ ...msg, reqId }); } catch { waiting.delete(reqId); resolve({ ok: false, error: { code: 'network' } }); }
     });
   }
@@ -337,6 +362,7 @@
     const ctx = meetingState();
     if (!ctx) { current = { action, at: Date.now(), error: { code: 'no_meeting' } }; render(); reveal(); return; }
     busy = action;
+    const mine = ++token;
     const asked = { model: choice.model, effort: choice.effort };
     current = { action, at: Date.now(), loading: true, ...asked };
     render();
@@ -350,6 +376,7 @@
       previous: ctx.st.previous,
     });
     busy = null;
+    if (mine !== token) { render(); return; } // closed while answering
     if (r.ok) {
       current = { action, at: Date.now(), data: r.data, ...asked };
       const said = r.data.text && !(action === 'answer' && r.data.found === false);
@@ -364,6 +391,53 @@
     ctx.st.last = current;
     render();
     reveal();
+  }
+
+  // "Ask me anything": answered in the Claude tab, streamed as it is written. Follow-up
+  // questions continue the same conversation (threadId) until the answer is closed.
+  async function ask(question) {
+    const text = String(question || '').trim();
+    if (!text || busy) return false;
+    const ctx = meetingState();
+    if (!ctx) { current = { action: 'ask', question: text, at: Date.now(), error: { code: 'no_meeting' } }; render(); reveal(); return true; }
+    busy = 'ask';
+    const mine = ++token;
+    const asked = { model: choice.model, effort: choice.effort };
+    current = { action: 'ask', question: text, at: Date.now(), loading: true, partial: '', ...asked };
+    expanded = false;
+    render();
+    reveal();
+    try { await self.MEETMEMO_SYNC?.flush?.(); } catch { /* answer from what is saved */ }
+    const send = (threadId) => request({ type: 'ask', meeting: ctx.meeting, question: text, ...(threadId ? { threadId } : {}) }, (partial) => {
+      if (mine !== token || !current?.loading) return;
+      current.partial = partial;
+      render();
+    });
+    let r = await send(ctx.st.threadId);
+    if (!r.ok && r.error?.code === 'thread_not_found') { ctx.st.threadId = null; r = await send(null); }
+    if (mine !== token) { render(); return true; } // closed while answering
+    busy = null;
+    if (r.ok) {
+      if (r.data.threadId) ctx.st.threadId = r.data.threadId;
+      current = { action: 'ask', question: text, at: Date.now(), data: r.data, ...asked };
+    } else {
+      current = { action: 'ask', question: text, at: Date.now(), error: r.error || { code: 'failed' }, ...asked };
+    }
+    ctx.st.last = current;
+    render();
+    reveal();
+    return true;
+  }
+
+  // The close (X) on an answer: back to the actions. A request still running is ignored.
+  function closeAnswer() {
+    token += 1;
+    busy = null;
+    current = null;
+    expanded = false;
+    const ctx = meetingState();
+    if (ctx) { ctx.st.last = null; ctx.st.threadId = null; }
+    render();
   }
 
   // ---- rendering ----
@@ -496,7 +570,10 @@
     const label = el('p', 'label');
     const labelText = el('span', '', "Claude's Response");
     const labelTime = el('time');
-    label.append(svg(ICONS.sparkle), labelText, labelTime);
+    const closeBtn = button('x', 'Close this answer');
+    closeBtn.append(svg(ICONS.close, 2.2));
+    closeBtn.addEventListener('click', closeAnswer);
+    label.append(svg(ICONS.sparkle), labelText, labelTime, closeBtn);
     const thinking = el('p', 'thinking', 'Claude is reading the conversation…');
     const skeleton = el('div', 'skeleton');
     skeleton.append(el('i'), el('i'), el('i'));
@@ -528,7 +605,11 @@
     const again = button('', 'Ask Claude again');
     const againText = el('span', '', 'Regenerate');
     again.append(svg(ICONS.regen, 1.8), againText);
-    again.addEventListener('click', () => current && run(current.action));
+    again.addEventListener('click', () => {
+      if (!current) return;
+      if (current.action === 'ask') ask(current.question);
+      else run(current.action);
+    });
     const signIn = button('', 'Sign in to MeetMemo');
     signIn.append(el('span', '', 'Sign in'));
     signIn.addEventListener('click', () => self.MEETMEMO_LINKS?.signIn('claude-switch'));
@@ -543,6 +624,9 @@
     foot.append(copy, vr1, again, signIn, vr2, expand);
     response.append(label, thinking, skeleton, q, text, note, error, foot);
 
+    const askGroup = el('div', 'askgroup');
+    askGroup.hidden = true;
+    cards.prepend(askGroup);
     wrap.append(bar, cards);
     root.append(wrap);
     // Mounted once connected: claude-dock drops hosts that are not in the document.
@@ -550,7 +634,7 @@
 
     let revealAt = 0;
     function doReveal() {
-      const g = groups.find((x) => x.id === current?.action);
+      const g = current?.action === 'ask' ? { group: askGroup } : groups.find((x) => x.id === current?.action);
       if (!g || !g.group.isConnected) return;
       // Bring the action's top (and as much of the answer as fits) into view, below the sticky bar.
       const now = Date.now();
@@ -572,7 +656,11 @@
 
       const open = !!current;
       if (!open) expanded = false;
+      const asking = open && current.action === 'ask';
       wrap.classList.toggle('expanded', open && expanded);
+      wrap.classList.toggle('asking', asking);
+      askGroup.hidden = !asking;
+      if (asking && response.parentNode !== askGroup) askGroup.append(response);
       cards.classList.toggle('busy', !!busy);
       for (const g of groups) {
         const selected = open && current.action === g.id;
@@ -596,18 +684,23 @@
       const loading = !!current.loading;
       response.classList.toggle('failed', !!err);
       labelText.textContent = err ? 'Claude couldn’t answer' : `Claude's Response · ${byId[current.action].result}`;
+      thinking.textContent = current.action === 'ask' ? 'Claude is reading the transcript…' : 'Claude is reading the conversation…';
       // Which model and effort produced this result, so answers can be compared.
       const usedModel = current.data?.model || current.model;
       const usedEffort = current.data?.effort || current.effort;
       labelTime.textContent = [clock(current.at), usedModel && modelName(usedModel), usedEffort && effortName(usedEffort)].filter(Boolean).join(' · ');
-      thinking.hidden = !loading;
-      skeleton.hidden = !loading;
+      const partial = loading && current.action === 'ask' && current.partial ? stripCites(current.partial) : '';
+      thinking.hidden = !loading || !!partial;
+      skeleton.hidden = !loading || !!partial;
 
       const noQuestion = d && current.action === 'answer' && d.found === false;
-      q.hidden = !(d && current.action === 'answer' && d.found !== false && d.question);
-      q.textContent = q.hidden ? '' : `“${d.question}”`;
-      text.hidden = !d;
-      text.textContent = d ? d.text : '';
+      const isAsk = current.action === 'ask';
+      q.classList.toggle('ask', isAsk);
+      q.hidden = isAsk ? !current.question : !(d && current.action === 'answer' && d.found !== false && d.question);
+      q.textContent = q.hidden ? '' : isAsk ? current.question : `“${d.question}”`;
+      const shown = d ? (isAsk ? stripCites(d.text) : d.text) : partial;
+      text.hidden = !shown;
+      text.textContent = shown || '';
       text.classList.toggle('muted', !!noQuestion);
 
       note.replaceChildren();
@@ -687,6 +780,8 @@
     document.addEventListener('visibilitychange', () => { if (!document.hidden && mounts.size) refreshDocs(true).catch(() => {}); });
     schedule();
   }
+
+  self.MEETMEMO_ASSIST = { ask: (question) => { ask(question); return true; }, close: closeAnswer };
 
   if (document.documentElement) start();
   else document.addEventListener('readystatechange', start, { once: true });
