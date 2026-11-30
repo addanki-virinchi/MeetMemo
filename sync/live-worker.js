@@ -441,6 +441,21 @@
 
     // /healthz names the features the deployed backend has; a build without "ai-live" is an
     // outdated deployment, which is reported as such instead of as a per-question failure.
+    let healthCheck = null;
+    // Never blocks the Meet panel: answers from the last check (null = unknown, treated as fine)
+    // and refreshes in the background, telling the panel when the answer changes. A sleeping
+    // free-tier host takes up to a minute to answer /healthz, and the switch must show ON from
+    // the start of the meeting instead of "connecting…" for that whole time.
+    function serverHasLiveNow() {
+      if (health && now() - health.at < HEALTH_TTL_MS) return health.live;
+      if (!healthCheck) {
+        const before = health?.live ?? null;
+        healthCheck = serverHasLive().then((live) => { if (live !== before) notifyDock(); })
+          .catch(() => {}).finally(() => { healthCheck = null; });
+      }
+      return health?.live ?? null;
+    }
+
     async function serverHasLive() {
       if (health && now() - health.at < HEALTH_TTL_MS) return health.live;
       let live = null;
@@ -479,7 +494,8 @@
       const user = await authority.getUser();
       if (!user) return { signedIn: false };
       const uid = user.uid;
-      const [mapping, live] = await Promise.all([mappingFor(uid, tab), serverHasLive()]);
+      const mapping = await mappingFor(uid, tab);
+      const live = serverHasLiveNow();
       // On by default; only an explicit choice for this meeting turns it off.
       const out = { signedIn: true, on: true, meetingId: null, serverOutdated: live === false, enabled: null, cards: [] };
       if (!mapping?.meetingId) return out;

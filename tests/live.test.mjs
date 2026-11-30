@@ -154,7 +154,10 @@ function backend() {
     const body = opts.body ? JSON.parse(opts.body) : null;
     const uid = (opts.headers?.Authorization || '').replace('Bearer tok-', '');
     st.requests.push({ method: opts.method || 'GET', path: u.pathname, body, uid, signal: opts.signal });
-    if (u.pathname === '/healthz') return json(200, st.health ?? { ok: true, features: ['ai-ask', 'ai-live'] });
+    if (u.pathname === '/healthz') {
+      if (st.healthGate) await st.healthGate; // a sleeping host waking up
+      return json(200, st.health ?? { ok: true, features: ['ai-ask', 'ai-live'] });
+    }
     if (u.pathname.startsWith('/v1/auth/')) return json(200, { uid: 'A', idToken: 'tok-A', refreshToken: 'r-A', expiresIn: 3600 });
     if (!uid) return json(401, { error: 'unauthenticated' });
     if (u.pathname === '/v1/meetings' && opts.method === 'POST') {
@@ -442,7 +445,23 @@ test('LIVE-DOCK-03: an outdated backend is reported as outdated, not as a failed
   s.be.st.health = { ok: true }; // a deployment from before the AI routes
   const d = claudeDock(s);
   assert.ok(await waitFor(() => d.last()?.meetingId === s.meetingId));
-  assert.equal(d.last().serverOutdated, true);
+  // The health check runs in the background; the panel is told once it answers.
+  assert.ok(await waitFor(() => d.last()?.serverOutdated === true), 'reported as outdated');
+});
+
+test('LIVE-DOCK-05: the switch shows ON at once while a sleeping server is still waking up', async () => {
+  const s = await liveSetup({ autoAnswer: false });
+  await s.browser.local.remove(`meetmemo_autoanswer:A:${s.meetingId}`);
+  let wake;
+  s.be.st.healthGate = new Promise((r) => { wake = r; });
+  const d = claudeDock(s);
+  assert.ok(await waitFor(() => d.last()?.meetingId === s.meetingId), 'state arrives without waiting for /healthz');
+  assert.equal(d.last().on, true);
+  assert.equal(d.last().serverOutdated, false, 'unknown health is not "outdated"');
+  wake();
+  s.tab.speak('cap/9', 'what is the rollback plan if the migration fails', 1, 'Priya');
+  const qid = await s.seg('cap/9');
+  assert.ok(await waitFor(() => s.cards()[qid]?.status === 'answered'), 'answered automatically');
 });
 
 test('LIVE-DOCK-04: signed out, the panel is told so and nothing is written', async () => {

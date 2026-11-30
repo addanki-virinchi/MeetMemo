@@ -170,10 +170,12 @@
       root.append(sw);
     }
     const off = unavailable();
-    const on = !!state?.on && !off;
+    // Claude is on by default in every meeting, so while the worker is still connecting the
+    // switch already shows ON (disabled until the real state arrives) rather than a grey "off".
+    const on = state ? !!state.on && !off : true;
     sw.setAttribute('aria-checked', String(on));
     sw.disabled = !state || !!off;
-    const label = !state ? 'Claude: connecting…'
+    const label = !state ? 'Claude is on. Connecting…'
       : !state.signedIn ? 'Sign in to use Claude'
         : off || (on ? 'Claude is answering questions in this meeting. Click to turn off.' : 'Turn on Claude to answer questions as they are asked.');
     sw.title = label;
