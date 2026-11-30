@@ -15,8 +15,8 @@
 //
 // Storage:
 //   local   meetmemo_autoanswer:<uid>:<meetingId>  { on, at }  written by the live view / Claude switch
-//   local   meetmemo_claude:<uid>                  { on, at }  account-wide Claude switch; adopted
-//           by a meeting that has no Auto-answer entry of its own yet
+//           a meeting with no entry yet has Claude ON by default (recorded as { on: true, at: 0 })
+//   local   meetmemo_claude:<uid>                  legacy account-wide switch, no longer read
 //   session meetmemo_live:<uid>:<meetingId>        { uid, meetingId, cards: { [questionId]: card } }
 //
 // Work stops on sign-out or account switch, when Auto-answer is turned off, when the tab moves to
@@ -33,8 +33,8 @@
   const START_TIMEOUT_MS = 60_000; // a sleeping free-tier host can take ~50 s to wake up
   const GROWTH_WORDS = 3;
   const ENABLE_SLACK_MS = 1500;
-  // Claude switch in the Meet panel (sync/claude-dock.js): account-wide, so turning Claude on
-  // once covers later meetings too. A meeting's own Auto-answer entry, when present, wins.
+  // Legacy account-wide Claude switch. No longer read: Claude is on by default in every meeting
+  // and the switch (sync/claude-dock.js, ai/livePanel.js) applies to one meeting only.
   const CLAUDE_PREFIX = 'meetmemo_claude:';
   const MAP_PREFIX = 'meetmemo_map:'; // sync/worker.js meeting mapping, per account + tab session
   const DOCK_CARDS = 3; // newest cards shown in the Meet panel; the live view has the rest
@@ -379,10 +379,10 @@
       const ak = aaKey(user.uid, mapping.meetingId);
       let aa = (await storage.get(ak))[ak];
       if (!aa) {
-        // No choice made for this meeting yet: follow the account-wide Claude switch, counting
-        // from when it was switched on, and record it so the live view shows the same state.
-        const g = (await storage.get(claudeKey(user.uid)))[claudeKey(user.uid)];
-        if (g?.on) { aa = { on: true, at: g.at || 0 }; await storage.set({ [ak]: aa }); }
+        // No choice made for this meeting yet: Claude is on by default from the start of every
+        // meeting (at: 0 covers the whole meeting). Recorded so the live view shows the same state.
+        aa = { on: true, at: 0 };
+        await storage.set({ [ak]: aa });
       }
       if (!aa?.on) return;
       if ((candidate.ts || 0) < (aa.at || 0) - ENABLE_SLACK_MS) return; // asked before Auto-answer was on
@@ -479,8 +479,9 @@
       const user = await authority.getUser();
       if (!user) return { signedIn: false };
       const uid = user.uid;
-      const [mapping, g, live] = await Promise.all([mappingFor(uid, tab), storage.get(claudeKey(uid)), serverHasLive()]);
-      const out = { signedIn: true, on: !!g[claudeKey(uid)]?.on, meetingId: null, serverOutdated: live === false, enabled: null, cards: [] };
+      const [mapping, live] = await Promise.all([mappingFor(uid, tab), serverHasLive()]);
+      // On by default; only an explicit choice for this meeting turns it off.
+      const out = { signedIn: true, on: true, meetingId: null, serverOutdated: live === false, enabled: null, cards: [] };
       if (!mapping?.meetingId) return out;
       const { meetingId } = mapping;
       out.meetingId = meetingId;
@@ -496,15 +497,15 @@
       return out;
     }
 
-    // The Meet panel's Claude switch: account-wide, and applied to this meeting at once. Turning
-    // it on before the meeting exists on the backend creates it (the user asked for answers).
+    // The Meet panel's Claude switch: applies to this meeting only, so every new meeting still
+    // starts with Claude on. Before the meeting exists on the backend, switching creates it, so
+    // the choice has somewhere to be recorded.
     async function dockSet(tab, meeting, on) {
       const user = await authority.getUser();
       if (!user) return false;
       const at = now();
-      await storage.set({ [claudeKey(user.uid)]: { on: !!on, at } });
       let mapping = await mappingFor(user.uid, tab);
-      if (!mapping && on && meeting?.sessionId) {
+      if (!mapping && meeting?.sessionId) {
         try { mapping = await sync.ensureMeeting(user.uid, tab, meeting); } catch { mapping = null; } // adopted on the first question
       }
       if ((await authority.getUser())?.uid !== user.uid) return false;

@@ -6,6 +6,7 @@
  "description": "__MSG_appDesc__",
  "version": "3.1.7372",
  "default_locale": "en",
+ "incognito": "split",
  "action": {
   "default_popup": "auth.html",
   "default_title": "Manage MeetMemo's options"

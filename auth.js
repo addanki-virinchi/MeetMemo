@@ -269,8 +269,8 @@ $('google-signin').addEventListener('click', async () => {
   }
 });
 $('sign-out').addEventListener('click', () => auth.signOut().catch((e) => alert(friendlyError(e))));
-// Opened by the service worker so a popup shown in an incognito window still opens the page
-// (in a regular window: Chrome blocks extension pages in incognito tabs, see sync/worker.js).
+// Opened by the service worker (sync/worker.js), in the window the popup belongs to; with
+// "incognito": "split" that includes incognito windows.
 const openPage = (name) => chrome.runtime.sendMessage({ type: 'meetmemo-open', target: 'page', page: name }).catch(() => {});
 $('open-options').addEventListener('click', () => openPage('settings'));
 $('open-help').addEventListener('click', () => openPage('help'));

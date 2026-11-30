@@ -229,7 +229,8 @@ async function liveSetup({ autoAnswer = true } = {}) {
   tab.flush();
   await waitFor(() => be.meetings.size === 1);
   const meetingId = [...be.meetings.keys()][0];
-  if (autoAnswer) await browser.local.set({ [`meetmemo_autoanswer:A:${meetingId}`]: { on: true, at: Date.now() - 10 } });
+  // Claude is on by default; autoAnswer: false records an explicit "off" for this meeting.
+  await browser.local.set({ [`meetmemo_autoanswer:A:${meetingId}`]: { on: autoAnswer, at: Date.now() - 10 } });
   const seg = (sourceId) => worker.MeetMemoSegmentId.segmentDocIdV2(sourceId);
   const cards = () => browser.session.data.get(`meetmemo_live:A:${meetingId}`)?.cards || {};
   return { browser, be, worker, tab, meetingId, seg, cards };
@@ -239,7 +240,7 @@ test('LIVE-E2E-01: Auto-answer off sends nothing; on, a settled question streams
   const s = await liveSetup({ autoAnswer: false });
   s.tab.speak('cap/2', 'how would our business constraints affect this rollout', 1, 'Priya');
   await new Promise((r) => setTimeout(r, 1000));
-  assert.equal(s.be.ai().length, 0, 'off by default: no AI request');
+  assert.equal(s.be.ai().length, 0, 'turned off: no AI request');
 
   await s.browser.local.set({ [`meetmemo_autoanswer:A:${s.meetingId}`]: { on: true, at: Date.now() } });
   const qid = await s.seg('cap/3');
@@ -345,7 +346,8 @@ test('LIVE-E2E-05: a deleted meeting stops AI work; an outdated server is not re
   const before = s.be.ai().length;
   s.tab.speak('q/7', 'what is the timeline for the EU launch', 1, 'Priya');
   await new Promise((r) => setTimeout(r, 1000));
-  assert.equal(s.be.ai().length, before, 'no AI for the deleted meeting (or the fresh one, which starts off)');
+  // A replacement meeting starts with Claude on (the default); the deleted one gets nothing.
+  assert.equal(s.be.ai().slice(before).filter((r) => r.path.includes(`/meetings/${s.meetingId}/`)).length, 0, 'no AI for the deleted meeting');
 });
 
 test('LIVE-E2E-06: AI failures leave transcript saving working', async () => {
@@ -389,12 +391,11 @@ test('LIVE-DOCK-01: the Claude switch in the Meet panel turns answers on and str
   const d = claudeDock(s);
   assert.ok(await waitFor(() => d.last()?.meetingId === s.meetingId), 'state for the canonical meeting');
   assert.equal(d.last().signedIn, true);
-  assert.equal(d.last().on, false, 'off until the user turns it on');
+  assert.equal(d.last().on, false, 'turned off for this meeting');
   assert.equal(d.last().serverOutdated, false);
 
   d.set(true);
   assert.ok(await waitFor(() => d.last()?.on === true));
-  assert.equal(s.browser.local.data.get('meetmemo_claude:A').on, true, 'account-wide switch');
   assert.equal(s.browser.local.data.get(`meetmemo_autoanswer:A:${s.meetingId}`).on, true, 'this meeting, same state as the live view');
   assert.ok(await waitFor(() => d.last()?.enabled === true), 'server reports Claude is configured');
 
@@ -408,21 +409,27 @@ test('LIVE-DOCK-01: the Claude switch in the Meet panel turns answers on and str
   d.set(false);
   assert.ok(await waitFor(() => d.last()?.on === false));
   assert.equal(s.browser.local.data.get(`meetmemo_autoanswer:A:${s.meetingId}`).on, false);
+  assert.equal(s.browser.local.data.has('meetmemo_claude:A'), false, 'nothing account-wide: the next meeting starts with Claude on');
   const before = s.be.ai().length;
   s.tab.speak('cap/6', 'should we move the launch to February', 1, 'Priya');
   await new Promise((r) => setTimeout(r, 1000));
   assert.equal(s.be.ai().length, before, 'off: nothing is sent');
 });
 
-test('LIVE-DOCK-02: a later meeting follows the account-wide Claude switch with no click', async () => {
+test('LIVE-DOCK-02: Claude is on by default as soon as a meeting starts, with no click', async () => {
   const s = await liveSetup({ autoAnswer: false });
-  await s.browser.local.set({ 'meetmemo_claude:A': { on: true, at: Date.now() } });
+  // A new meeting: no choice recorded yet. A leftover account-wide "off" from older versions is ignored.
+  await s.browser.local.remove(`meetmemo_autoanswer:A:${s.meetingId}`);
+  await s.browser.local.set({ 'meetmemo_claude:A': { on: false, at: Date.now() } });
+  const d = claudeDock(s);
+  assert.ok(await waitFor(() => d.last()?.meetingId === s.meetingId));
+  assert.equal(d.last().on, true, 'the Meet panel switch shows on');
   s.tab.speak('cap/7', 'should we move the launch to February', 1, 'Priya');
   const qid = await s.seg('cap/7');
   assert.ok(await waitFor(() => s.cards()[qid]?.status === 'answered'), 'answered automatically');
   assert.equal(s.browser.local.data.get(`meetmemo_autoanswer:A:${s.meetingId}`).on, true, 'recorded for this meeting');
 
-  // A meeting turned off on its own stays off even while the account-wide switch is on.
+  // Turned off in this meeting, it stays off for this meeting.
   await s.browser.local.set({ [`meetmemo_autoanswer:A:${s.meetingId}`]: { on: false, at: Date.now() } });
   const before = s.be.ai().length;
   s.tab.speak('cap/8', 'what is the budget for this quarter', 1, 'Priya');

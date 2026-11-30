@@ -14,7 +14,6 @@ const $ = (id) => document.getElementById(id);
 const NARROW = '(max-width: 1080px)';
 const AA_PREFIX = 'meetmemo_autoanswer:';
 const LIVE_PREFIX = 'meetmemo_live:';
-const CLAUDE_PREFIX = 'meetmemo_claude:';
 
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
@@ -62,7 +61,6 @@ export function createLivePanel({ meetingId, api, lookup, onCite }) {
 
   const aaKey = () => `${AA_PREFIX}${user.uid}:${meetingId}`;
   const liveKey = () => `${LIVE_PREFIX}${user.uid}:${meetingId}`;
-  const claudeKey = () => `${CLAUDE_PREFIX}${user.uid}`;
   const narrow = () => matchMedia(NARROW).matches;
 
   function setView(view) {
@@ -87,11 +85,11 @@ export function createLivePanel({ meetingId, api, lookup, onCite }) {
 
   async function load() {
     const myGen = gen;
-    const store = await chrome.storage.local.get([aaKey(), claudeKey()]);
+    const store = await chrome.storage.local.get(aaKey());
     const session = await chrome.storage.session.get(liveKey());
     if (myGen !== gen) return;
-    // No choice for this meeting yet: the account-wide Claude switch decides (as in the worker).
-    autoOn = !!(store[aaKey()] ?? store[claudeKey()])?.on;
+    // No choice for this meeting yet: Claude is on by default (as in sync/live-worker.js).
+    autoOn = store[aaKey()] ? !!store[aaKey()].on : true;
     readLive(session[liveKey()]);
     render();
     try {
@@ -110,7 +108,7 @@ export function createLivePanel({ meetingId, api, lookup, onCite }) {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (!user) return;
     if (area === 'session' && changes[liveKey()]) { readLive(changes[liveKey()].newValue); schedule(); }
-    if (area === 'local' && changes[aaKey()]) { autoOn = !!changes[aaKey()].newValue?.on; schedule(); }
+    if (area === 'local' && changes[aaKey()]) { const v = changes[aaKey()].newValue; autoOn = v ? !!v.on : true; schedule(); }
   });
 
   toggle.addEventListener('change', async () => {
@@ -118,9 +116,9 @@ export function createLivePanel({ meetingId, api, lookup, onCite }) {
     const on = toggle.checked;
     autoOn = on;
     // `at` lets the worker ignore questions that were asked before Auto-answer was turned on.
-    // Also the account-wide Claude switch (the one in the Meet panel), so both always agree.
+    // Same per-meeting entry as the Claude switch in the Meet panel, so both always agree.
     const at = Date.now();
-    await chrome.storage.local.set({ [aaKey()]: { on, at }, [claudeKey()]: { on, at } });
+    await chrome.storage.local.set({ [aaKey()]: { on, at } });
     if (on) F.setPrefs({ liveAiIntroSeen: true });
     render();
   });
