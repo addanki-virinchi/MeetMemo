@@ -110,9 +110,7 @@ const el = (tag, cls, text) => {
   return e;
 };
 
-function lineFor(s, text) {
-  return `[${new Date(s.ts).toLocaleTimeString()}] ${s.speaker || 'Unknown speaker'}: ${text}`;
-}
+const lineFor = (s, text) => F.transcriptLine(s, text);
 
 function renderMeta(meeting, items, complete) {
   const heading = F.meetingHeading(meeting);
@@ -221,16 +219,8 @@ function currentTexts() {
 
 function exportText() {
   const { meeting, items } = shown;
-  const heading = F.meetingHeading(meeting);
-  const created = F.toDate(meeting.createdAt);
-  const texts = currentTexts();
-  const head = [
-    heading.isCustom ? heading.title : `${heading.platform} meeting ${heading.title}`,
-    created ? created.toLocaleString() : '',
-    viewLang ? `Translated to ${F.languageName(viewLang)} on this device from the saved transcript.` : '',
-    'Exported from MeetMemo',
-  ].filter(Boolean);
-  return `${head.join('\n')}\n\n${items.map((s, i) => lineFor(s, texts[i] ?? s.text)).join('\n')}\n`;
+  const note = viewLang ? `Translated to ${F.languageName(viewLang)} on this device from the saved transcript.` : '';
+  return F.exportFile([F.transcriptText(meeting, items, { texts: currentTexts(), note })]);
 }
 
 $('copy').addEventListener('click', async () => {
@@ -245,15 +235,7 @@ $('copy').addEventListener('click', async () => {
 $('download')?.addEventListener('click', () => {
   if (!shown?.complete) return;
   const heading = F.meetingHeading(shown.meeting);
-  const created = F.toDate(shown.meeting.createdAt);
-  const stamp = created ? created.toISOString().slice(0, 10) : 'transcript';
-  const name = `MeetMemo ${heading.title} ${stamp}${viewLang ? ` (${viewLang})` : ''}.txt`.replace(/[\\/:*?"<>|]+/g, '-');
-  const url = URL.createObjectURL(new Blob([exportText()], { type: 'text/plain;charset=utf-8' }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  F.downloadText(F.exportFileName(heading.title, F.toDate(shown.meeting.createdAt), viewLang ? `(${viewLang})` : ''), exportText());
 });
 
 $('print')?.addEventListener('click', () => window.print());

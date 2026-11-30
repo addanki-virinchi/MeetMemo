@@ -354,7 +354,9 @@ test('ROUTE-01: bundle bridge anchors are present exactly once', () => {
   once(content, 'u?.mustSignUp?Ln.default.createElement(self.MEETMEMO_LOCAL_AUTH?self.MEETMEMO_LOCAL_AUTH.hostedPrompt(Ln.default):Ln.default.Fragment,null,Ln.default.createElement(NY,null)):null');
   assert.equal(content.split('createElement(X7,null)').length - 1, 1, 'X7 mounted only behind the gate');
   assert.equal(content.split('createElement(NY,null)').length - 1, 1, 'NY mounted only behind the gate');
-  assert.equal(content.split('self.MEETMEMO_LINKS.signIn("ask-ai"):n($L());return}').length - 1, 2);
+  assert.equal(content.split('self.MEETMEMO_LINKS.signIn("ask-ai"):n($L());return}').length - 1, 1, 'quick prompts still open Ask Meet Memo');
+  // "Ask me anything" is answered inside the widget (sync/assist-dock.js), not on another page.
+  once(content, 'self.MEETMEMO_LOCAL_AUTH?.isSignedIn()&&self.MEETMEMO_ASSIST?(self.MEETMEMO_ASSIST.ask(r),i("")):n($L());return}');
   assert.equal(content.split('n($L());return}').length - 1, 2, 'no ungated Ask AI relogin trigger');
   // No unrouted navigation to the hosted MeetMemo domains.
   once(content, 'var YP=self.MEETMEMO_LINKS?self.MEETMEMO_LINKS.appUrl("/help"):');
@@ -369,9 +371,43 @@ test('ROUTE-01: bundle bridge anchors are present exactly once', () => {
   once(background, 'await chrome.tabs.create({url:chrome.runtime.getURL("auth.html")})');
   const manifest = JSON.parse(read('manifest.json'));
   const sync = manifest.content_scripts.find((c) => c.js.includes('sync/content.js'));
-  assert.deepEqual(sync.js, ['extension-auth/session.js', 'extension-auth/localBridge.js', 'extension-auth/links.js', 'extension-auth/panelPrivacy.js', 'sync/live-detect.js', 'sync/platforms.js', 'sync/content.js', 'sync/claude-dock.js', 'sync/assist-dock.js']);
-  // The Claude tab, its switch and the answer feed live in the panel's tab bar (sync/claude-dock.js).
-  once(content, 'vi.default.createElement("span",{"data-meetmemo-claude-toggle":"",className:"flex shrink-0 items-center"})');
+  // debug/bug-tracker.js first: the internal V1 bug tracker captures errors from everything after it.
+  assert.deepEqual(sync.js, ['debug/bug-tracker.js', 'extension-auth/session.js', 'extension-auth/localBridge.js', 'extension-auth/links.js', 'extension-auth/panelPrivacy.js', 'sync/live-detect.js', 'sync/platforms.js', 'sync/upwork-captions.js', 'sync/content.js', 'sync/claude-dock.js', 'sync/assist-dock.js']);
+  // Two equal tabs (Transcript | Claude); the Notes tab was removed. The Claude switch moved from the tab bar into the
+  // Claude tab's controls row: sync/assist-dock.js hands its host to sync/claude-dock.js.
+  assert.equal(content.split('data-meetmemo-claude-toggle').length - 1, 0, 'no toggle placeholder left in the tab bar');
+  once(content, 'className:"mm-tabs",role:"tablist"');
+  assert.equal(content.split('mmD(Iw("Notes"))').length - 1, 0, 'no Notes tab in the tab bar');
+  assert.equal(content.split('case"Notes":').length - 1, 0, 'no Notes pane in the content view');
+  assert.equal(content.split('c.dispatch(Iw("Notes"))').length - 1, 0, 'saved notes never switch the widget to a Notes tab');
+  once(content, 'onClick:()=>{mmD(Iw("Transcript")),m({},"LiveTranscript")}');
+  once(content, 'ie.default.createElement("div",{className:"mm-claude-scroll"},ie.default.createElement(uNe,{onQuickPrompt:Je})');
+  assert.equal(content.split('createElement(yRe,').length - 1, 0, 'no Notes sub-tab either');
+  assert.match(read('sync/assist-dock.js'), /self\.MEETMEMO_CLAUDE_DOCK\?\.mountToggle\(toggleHost\)/);
+  assert.match(read('sync/claude-dock.js'), /self\.MEETMEMO_CLAUDE_DOCK = \{\s*mountToggle\(host\)/);
+  // Dragging starts from the header or the toolbar's empty space, so scrollbars and transcript
+  // text stay usable; buttons and other controls never start a drag.
+  once(content, 'BNe.default,{nodeRef:p,handle:".mm-header, .mm-toolbar",cancel:"#MeetMemo-notes-container, #MeetMemo-ai-chat-input, .lang-debug-panel, button, a, input, textarea, select, [role=button], [role=menu], [role=dialog], .cursor-pointer"}');
+  // The header's arrow collapses the widget to its header and expands it again; the body stays
+  // mounted (CSS folds it away) so transcription keeps running.
+  once(content, '"mm-floating",mmCol&&"mm-collapsed")');
+  once(content, 'createElement(Pke,{mmCollapsed:mmCol,onMmCollapse:mmToggleCol,');
+  once(content, '"aria-label":mmC?"Expand widget":"Collapse widget","aria-expanded":!mmC,onClick:mmT||e}');
+  assert.ok(read('ui/widget-theme.css').includes('.mm-widget.mm-collapsed .mm-widget-col > .mm-main'), 'collapsed body CSS');
+  // Ask me anything: voice input fills the box; questions are answered in the widget.
+  once(content, 'ie.default.createElement(mmMic,{value:r,onText:i}),ie.default.createElement(Fv,{entryMethod:"custom_user_prompt"');
+  once(content, 'if(self.MEETMEMO_ASSIST){self.MEETMEMO_ASSIST.ask(r)&&i("");return}');
+  // Views fill the space between tabs and toolbar via CSS, so a window resize can't leave a gap.
+  once(content, 'Iv.default.createElement("div",{className:"mm-transcript",style:{position:"relative"}}');
+  // The widget keeps its 430 x 688 size: mmBodyH (content.js) and ui/widget-theme.css must agree.
+  once(content, '"mm-widget-inner box-content h-auto w-[430px]"');
+  assert.ok(read('ui/widget-theme.css').includes('.mm-widget-inner { width: 430px !important;'), 'CSS width matches');
+  // Share opens this meeting's saved transcript (MEETMEMO_LINKS), never the hosted share menu.
+  once(content, 'ee=()=>(G("Transcript Sharing Started",{source:fv,team_id:n?.team?.id}),Za("share-button"),!1)');
+  once(content, 'var mmBodyH=()=>Math.max(200,(_n()?window.innerHeight-108:Math.min(688,window.innerHeight-24)-56)-60-66)');
+  const theme = read('ui/widget-theme.css');
+  for (const rule of ['--mm-widget-h: min(688px, calc(100vh - 24px));', '--mm-header-h: 56px;', '--mm-tabs-h: 60px;', '--mm-toolbar-h: 66px;']) assert.ok(theme.includes(rule), rule);
+  assert.ok(manifest.content_scripts.some((c) => c.css?.join() === 'content.css,ui/widget-theme.css'), 'theme loads after content.css');
   once(content, 'Iv.default.createElement("div",{"data-meetmemo-claude-feed":""})');
   assert.equal(content.split('defaultMessage:"Claude"').length - 1, 3, 'tab, minimised button and its tooltip say Claude');
   assert.equal(content.split('MeetMemo AI').length - 1, 0, 'no outdated assistant name left in the panel');
@@ -381,6 +417,12 @@ test('ROUTE-01: bundle bridge anchors are present exactly once', () => {
   const war = manifest.web_accessible_resources.find((w) => w.resources.includes('auth.html'));
   for (const p of ['history.html', 'settings.html', 'help.html', 'privacy.html']) assert.ok(war.resources.includes(p), p);
   assert.match(read('options.html'), /extension-auth\/links\.js"><\/script>\s*<script src="\/options\.js">/);
+  // The leftover bundled popup (popup.html) signs in and links through the same local routing,
+  // never to app.MeetMemo.io.
+  const popup = read('popup.js');
+  once(popup, 'function vte(e){if(self.MEETMEMO_LINKS)return self.MEETMEMO_LINKS.signIn(e);');
+  once(popup, 'function qi(e){return self.MEETMEMO_LINKS?self.MEETMEMO_LINKS.appUrl(e):');
+  assert.match(read('popup.html'), /extension-auth\/links\.js"><\/script>\s*<script src="\/popup\.js">/);
   // Besides the meeting platforms (and Upwork), only the Render API is a host permission;
   // hosted MeetMemo hosts are blocked, never allowed.
   const PLATFORM_HOST = /meet\.google\.com|zoom\.us|teams\.|upwork\.com/;
@@ -511,4 +553,20 @@ test('AUTH-01: local bridge hook hides sign-in prompts only while a local accoun
   await browser.local.remove('meetmemo_session');
   await settle();
   assert.equal(L.showSignIn(React, true), true, 'logout restores the prompt without reload');
+});
+
+test('BUNDLE-01: every component content.js renders is declared (a hand edit must not drop one)', () => {
+  // A missing component throws a ReferenceError during render. React then unmounts the whole
+  // meeting widget, so it never appears even though the content script loaded fine. This happened
+  // when the logo swap also deleted the toolbar icons declared next to it (FA, yNe, vNe, SNe, LY).
+  const content = read('content.js');
+  const ID = '[A-Za-z_$][A-Za-z0-9_$]*';
+  const used = new Set([...content.matchAll(new RegExp('[.]createElement[(](' + ID + ')[,)]', 'g'))].map((m) => m[1]));
+  const rest = content.replace(new RegExp('[.]createElement[(]' + ID, 'g'), '.createElement(_');
+  const esc = (n) => n.replace(/[$]/g, '[$]');
+  const declared = (n) => new RegExp(
+    '(?:^|[^A-Za-z0-9_$.])' + esc(n) + '=(?!=)|function[*]? *' + esc(n) + ' *[(]|class ' + esc(n) + '[ {]|[({,] *' + esc(n) + ' *[,)}=]|[.][.][.]' + esc(n) + '[,)]',
+  ).test(rest);
+  assert.ok(used.size > 100, 'found the rendered components');
+  assert.deepEqual([...used].filter((n) => !declared(n)), []);
 });

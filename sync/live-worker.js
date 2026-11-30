@@ -211,6 +211,14 @@
       touch(st, { now: true });
 
       const finishError = (code, { shown = card.shown, message = null } = {}) => {
+        // Internal bug tracker (debug/bug-tracker.js); a no-op when it isn't loaded.
+        self.MeetMemoBugs?.report({
+          feature: 'ai',
+          platform: job.platform || undefined,
+          error: `${code}${message ? `: ${message}` : ''}`,
+          description: `Claude live answer failed (${code})`,
+          logs: `Question: ${String(job.question?.text || '').slice(0, 300)}\nMeeting: ${meetingId}${job.retry ? ' (retry)' : ''}\nShown to user: ${shown}`,
+        });
         if (!shown) { delete st.cards[questionId]; touch(st, { now: true }); return; }
         Object.assign(card, { status: 'error', errorCode: code, errorMessage: message, shown: true });
         card.timings.doneAt = now();
@@ -393,7 +401,7 @@
         if (existing.status === 'skipped' && words(candidate.text) < (existing.words || 0) + GROWTH_WORDS) return;
       }
       enqueue({
-        uid: user.uid, meetingId: mapping.meetingId, tab, questionId,
+        uid: user.uid, meetingId: mapping.meetingId, tab, questionId, platform: meeting?.platform || null,
         question: { text: String(candidate.text).slice(0, 2000), ...(candidate.speaker ? { speaker: String(candidate.speaker).slice(0, 200) } : {}), ts: Math.floor(candidate.ts || now()) },
         context, settledAt: candidate.settledAt, retry: false,
       });

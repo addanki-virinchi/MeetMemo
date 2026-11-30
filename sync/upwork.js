@@ -1,17 +1,17 @@
 // Upwork client calls (classic content script on *.upwork.com; requires sync/platforms.js).
 //
-// Upwork client calls started from Upwork Messages run on Zoom (Upwork's Zoom integration
-// posts a join link in the message room), or on a Google Meet link someone shares there. The
-// call itself is captured by the regular Zoom / Google Meet support. This script only notes
-// which meetings were shared in Upwork, so the saved meeting is titled "Upwork client call"
-// and is easy to find later.
+// Upwork calls run either in Upwork's own video meetings (www.upwork.com/nx/meeting/<id>,
+// captured by sync/upwork-captions.js from Upwork's live captions), or on a Zoom / Google Meet
+// link posted in Upwork Messages (captured by the regular Zoom / Google Meet support). This
+// script, on every Upwork page:
+// - notes which Zoom / Meet meetings were shared in Upwork, so the saved meeting is titled
+//   "Upwork client call" and is easy to find later;
+// - notices in-app navigation into an Upwork meeting (no page load, so the manifest's meeting
+//   scripts did not run) and asks the service worker (sync/upwork-worker.js) to start them.
 //
 // What is stored: "platform:code" keys (e.g. "zoom:81234567890") with the time they were
 // seen, in chrome.storage.local, for at most MAX_AGE_MS and MAX_ENTRIES. No message text, names
 // or other page content is read or stored.
-//
-// Upwork's own built-in video meetings are not captured: they expose no caption stream to the
-// page, and MeetMemo never records audio.
 (() => {
   const P = self.MeetMemoPlatforms;
   // Upwork only: if the optional all-sites permission was granted, webext-dynamic-content-scripts
@@ -63,5 +63,22 @@
   if (document.readyState === 'loading') addEventListener('DOMContentLoaded', start, { once: true });
   else start();
 
-  self.MeetMemoUpwork = { scan, remember };
+  // In-app navigation into a meeting: report each meeting page once; the worker injects the
+  // meeting scripts unless they are already running here.
+  let reported = null;
+  function checkMeeting() {
+    const code = P.meetingCode('upwork', location);
+    if (!code) { reported = null; return; }
+    if (reported === location.pathname) return;
+    reported = location.pathname;
+    let live = false;
+    try { live = !!self.MEETMEMO_UPWORK?.alive(); } catch { /* old copy */ }
+    if (live) return;
+    try { chrome.runtime.sendMessage({ type: 'meetmemo-upwork-meeting', code }).catch(() => {}); } catch { /* extension reloaded */ }
+  }
+  setInterval(checkMeeting, 1000);
+  addEventListener('popstate', checkMeeting);
+  checkMeeting();
+
+  self.MeetMemoUpwork = { scan, remember, checkMeeting };
 })();

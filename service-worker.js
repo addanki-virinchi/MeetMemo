@@ -1,6 +1,13 @@
 // Extension service worker entry point.
 // Loads the bundled MeetMemo background (unchanged) plus the local auth/sync layer.
 // The bundle is loaded inside try/catch so a failure there cannot stop transcript sync.
+// Internal bug tracker first (debug/bug-tracker.js), so it also records a failure to load the
+// bundle; it is optional and can never stop the rest from loading.
+try {
+  importScripts('meetmemo.config.js', 'debug/bug-tracker.js');
+} catch (err) {
+  console.error('[MeetMemo] internal bug tracker failed to load', err);
+}
 try {
   importScripts('background.js');
 } catch (err) {
@@ -16,4 +23,5 @@ importScripts(
   'sync/worker.js',
   'sync/live-worker.js', // live auto-answer; uses the sync engine's meeting mappings
   'sync/assist-worker.js', // Claude tab actions: Answer Client / Next Best Question / Close the Conversation
+  'sync/upwork-worker.js', // Upwork meetings: start the meeting scripts after in-app navigation / install
 );

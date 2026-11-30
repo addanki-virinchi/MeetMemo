@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Help · MeetMemo</title>
-  <link rel="icon" href="favicon-32.png">
+  <link rel="icon" type="image/png" href="icons/meetmemo-32.png">
   <link rel="stylesheet" href="ui/pages.css">
   <script src="meetmemo.config.js"></script>
   <script src="help.js" defer></script>
@@ -12,7 +12,7 @@
 <body class="app">
   <header class="topnav">
     <div class="inner">
-      <a class="brand" href="history.html"><img src="logo-48.png" alt="">MeetMemo</a>
+      <a class="brand" href="history.html"><img src="icons/meetmemo-48.png" alt="">MeetMemo</a>
       <nav aria-label="Main">
         <a href="history.html">Meetings</a>
         <a href="settings.html">Settings</a>
@@ -44,7 +44,7 @@
       <h2 id="getting-started">Getting started</h2>
       <ol>
         <li><strong>Sign in.</strong> Click the MeetMemo icon in the Chrome toolbar and sign in with Google or with your email and password.</li>
-        <li><strong>Join a meeting in Chrome</strong> on Google Meet, Zoom or Microsoft Teams. The MeetMemo panel opens on the right side of the meeting. See <a href="#platforms">Meeting platforms</a>.</li>
+        <li><strong>Join a meeting in Chrome</strong> on Google Meet, Zoom, Microsoft Teams or Upwork. The MeetMemo panel opens on the right side of the meeting. See <a href="#platforms">Meeting platforms</a>.</li>
         <li><strong>Let people talk.</strong> MeetMemo uses the meeting's live captions. The transcript appears in the panel and is saved to your account every few seconds.</li>
         <li><strong>Read it later.</strong> Open <a href="history.html">Meetings</a> (or the <strong>Home</strong> button in the panel) to find every saved meeting.</li>
       </ol>
@@ -56,7 +56,8 @@
         <li><strong>Google Meet:</strong> any meeting page (<code>meet.google.com/abc-defg-hij</code>).</li>
         <li><strong>Zoom:</strong> the Zoom web client (<code>zoom.us/wc/…</code>). Zoom meeting links open in the browser automatically; you can turn that off in <a href="settings.html">Settings → Meeting platforms</a>. If Zoom offers “Launch meeting”, choose <strong>Join from your browser</strong>. Turn on Zoom's captions if they are off.</li>
         <li><strong>Microsoft Teams:</strong> meetings at <code>teams.microsoft.com</code>, <code>teams.live.com</code> or <code>teams.cloud.microsoft</code>. When a Teams link asks how to join, choose <strong>Continue on this browser</strong>.</li>
-        <li><strong>Upwork client calls:</strong> calls started from Upwork Messages run on Zoom; Google Meet links shared there work too. MeetMemo saves them as “Upwork client call” so they are easy to find. Upwork's own built-in video meetings can't be captured, because they don't provide captions to extensions and MeetMemo never records audio.</li>
+        <li><strong>Upwork video meetings:</strong> meetings at <code>upwork.com/nx/meeting/…</code>, whether you open them from Messages, from an invitation link or directly. MeetMemo reads the live captions Upwork shows during the call, so Upwork's transcription must be on (the meeting host controls it). They are saved as “Upwork client call”.</li>
+        <li><strong>Upwork calls on Zoom or Google Meet:</strong> Zoom or Google Meet links shared in Upwork Messages are captured like any Zoom or Meet meeting and also saved as “Upwork client call”.</li>
       </ul>
 
       <h2 id="panel">The meeting panel</h2>
@@ -115,7 +116,7 @@
       </details>
       <details class="faq">
         <summary>The panel doesn't appear in my meeting</summary>
-        <div class="answer"><p>MeetMemo works in browser meetings on Google Meet, Zoom (web client) and Microsoft Teams; see <a href="#platforms">Meeting platforms</a>. Refresh the meeting tab. If you just installed or updated the extension, reload it at <code>chrome://extensions</code> first.</p></div>
+        <div class="answer"><p>MeetMemo works in browser meetings on Google Meet, Zoom (web client), Microsoft Teams and Upwork; see <a href="#platforms">Meeting platforms</a>. Refresh the meeting tab. If you just installed or updated the extension, reload it at <code>chrome://extensions</code> first.</p></div>
       </details>
       <details class="faq">
         <summary>“Read in” is missing on the transcript page</summary>

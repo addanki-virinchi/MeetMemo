@@ -1,0 +1,64 @@
+// Claude tab "Ask me anything" on the service-worker side (sync/assist-worker.js): the question is
+// answered through POST /v1/meetings/:id/ai/ask and streamed back to the widget, never by
+// opening another page.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { runClassic } from './harness.mjs';
+
+function sseResponse(chunks, status = 200) {
+  const enc = new TextEncoder();
+  const body = new ReadableStream({ start(c) { for (const s of chunks) c.enqueue(enc.encode(s)); c.close(); } });
+  return new Response(body, { status, headers: { 'Content-Type': 'text/event-stream' } });
+}
+
+function engine(fetchImpl, { drained = [] } = {}) {
+  const ctx = runClassic(['sync/assist-worker.js'], { MEETMEMO_SYNC_NO_AUTOSTART: true, TextDecoder, Intl });
+  return ctx.MeetMemoAssist.createAssistEngine({
+    storage: { get: async () => ({ meetmemo_prefs: { aiModel: 'claude-sonnet-5-5', aiEffort: 'medium' } }) },
+    authority: { getUser: async () => ({ uid: 'A' }), getAuth: async () => ({ idToken: 'tok', user: { uid: 'A' } }) },
+    sync: { ensureMeeting: async () => ({ meetingId: 'm1', scheme: 2 }), drain: async () => { drained.push(true); } },
+    baseUrl: 'http://api.test',
+    segmentDocId: async (id) => `s_${id}`,
+    fetchImpl,
+  });
+}
+
+test('ASSIST-ASK-01: a typed question streams its answer from /ai/ask', async () => {
+  let request;
+  const drained = [];
+  const e = engine(async (url, opts) => {
+    request = { url, opts };
+    return sseResponse([
+      'event: meta\ndata: {"threadId":"t1","lineCount":4}\n\n: ping\n\nevent: del',
+      'ta\ndata: {"text":"The budget is "}\n\nevent: delta\ndata: {"text":"$5k [[cite:0]]"}\n\n',
+      'event: done\ndata: {"status":"complete"}\n\n',
+    ]);
+  }, { drained });
+  const seen = [];
+  const r = await e.ask({ meeting: { sessionId: 's1' }, question: '  What budget did they mention?  ' }, (t) => seen.push(t));
+  assert.equal(request.url, 'http://api.test/v1/meetings/m1/ai/ask');
+  const body = JSON.parse(request.opts.body);
+  assert.equal(body.question, 'What budget did they mention?');
+  assert.equal(body.model, 'claude-sonnet-5-5');
+  assert.equal(body.effort, 'medium');
+  assert.equal(request.opts.headers.Authorization, 'Bearer tok');
+  assert.equal(drained.length, 1, 'saved lines are uploaded before asking');
+  assert.equal(r.text, 'The budget is $5k [[cite:0]]');
+  assert.equal(r.threadId, 't1');
+  assert.deepEqual(seen, ['The budget is ', 'The budget is $5k [[cite:0]]']);
+});
+
+test('ASSIST-ASK-02: follow-ups reuse the thread; server errors keep their code', async () => {
+  let body;
+  const e = engine(async (url, opts) => {
+    body = JSON.parse(opts.body);
+    return new Response(JSON.stringify({ error: 'no_transcript', message: 'nothing saved' }), { status: 409 });
+  });
+  await assert.rejects(e.ask({ meeting: { sessionId: 's1' }, question: 'Why?', threadId: 't1' }), (err) => err.code === 'no_transcript');
+  assert.equal(body.threadId, 't1');
+});
+
+test('ASSIST-ASK-03: an error event in the stream rejects with its code', async () => {
+  const e = engine(async () => sseResponse(['event: error\ndata: {"code":"ai_busy","message":"busy"}\n\n']));
+  await assert.rejects(e.ask({ meeting: { sessionId: 's1' }, question: 'Hi' }), (err) => err.code === 'ai_busy');
+});

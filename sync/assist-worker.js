@@ -73,6 +73,93 @@
       });
     }
 
+    // "Ask me anything" in the Claude tab: one question about this meeting, answered by
+    // POST /v1/meetings/:id/ai/ask (the same Ask Meet Memo endpoint as transcript.html). The
+    // answer streams as Server-Sent Events; onText gets the answer so far after each delta.
+    async function ask(msg, onText = () => {}) {
+      const user = await authority.getUser();
+      if (!user) throw fail('signed_out', 'Sign in to MeetMemo to use Claude.');
+      if (!msg.meeting?.sessionId) throw fail('no_meeting', 'Join the meeting first.');
+      const question = String(msg.question || '').trim().slice(0, 2000);
+      if (!question) throw fail('empty_question', 'Type a question first.');
+      let mapping;
+      try {
+        mapping = await sync.ensureMeeting(user.uid, String(msg.meeting.sessionId), msg.meeting);
+      } catch (err) {
+        throw fail('network', err?.message);
+      }
+      // The answer reads the saved transcript: upload the lines captured so far first.
+      try { await sync.drain?.(); } catch { /* answer from what is already saved */ }
+      const prefs = (await storage.get(PREFS_KEY))[PREFS_KEY] || {};
+      let timeZone;
+      try { timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { timeZone = undefined; }
+      const body = {
+        question,
+        ...(typeof msg.threadId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(msg.threadId) ? { threadId: msg.threadId } : {}),
+        ...(prefs.aiLanguage ? { answerLanguage: prefs.aiLanguage } : {}),
+        ...(['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'].includes(prefs.aiModel) ? { model: prefs.aiModel } : {}),
+        ...(['low', 'medium', 'high'].includes(prefs.aiEffort) ? { effort: prefs.aiEffort } : {}),
+        ...(timeZone ? { timeZone } : {}),
+      };
+      const path = `/v1/meetings/${encodeURIComponent(mapping.meetingId)}/ai/ask`;
+
+      let res;
+      for (let retried = false; ; retried = true) {
+        const auth = await authority.getAuth(retried ? { forceRefresh: true } : undefined);
+        if (!auth) throw fail('signed_out', 'Sign in to MeetMemo to use Claude.');
+        if (auth.user.uid !== user.uid) throw fail('account_changed', 'The signed-in account changed. Try again.');
+        res = await fetchImpl(`${baseUrl}${path}`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${auth.idToken}`, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(TIMEOUT_MS),
+        });
+        if (res.status !== 401 || retried) break;
+      }
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        const code = res.status === 404 && data.error === 'route_not_found' ? 'route_not_found' : data.error || `http_${res.status}`;
+        throw fail(code, data.message);
+      }
+
+      let text = '';
+      let threadId = null;
+      let status = 'complete';
+      let lineCount = null;
+      const handle = (event, data) => {
+        if (event === 'meta') { threadId = data.threadId || null; lineCount = data.lineCount ?? null; }
+        else if (event === 'delta') { text += data.text || ''; onText(text); }
+        else if (event === 'done') status = data.status || 'complete';
+        else if (event === 'error') throw fail(data.code || 'failed', data.message);
+      };
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (value) buf += decoder.decode(value, { stream: true });
+        if (done) buf += '\n\n';
+        let cut;
+        while ((cut = buf.indexOf('\n\n')) >= 0) {
+          const chunk = buf.slice(0, cut);
+          buf = buf.slice(cut + 2);
+          let event = 'message';
+          const data = [];
+          for (const line of chunk.split('\n')) {
+            if (line.startsWith('event:')) event = line.slice(6).trim();
+            else if (line.startsWith('data:')) data.push(line.slice(5).trimStart());
+          }
+          if (!data.length) continue; // comment / keep-alive ping
+          let parsed;
+          try { parsed = JSON.parse(data.join('\n')); } catch { continue; }
+          handle(event, parsed);
+        }
+        if (done) break;
+      }
+      if (!text.trim()) throw fail('empty_answer', 'No answer came back. Try again.');
+      return { text, threadId, status, lineCount, model: body.model, effort: body.effort };
+    }
+
     // How many uploaded context documents the assistant will use (shown in the Claude tab).
     async function docs() {
       const user = await authority.getUser();
@@ -82,7 +169,7 @@
       return { active: items.filter((d) => d.active !== false).length, total: items.length };
     }
 
-    return { run, docs };
+    return { run, ask, docs };
   }
 
   self.MeetMemoAssist = { createAssistEngine };
@@ -103,13 +190,32 @@
     port.onDisconnect.addListener(() => { open = false; });
     port.onMessage.addListener(async (msg) => {
       const isAssist = msg?.type === 'assist' && ['answer', 'next', 'close'].includes(msg.action);
-      if (!isAssist && msg?.type !== 'docs') return;
+      const isAsk = msg?.type === 'ask';
+      if (!isAssist && !isAsk && msg?.type !== 'docs') return;
+      // Streamed answer text for "Ask me anything", at most every 150 ms.
+      let sentAt = 0;
+      const progress = (text) => {
+        const t = Date.now();
+        if (!open || t - sentAt < 150) return;
+        sentAt = t;
+        try { port.postMessage({ type: 'progress', reqId: msg.reqId, text }); } catch { /* the tab went away */ }
+      };
       let reply;
       try {
-        reply = { type: 'result', reqId: msg.reqId, ok: true, data: isAssist ? await engine.run(msg) : await engine.docs() };
+        const data = isAssist ? await engine.run(msg) : isAsk ? await engine.ask(msg, progress) : await engine.docs();
+        reply = { type: 'result', reqId: msg.reqId, ok: true, data };
       } catch (err) {
         const code = err?.name === 'TimeoutError' ? 'timeout' : err instanceof TypeError ? 'network' : err?.code || 'failed';
         reply = { type: 'result', reqId: msg.reqId, ok: false, error: { code, message: err?.message || '' } };
+        if (code !== 'signed_out' && code !== 'account_changed') {
+          const what = isAssist ? `assist action "${msg.action}"` : isAsk ? '"Ask me anything"' : 'context-document count';
+          self.MeetMemoBugs?.report({
+            feature: msg?.type === 'docs' ? 'document' : 'ai',
+            platform: msg.meeting?.platform || undefined,
+            error: err instanceof Error ? err : `${code}: ${err?.message || ''}`,
+            description: `Claude ${what} failed (${code})`,
+          });
+        }
       }
       if (open) { try { port.postMessage(reply); } catch { /* the tab went away */ } }
     });

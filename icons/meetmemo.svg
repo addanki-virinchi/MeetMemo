@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" role="img" aria-label="MeetMemo">
+  <defs>
+    <linearGradient id="mmL" x1="0" y1="0" x2="1" y2="0.35">
+      <stop offset="0" stop-color="#9AF0BA"/>
+      <stop offset="0.6" stop-color="#4FC27F"/>
+      <stop offset="1" stop-color="#1E6A41"/>
+    </linearGradient>
+    <linearGradient id="mmR" x1="0" y1="0.35" x2="1" y2="0">
+      <stop offset="0" stop-color="#1E6A41"/>
+      <stop offset="0.4" stop-color="#4FC27F"/>
+      <stop offset="1" stop-color="#9AF0BA"/>
+    </linearGradient>
+  </defs>
+  <circle cx="14" cy="24" r="13" fill="url(#mmL)"/>
+  <circle cx="34" cy="24" r="13" fill="url(#mmR)"/>
+</svg>

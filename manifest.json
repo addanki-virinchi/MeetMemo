@@ -14,10 +14,10 @@
   "service_worker": "service-worker.js"
  },
  "icons": {
-  "16": "favicon-16.png",
-  "32": "favicon-32.png",
-  "48": "logo-48.png",
-  "128": "logo-128.png"
+  "16": "icons/meetmemo-16.png",
+  "32": "icons/meetmemo-32.png",
+  "48": "icons/meetmemo-48.png",
+  "128": "icons/meetmemo-128.png"
  },
  "permissions": [
   "declarativeContent",
@@ -74,10 +74,13 @@
     "*://teams.microsoft.com/*",
     "*://teams.live.com/*",
     "*://teams.cloud.microsoft/*",
-    "*://gov.teams.microsoft.us/*"
+    "*://gov.teams.microsoft.us/*",
+    "*://*.upwork.com/nx/meeting/*",
+    "*://*.upwork.com/nx/UVM_*"
    ],
    "css": [
-    "content.css"
+    "content.css",
+    "ui/widget-theme.css"
    ],
    "js": [
     "content.js"
@@ -104,15 +107,19 @@
     "*://teams.microsoft.com/*",
     "*://teams.live.com/*",
     "*://teams.cloud.microsoft/*",
-    "*://gov.teams.microsoft.us/*"
+    "*://gov.teams.microsoft.us/*",
+    "*://*.upwork.com/nx/meeting/*",
+    "*://*.upwork.com/nx/UVM_*"
    ],
    "js": [
+    "debug/bug-tracker.js",
     "extension-auth/session.js",
     "extension-auth/localBridge.js",
     "extension-auth/links.js",
     "extension-auth/panelPrivacy.js",
     "sync/live-detect.js",
     "sync/platforms.js",
+    "sync/upwork-captions.js",
     "sync/content.js",
     "sync/claude-dock.js",
     "sync/assist-dock.js"
@@ -124,6 +131,7 @@
     "*://*.upwork.com/*"
    ],
    "js": [
+    "debug/bug-tracker.js",
     "sync/platforms.js",
     "sync/upwork.js"
    ],
@@ -157,7 +165,8 @@
     "*://teams.microsoft.com/*",
     "*://teams.live.com/*",
     "*://teams.cloud.microsoft/*",
-    "*://gov.teams.microsoft.us/*"
+    "*://gov.teams.microsoft.us/*",
+    "*://*.upwork.com/*"
    ]
   }
  ],

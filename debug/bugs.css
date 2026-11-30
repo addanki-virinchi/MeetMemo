@@ -1,0 +1,177 @@
+/* Internal bug tracker page (debug/bugs.html). Builds on ui/pages.css tokens. */
+
+.internal-tag {
+  margin-left: 12px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--warn-soft);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.page-header { align-items: flex-end; gap: 16px; flex-wrap: wrap; }
+.header-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+.menu { position: relative; }
+.menu-list {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 10;
+  min-width: 260px;
+  padding: 6px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+}
+.menu-list button {
+  display: block;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.menu-list button:hover { background: var(--surface-2); }
+
+#flash { margin-bottom: 16px; }
+
+/* Summary tiles: also act as status filters. */
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.stat {
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  text-align: left;
+  font: inherit;
+  color: var(--ink);
+  cursor: pointer;
+}
+.stat:hover { border-color: var(--line-strong); }
+.stat[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.stat .n { display: block; font-size: 26px; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.stat .l { display: flex; align-items: center; gap: 6px; margin-top: 4px; color: var(--muted); font-size: 13px; }
+
+.recurring { padding: 14px 18px; margin-bottom: 16px; }
+.recurring h2 { margin: 0 0 8px; font-size: 14px; }
+.recurring ol { margin: 0; padding-left: 20px; display: grid; gap: 4px; font-size: 13px; }
+.recurring li button { border: 0; background: none; padding: 0; font: inherit; color: var(--accent); cursor: pointer; }
+.recurring li .meta { color: var(--muted); }
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 12px;
+  margin-bottom: 12px;
+}
+.filters #f-search { flex: 1 1 240px; }
+.filters select.input { flex: 0 1 auto; }
+.filters .date { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+
+.danger-text { color: var(--danger); }
+
+.table-wrap {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow-x: auto;
+}
+table.bugs { width: 100%; border-collapse: collapse; font-size: 14px; }
+table.bugs th {
+  padding: 10px 12px;
+  text-align: left;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+table.bugs td { padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.bugs tr.bug { cursor: pointer; }
+table.bugs tr.bug:hover { background: var(--surface-2); }
+table.bugs tr.bug[aria-expanded="true"] { background: var(--accent-soft); }
+table.bugs .num { text-align: right; font-variant-numeric: tabular-nums; }
+table.bugs .id { font-family: var(--mono); font-size: 13px; white-space: nowrap; }
+table.bugs .plat, table.bugs .feat { white-space: nowrap; }
+table.bugs .when { white-space: nowrap; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+table.bugs .desc { min-width: 280px; }
+table.bugs .desc .err {
+  display: block;
+  margin-top: 3px;
+  max-width: 640px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+}
+.tag { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; margin-left: 6px; vertical-align: 1px; }
+.tag.manual { background: var(--accent-soft); color: var(--accent); }
+.tag.regressed { background: var(--danger-soft); color: var(--danger); }
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 550;
+}
+.dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.dot.s-new { background: var(--danger); }
+.dot.s-investigating { background: #c98a00; }
+.dot.s-fixed { background: var(--accent); }
+.dot.s-resolved { background: var(--ok); }
+.dot.s-all { background: var(--line-strong); }
+
+.detail-row > td { padding: 0; background: var(--surface-2); }
+.detail { padding: 18px; }
+.detail-grid { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(260px, 1fr); gap: 24px; }
+@media (max-width: 900px) { .detail-grid { grid-template-columns: 1fr; } }
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px 16px;
+  margin: 0 0 14px;
+}
+.facts dt { font-size: 12px; color: var(--muted); }
+.facts dd { margin: 2px 0 0; font-size: 13px; overflow-wrap: anywhere; }
+.field { display: grid; gap: 4px; margin-bottom: 12px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.field .input { font-weight: 400; color: var(--ink); width: 100%; box-sizing: border-box; }
+/* pages.css gives .input a fixed single-line height; textareas size by their rows. */
+textarea.input { height: auto; padding: 8px 12px; resize: vertical; font: 14px var(--font); line-height: 1.45; }
+.mono { font-family: var(--mono) !important; font-size: 12px !important; }
+.logs summary { cursor: pointer; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+.logs textarea { width: 100%; box-sizing: border-box; }
+.detail-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 16px; }
+.side h3 { margin: 0 0 6px; font-size: 13px; }
+.history { margin: 0; padding-left: 18px; font-size: 12px; color: var(--ink-2); display: grid; gap: 3px; }
+.history time { color: var(--muted); font-variant-numeric: tabular-nums; }
+
+dialog#new-dialog {
+  width: min(680px, calc(100vw - 32px));
+  padding: 22px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink);
+}
+dialog#new-dialog::backdrop { background: rgba(0, 0, 0, 0.35); }
+dialog#new-dialog h2 { margin: 0 0 14px; font-size: 18px; }
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }

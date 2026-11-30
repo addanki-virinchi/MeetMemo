@@ -4,13 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Privacy · MeetMemo</title>
-  <link rel="icon" href="favicon-32.png">
+  <link rel="icon" type="image/png" href="icons/meetmemo-32.png">
   <link rel="stylesheet" href="ui/pages.css">
 </head>
 <body class="app">
   <header class="topnav">
     <div class="inner">
-      <a class="brand" href="history.html"><img src="logo-48.png" alt="">MeetMemo</a>
+      <a class="brand" href="history.html"><img src="icons/meetmemo-48.png" alt="">MeetMemo</a>
       <nav aria-label="Main">
         <a href="history.html">Meetings</a>
         <a href="settings.html">Settings</a>
@@ -38,7 +38,7 @@
 
     <article class="prose">
       <h2 id="what">What MeetMemo saves</h2>
-      <p>While you are signed in and a meeting (Google Meet, Zoom or Microsoft Teams) is open in the browser with MeetMemo running, MeetMemo saves:</p>
+      <p>While you are signed in and a meeting (Google Meet, Zoom, Microsoft Teams or an Upwork video meeting) is open in the browser with MeetMemo running, MeetMemo saves:</p>
       <ul>
         <li><strong>Transcript lines:</strong> the text of the meeting's live captions, the speaker name as the meeting shows it, and the time each line was spoken.</li>
         <li><strong>Meeting details:</strong> the meeting code (for example <code>abc-defg-hij</code>), the platform, and when the meeting started and was last saved.</li>
@@ -51,7 +51,7 @@
         <li>Anything said while the panel is <strong>paused</strong>.</li>
         <li>Your password. Passwords go directly to Google's Firebase Authentication service, and MeetMemo never stores them.</li>
       </ul>
-      <p>The captions themselves are produced by the meeting platform (Google Meet, Zoom or Microsoft Teams), under that provider's terms, whether or not MeetMemo is installed. MeetMemo reads the captions the meeting already shows you. On Upwork, MeetMemo only notes which Zoom or Google Meet links were shared in Messages, so those calls can be labelled “Upwork client call”; it does not read or save your Upwork messages.</p>
+      <p>The captions themselves are produced by the meeting platform (Google Meet, Zoom, Microsoft Teams or Upwork), under that provider's terms, whether or not MeetMemo is installed. MeetMemo reads the captions the meeting already shows you. In Upwork video meetings, MeetMemo reads only the meeting's live captions feed. Elsewhere on Upwork, MeetMemo only notes which Zoom or Google Meet links were shared in Messages, so those calls can be labelled “Upwork client call”; it does not read or save your Upwork messages.</p>
 
       <h2 id="where">Where your data is stored</h2>
       <ul>

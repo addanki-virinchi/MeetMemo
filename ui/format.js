@@ -1,7 +1,7 @@
 // Shared display helpers for the extension pages (history, transcript, popup).
 // Classic script: defines self.MeetMemoFormat. No network, no storage.
 (() => {
-  const PLATFORMS = { googlemeet: 'Google Meet', msteams: 'Microsoft Teams', zoom: 'Zoom' };
+  const PLATFORMS = { googlemeet: 'Google Meet', msteams: 'Microsoft Teams', zoom: 'Zoom', upwork: 'Upwork' };
 
   // Firestore timestamps arrive as { _seconds } or { seconds } depending on the SDK version.
   function toDate(t) {
@@ -17,7 +17,7 @@
     const platform = PLATFORMS[m?.platform] || 'Meeting';
     const code = m?.meetingCode || '';
     const raw = String(m?.title || '').trim();
-    const generated = !raw || raw === 'Untitled meeting' || /^(Google Meet|Microsoft Teams|Zoom)\s+\S+\s+—\s/.test(raw);
+    const generated = !raw || raw === 'Untitled meeting' || /^(Google Meet|Microsoft Teams|Zoom|Upwork)\s+\S+\s+—\s/.test(raw);
     return { platform, code, title: generated ? (code || 'Untitled meeting') : raw, isCustom: !generated };
   }
 
@@ -88,5 +88,46 @@
     return next;
   }
 
-  self.MeetMemoFormat = { PLATFORMS, LANGUAGES, languageName, PREFS_KEY, getPrefs, setPrefs, toDate, meetingHeading, dayLabel, longDate, time, clock, duration, initials, speakerSlot };
+  // ---- Plain-text export (transcript reader's Download, Meetings page export) ----
+
+  const transcriptLine = (s, text = s.text) => `[${new Date(s.ts).toLocaleTimeString()}] ${s.speaker || 'Unknown speaker'}: ${text}`;
+
+  // One meeting as .txt: a short header, a blank line, then one line per saved segment.
+  // `texts` (same order as `items`) replaces the saved text, e.g. a translation; `note` is an
+  // extra header line. No "Exported from" footer here: exportFile() adds it once per file.
+  function transcriptText(meeting, items, { texts = null, note = '' } = {}) {
+    const heading = meetingHeading(meeting);
+    const created = toDate(meeting?.createdAt);
+    const head = [
+      heading.isCustom ? heading.title : `${heading.platform} meeting ${heading.title}`,
+      created ? created.toLocaleString() : '',
+      note,
+    ].filter(Boolean);
+    const body = items.length ? items.map((s, i) => transcriptLine(s, texts?.[i] ?? s.text)).join('\n') : '(No transcript lines were saved for this meeting.)';
+    return `${head.join('\n')}\n\n${body}\n`;
+  }
+
+  // Several meetings' texts in one file, separated by a rule; footer once at the end.
+  const exportFile = (parts) => `${parts.join(`\n${'='.repeat(60)}\n\n`)}\nExported from MeetMemo\n`;
+
+  // Safe file name: "MeetMemo <title> <yyyy-mm-dd>[ suffix].txt".
+  function exportFileName(label, date, suffix = '') {
+    const stamp = date ? date.toISOString().slice(0, 10) : 'transcript';
+    return `MeetMemo ${label} ${stamp}${suffix ? ` ${suffix}` : ''}.txt`.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '-').slice(0, 180);
+  }
+
+  // Hands a text file to the browser's download flow (extension pages only).
+  function downloadText(name, text) {
+    const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+
+  self.MeetMemoFormat = {
+    PLATFORMS, LANGUAGES, languageName, PREFS_KEY, getPrefs, setPrefs, toDate, meetingHeading, dayLabel, longDate, time, clock, duration, initials, speakerSlot,
+    transcriptLine, transcriptText, exportFile, exportFileName, downloadText,
+  };
 })();

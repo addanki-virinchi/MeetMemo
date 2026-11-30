@@ -37,10 +37,13 @@
     .switch { position: relative; width: 34px; height: 20px; margin: 0 6px; padding: 0; flex: none; border: 0; border-radius: 999px;
       background: #3c3d41; cursor: pointer; transition: background .15s; }
     .switch::after { content: ''; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: #b9bbbe; transition: transform .15s, background .15s; }
-    .switch[aria-checked="true"] { background: ${CLAUDE}; }
+    .switch[aria-checked="true"] { background: var(--mm-green-strong, #4cc47b); }
     .switch[aria-checked="true"]::after { transform: translateX(14px); background: #fff; }
     .switch:disabled { opacity: .45; cursor: default; }
-    .switch:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2px; }
+    .switch:focus-visible { outline: 2px solid var(--mm-green, #66dd95); outline-offset: 2px; }
+    :host([data-compact]) .switch { margin: 0; width: 30px; height: 18px; }
+    :host([data-compact]) .switch::after { top: 3px; left: 3px; width: 12px; height: 12px; }
+    :host([data-compact]) .switch[aria-checked="true"]::after { transform: translateX(12px); }
     :host([data-kind="feed"]) { position: fixed; inset: 0; z-index: 2147483647; pointer-events: none;
       font: 14px/1.5 'Segoe UI', system-ui, sans-serif; }
     [hidden] { display: none !important; }
@@ -424,6 +427,17 @@
       else render();
     }, 2000);
   }
+
+  // The Claude tab (sync/assist-dock.js) shows this switch in its own shadow root, where the
+  // document scan above can't see it, so it hands the host element over directly.
+  self.MEETMEMO_CLAUDE_DOCK = {
+    mountToggle(host) {
+      if (dead || !host || !mount(host, 'toggle')) return false;
+      watch();
+      render();
+      return true;
+    },
+  };
 
   if (document.documentElement) start();
   else document.addEventListener('readystatechange', start, { once: true });

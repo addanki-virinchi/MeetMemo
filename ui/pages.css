@@ -154,6 +154,8 @@ h1.page-title { font: 650 28px/1.2 var(--font-display); letter-spacing: -0.02em;
 @media (prefers-reduced-motion: reduce) { .skeleton { animation: none; } }
 .list-footer { display: flex; justify-content: center; margin-top: 18px; }
 .count-line { color: var(--muted); font-size: 13px; margin: -14px 0 22px 2px; }
+.list-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: -14px 0 22px; }
+.list-toolbar .count-line { margin: 0 0 0 2px; }
 
 /* ---- transcript reader ---- */
 .back { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13.5px; margin-bottom: 18px; }

@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Bug tracker · MeetMemo internal</title>
+  <link rel="icon" type="image/png" href="../icons/meetmemo-32.png">
+  <link rel="stylesheet" href="../ui/pages.css">
+  <link rel="stylesheet" href="bugs.css">
+  <!-- Internal V1 testing tool. Not linked from any user-facing page and not web-accessible. -->
+  <script src="../meetmemo.config.js"></script>
+  <script src="bug-tracker.js"></script>
+  <script src="bugs.js" defer></script>
+</head>
+<body class="app">
+  <header class="topnav wide">
+    <div class="inner">
+      <a class="brand" href="../history.html"><img src="../icons/meetmemo-48.png" alt="">MeetMemo</a>
+      <span class="internal-tag">Internal · not visible to users</span>
+      <span class="who" id="version"></span>
+    </div>
+  </header>
+
+  <main class="container wide">
+    <div class="page-header">
+      <div>
+        <p class="eyebrow">V1 testing</p>
+        <h1 class="page-title">Bug tracker</h1>
+        <p class="page-sub">Errors from the extension are recorded here automatically while you use and test it. Everything is stored only in this browser.</p>
+      </div>
+      <div class="header-actions">
+        <button type="button" class="btn" id="import">Import…</button>
+        <div class="menu">
+          <button type="button" class="btn" id="export-btn" aria-haspopup="true" aria-expanded="false">Export</button>
+          <div class="menu-list" id="export-menu" hidden>
+            <button type="button" data-export="md">Markdown report (.md)</button>
+            <button type="button" data-export="json">JSON, re-importable (.json)</button>
+            <button type="button" data-export="csv">Spreadsheet (.csv)</button>
+            <button type="button" data-export="copy">Copy Markdown to clipboard</button>
+          </div>
+        </div>
+        <button type="button" class="btn primary" id="new-bug">Report a bug</button>
+      </div>
+    </div>
+
+    <p class="notice warn" id="disabled-notice" hidden>Automatic capture is turned off in this build (<code>internalBugTracker: false</code> in meetmemo.config.js). Existing reports are shown read-only.</p>
+    <p class="notice" id="flash" hidden aria-live="polite"></p>
+
+    <section class="stats" id="stats" aria-label="Summary"></section>
+
+    <section class="card recurring" id="recurring-card" hidden>
+      <h2>Most frequent</h2>
+      <ol id="recurring"></ol>
+    </section>
+
+    <section class="card filters" aria-label="Filters">
+      <input class="input" type="search" id="f-search" placeholder="Search id, description, error, notes…" aria-label="Search">
+      <select class="input" id="f-platform" aria-label="Platform"></select>
+      <select class="input" id="f-feature" aria-label="Feature"></select>
+      <select class="input" id="f-status" aria-label="Status"></select>
+      <select class="input" id="f-source" aria-label="Source">
+        <option value="">Auto + manual</option>
+        <option value="auto">Captured automatically</option>
+        <option value="manual">Reported manually</option>
+      </select>
+      <label class="date">From <input class="input" type="date" id="f-from"></label>
+      <label class="date">To <input class="input" type="date" id="f-to"></label>
+      <select class="input" id="f-sort" aria-label="Sort">
+        <option value="last">Newest activity first</option>
+        <option value="first">Newest reported first</option>
+        <option value="count">Most occurrences first</option>
+        <option value="id">Bug ID</option>
+      </select>
+      <button type="button" class="btn ghost small" id="f-reset">Clear filters</button>
+    </section>
+
+    <div class="list-toolbar">
+      <p class="count-line" id="count"></p>
+      <button type="button" class="btn ghost small danger-text" id="clear-shown">Delete shown…</button>
+    </div>
+
+    <div class="table-wrap">
+      <table class="bugs" id="bugs">
+        <thead>
+          <tr>
+            <th scope="col">ID</th>
+            <th scope="col">Last seen</th>
+            <th scope="col">Platform</th>
+            <th scope="col">Feature</th>
+            <th scope="col">Description</th>
+            <th scope="col" class="num">Times</th>
+            <th scope="col">Status</th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <div class="empty" id="empty" hidden>
+        <h2>No bugs here</h2>
+        <p id="empty-text">Nothing has been recorded yet. Errors appear automatically as you use MeetMemo.</p>
+      </div>
+    </div>
+  </main>
+
+  <template id="detail-tpl">
+    <tr class="detail-row"><td colspan="7"><div class="detail">
+      <div class="detail-grid">
+        <div class="col">
+          <dl class="facts">
+            <div><dt>Bug ID</dt><dd data-f="id"></dd></div>
+            <div><dt>First seen</dt><dd data-f="createdAt"></dd></div>
+            <div><dt>Last seen</dt><dd data-f="lastSeenAt"></dd></div>
+            <div><dt>Occurrences</dt><dd data-f="occurrences"></dd></div>
+            <div><dt>Source</dt><dd data-f="source"></dd></div>
+            <div><dt>Where</dt><dd data-f="where"></dd></div>
+          </dl>
+          <label class="field">Short description<input class="input" data-e="description"></label>
+          <label class="field">Error details<textarea class="input mono" rows="4" data-e="error"></textarea></label>
+          <details class="logs">
+            <summary>Diagnostic logs</summary>
+            <textarea class="input mono" rows="14" data-e="logs"></textarea>
+          </details>
+        </div>
+        <div class="col side">
+          <label class="field">Status<select class="input" data-e="status"></select></label>
+          <label class="field">Platform<select class="input" data-e="platform"></select></label>
+          <label class="field">Affected feature<select class="input" data-e="feature"></select></label>
+          <label class="field">Additional notes<textarea class="input" rows="7" data-e="notes" placeholder="Investigation findings, root cause, fix commit…"></textarea></label>
+          <div class="detail-actions">
+            <button type="button" class="btn primary small" data-a="save">Save changes</button>
+            <button type="button" class="btn small" data-a="copy">Copy as Markdown</button>
+            <button type="button" class="btn ghost small danger-text" data-a="delete">Delete</button>
+          </div>
+          <h3>History</h3>
+          <ol class="history" data-f="history"></ol>
+        </div>
+      </div>
+    </div></td></tr>
+  </template>
+
+  <dialog id="new-dialog" aria-labelledby="new-title">
+    <form method="dialog" id="new-form">
+      <h2 id="new-title">Report a bug</h2>
+      <div class="form-grid">
+        <label class="field">Date &amp; time<input class="input" type="datetime-local" name="occurredAt" required></label>
+        <label class="field">Status<select class="input" name="status"></select></label>
+        <label class="field">Platform<select class="input" name="platform"></select></label>
+        <label class="field">Affected feature<select class="input" name="feature"></select></label>
+      </div>
+      <label class="field">Short description<input class="input" name="description" required maxlength="500" placeholder="What went wrong, in one line"></label>
+      <label class="field">Error details<textarea class="input mono" name="error" rows="3" placeholder="Error message, exception or unexpected behaviour"></textarea></label>
+      <label class="field">Diagnostic logs<textarea class="input mono" name="logs" rows="5" placeholder="Console errors, stack traces, steps to reproduce"></textarea></label>
+      <label class="field">Additional notes<textarea class="input" name="notes" rows="3"></textarea></label>
+      <div class="dialog-actions">
+        <button type="button" class="btn ghost" id="new-cancel">Cancel</button>
+        <button type="submit" class="btn primary" value="save">Add bug</button>
+      </div>
+    </form>
+  </dialog>
+
+  <input type="file" id="import-file" accept=".json,application/json" hidden>
+</body>
+</html>
