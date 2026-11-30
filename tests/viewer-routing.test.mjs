@@ -370,14 +370,16 @@ test('ROUTE-01: bundle bridge anchors are present exactly once', () => {
   const manifest = JSON.parse(read('manifest.json'));
   const sync = manifest.content_scripts.find((c) => c.js.includes('sync/content.js'));
   assert.deepEqual(sync.js, ['extension-auth/session.js', 'extension-auth/localBridge.js', 'extension-auth/links.js', 'extension-auth/panelPrivacy.js', 'sync/live-detect.js', 'sync/platforms.js', 'sync/upwork-captions.js', 'sync/content.js', 'sync/claude-dock.js', 'sync/assist-dock.js']);
-  // Three equal tabs (Transcript | Claude | Notes). The Claude switch moved from the tab bar into the
+  // Two equal tabs (Transcript | Claude); the Notes tab was removed. The Claude switch moved from the tab bar into the
   // Claude tab's controls row: sync/assist-dock.js hands its host to sync/claude-dock.js.
   assert.equal(content.split('data-meetmemo-claude-toggle').length - 1, 0, 'no toggle placeholder left in the tab bar');
   once(content, 'className:"mm-tabs",role:"tablist"');
-  once(content, 'onClick:()=>{mmD(Iw("Notes")),t("LiveTranscript"),G("Change meeting content tab",{tab:"Notes"})}');
+  assert.equal(content.split('mmD(Iw("Notes"))').length - 1, 0, 'no Notes tab in the tab bar');
+  assert.equal(content.split('case"Notes":').length - 1, 0, 'no Notes pane in the content view');
+  assert.equal(content.split('c.dispatch(Iw("Notes"))').length - 1, 0, 'saved notes never switch the widget to a Notes tab');
   once(content, 'onClick:()=>{mmD(Iw("Transcript")),m({},"LiveTranscript")}');
   once(content, 'ie.default.createElement("div",{className:"mm-claude-scroll"},ie.default.createElement(uNe,{onQuickPrompt:Je})');
-  assert.equal(content.split('createElement(yRe,').length - 1, 0, 'Notes is a top-level tab, not a sub-tab');
+  assert.equal(content.split('createElement(yRe,').length - 1, 0, 'no Notes sub-tab either');
   assert.match(read('sync/assist-dock.js'), /self\.MEETMEMO_CLAUDE_DOCK\?\.mountToggle\(toggleHost\)/);
   assert.match(read('sync/claude-dock.js'), /self\.MEETMEMO_CLAUDE_DOCK = \{\s*mountToggle\(host\)/);
   // Dragging starts from the header (grip + logo), so scrollbars and transcript text stay usable.
