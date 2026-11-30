@@ -5,4 +5,7 @@
 // Moving hosts (Render -> DigitalOcean -> ...) only means running that script again.
 self.MEETMEMO_CONFIG = {
   apiBaseUrl: 'https://meetmemo-api.onrender.com',
+  // Internal bug tracker for V1 testing (debug/bug-tracker.js, page: debug/bugs.html). Records the
+  // extension's own errors locally in this browser only; set to false for a build without it.
+  internalBugTracker: true,
 };

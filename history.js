@@ -403,6 +403,7 @@ async function loadDocs() {
     renderDocs();
   } catch (e) {
     if (myGen !== gen || e.code === 'account_changed') return;
+    self.MeetMemoBugs?.report({ feature: 'document', error: e instanceof Error ? e : String(e), description: `Couldn't load context documents (${e.code || e.status || 'error'})` });
     if (e.code === 'route_not_found') docStatus('This MeetMemo server is out of date. Deploy the latest backend to upload meeting documents.', 'warn');
     else docStatus(`Couldn't load your documents. ${docError(e)}`, 'error');
   }
@@ -434,6 +435,13 @@ async function uploadFiles(files) {
       added += 1;
       renderDocs();
     } catch (e) {
+      // Internal bug tracker (debug/bug-tracker.js); a no-op when it isn't loaded.
+      self.MeetMemoBugs?.report({
+        feature: 'document',
+        error: e instanceof Error ? e : String(e),
+        description: `Document upload failed (${e?.code || e?.status || e?.name || 'error'})`,
+        logs: `File: ${mimeFor(file)}, ${file.size} bytes`,
+      });
       if (myGen !== gen) return;
       failed.push(e instanceof TypeError || e?.name === 'TimeoutError' || e?.status ? `${file.name}: ${docError(e)}` : `${e.message}`);
     }

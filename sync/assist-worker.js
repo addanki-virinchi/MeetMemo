@@ -207,6 +207,15 @@
       } catch (err) {
         const code = err?.name === 'TimeoutError' ? 'timeout' : err instanceof TypeError ? 'network' : err?.code || 'failed';
         reply = { type: 'result', reqId: msg.reqId, ok: false, error: { code, message: err?.message || '' } };
+        if (code !== 'signed_out' && code !== 'account_changed') {
+          const what = isAssist ? `assist action "${msg.action}"` : isAsk ? '"Ask me anything"' : 'context-document count';
+          self.MeetMemoBugs?.report({
+            feature: msg?.type === 'docs' ? 'document' : 'ai',
+            platform: msg.meeting?.platform || undefined,
+            error: err instanceof Error ? err : `${code}: ${err?.message || ''}`,
+            description: `Claude ${what} failed (${code})`,
+          });
+        }
       }
       if (open) { try { port.postMessage(reply); } catch { /* the tab went away */ } }
     });

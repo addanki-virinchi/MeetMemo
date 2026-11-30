@@ -203,6 +203,30 @@ The production bundles are edited only at these anchors. Each is present exactly
   account is used.
 * Backend: `cd backend && npm test`. Route tests run against an in-memory Firestore fake.
 
+### Internal bug tracker (V1 testing)
+
+An internal page that records the extension's own errors while it is used and tested. It is not
+a user feature: no page links to it and it is not web-accessible.
+
+* Open it at `chrome-extension://gnolicpkknhchlmmfgamghnjcbmpndlf/debug/bugs.html` (the id is
+  fixed by the manifest `key`), or run `MeetMemoBugs.open()` in the service worker's DevTools console.
+* Captured automatically (`debug/bug-tracker.js`, loaded first in the service worker, the meeting-tab
+  content scripts and the transcript/history/settings/auth pages): uncaught errors, unhandled
+  rejections, `console.error`, and `console.warn` lines tagged `[MeetMemo …]`. Claude live answers,
+  assist actions and document uploads also report their failures explicitly. In meeting tabs only
+  errors from the extension's own files are kept, never the meeting site's.
+* Each bug has an id (`MM-0001`…), first/last seen, platform, affected feature, error details,
+  short description, diagnostic logs (stack, context, the last 40 console lines), status
+  (New / Under Investigation / Fixed / Resolved) and notes. Repeats of the same error increase
+  its count; a repeat after Fixed/Resolved reopens it.
+* The page filters by platform, feature, status, source and date, and exports the shown bugs as
+  Markdown (good for pasting to an AI), JSON (re-importable on another machine) or CSV.
+* Stored only in `chrome.storage.local` (key `meetmemo_bugs`, at most 500 bugs). Tokens are
+  redacted. Logs can include meeting question text, so share exports only internally.
+* Turn it off for a build with `internalBugTracker: false` in `meetmemo.config.js`.
+* Console wrapping means DevTools shows `bug-tracker.js` as the source link for warnings and
+  errors; expand the message to see the real caller in its stack trace.
+
 ### Limitations
 
 * Not verified in a live browser: login, panel/popup/options agreement, Meet capture, Pause,

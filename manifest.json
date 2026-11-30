@@ -112,6 +112,7 @@
     "*://*.upwork.com/nx/UVM_*"
    ],
    "js": [
+    "debug/bug-tracker.js",
     "extension-auth/session.js",
     "extension-auth/localBridge.js",
     "extension-auth/links.js",
@@ -130,6 +131,7 @@
     "*://*.upwork.com/*"
    ],
    "js": [
+    "debug/bug-tracker.js",
     "sync/platforms.js",
     "sync/upwork.js"
    ],

@@ -154,7 +154,7 @@ test('PLATFORM-02: Zoom and Teams get the same scripts, pages and permissions as
   for (const f of ['zoom.inline.js', 'msteams.inline.js', 'googlemeet.inline.js']) assert.doesNotThrow(() => read(f));
   const upwork = manifest.content_scripts.find((c) => c.js.includes('sync/upwork.js'));
   assert.deepEqual(upwork.matches, ['*://*.upwork.com/*']);
-  assert.deepEqual(upwork.js, ['sync/platforms.js', 'sync/upwork.js']);
+  assert.deepEqual(upwork.js, ['debug/bug-tracker.js', 'sync/platforms.js', 'sync/upwork.js']);
 });
 
 // ---------------------------------------------------------------- PLATFORM-03 Zoom links
