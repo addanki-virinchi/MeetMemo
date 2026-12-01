@@ -42,6 +42,7 @@ export function createLivePanel({ meetingId, api, lookup, onCite }) {
   const panel = $('live-panel');
   const list = $('live-cards');
   const status = $('live-status');
+  self.MeetMemoMarkdown?.ensureStyles(document.head);
   const toggle = $('auto-answer');
   const tabs = document.querySelector('.view-tabs');
   const aiTab = tabs?.querySelector('[data-view="ai"]');
@@ -220,6 +221,8 @@ export function createLivePanel({ meetingId, api, lookup, onCite }) {
   }
 
   function answerBody(c, streaming) {
+    const MD = self.MeetMemoMarkdown;
+    if (MD) return MD.render(String(c.answer || '').trim(), { streaming, className: 'answer' });
     const body = el('div', 'answer');
     const blocks = String(c.answer || '').trim().split(/\n{2,}|\n(?=[-*•]\s)/).filter((b) => b.trim());
     blocks.forEach((b) => body.append(el('p', '', b.replace(/\*\*(.+?)\*\*/g, '$1').replace(/\s*\n\s*/g, ' '))));

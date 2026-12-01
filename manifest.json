@@ -123,6 +123,7 @@
     "sync/upwork-captions.js",
     "sync/content.js",
     "sync/claude-dock.js",
+    "ui/markdown.js",
     "sync/assist-dock.js"
    ],
    "run_at": "document_start"

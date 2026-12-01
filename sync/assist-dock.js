@@ -213,8 +213,16 @@
     .askgroup .response::before { display: none; }
     .q.ask { font-style: normal; color: var(--t1); font-weight: 500; font-size: 13.5px; }
     .q { margin: 0 0 6px; color: var(--t2); font-size: 12.5px; font-style: italic; }
-    .text { margin: 0; color: var(--t1); font-size: 15px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .text { margin: 0; color: var(--t1); font-size: 15px; line-height: 1.55; overflow-wrap: anywhere; }
     .text.muted { color: var(--t2); font-size: 13.5px; }
+    /* Markdown in answers (ui/markdown.js supplies the layout; these are the widget's colours). */
+    .text.md { --md-strong: var(--t1); --md-link: var(--g); --md-line: var(--b2); --md-code-bg: #1b1c20; --md-muted: var(--t3);
+      --md-code-fg: #e6e7ea; --md-k: #c678dd; --md-s: #98c379; --md-n: #d19a66; --md-c: #7f848e; --md-f: #61afef; --md-ty: #e5c07b; }
+    .text.md { color-scheme: dark; }
+    .text.md .md-code, .text.md .md-table { margin-inline: -2px; }
+    .text .caret { display: inline-block; width: 6px; height: 14px; margin-left: 2px; vertical-align: -2px; border-radius: 1px;
+      background: var(--g); animation: blink 1s steps(2, start) infinite; }
+    @keyframes blink { to { visibility: hidden; } }
     .note { margin: 8px 0 0; color: var(--t2); font-size: 12.5px; }
     .note b { color: var(--t1); font-weight: 500; }
     .error { display: flex; align-items: flex-start; gap: 8px; margin: 2px 0 8px; color: var(--danger); font-size: 13.5px; }
@@ -241,7 +249,7 @@
     .wrap.expanded .text { font-size: 16px; line-height: 1.6; }
 
     @media (prefers-reduced-motion: reduce) {
-      .skeleton i, .spinner { animation: none; }
+      .skeleton i, .spinner, .text .caret { animation: none; }
       .card, .tile, .fold { transition: none; }
     }
   `;
@@ -611,7 +619,9 @@
     const skeleton = el('div', 'skeleton');
     skeleton.append(el('i'), el('i'), el('i'));
     const q = el('p', 'q');
-    const text = el('p', 'text');
+    const text = el('div', 'text md');
+    let shownText = ''; // the answer as written (Markdown), for Copy
+    let drawn = null; // what `text` currently shows, so unchanged answers are not rebuilt
     const note = el('p', 'note');
     const error = el('p', 'error');
     const errorText = el('span');
@@ -630,7 +640,7 @@
     setCopy(false);
     copy.addEventListener('click', async () => {
       try {
-        await navigator.clipboard.writeText(text.textContent);
+        await navigator.clipboard.writeText(shownText);
         setCopy(true);
         setTimeout(() => setCopy(false), 1500);
       } catch { /* clipboard blocked */ }
@@ -741,7 +751,15 @@
       q.textContent = q.hidden ? '' : isAsk ? current.question : `“${d.question}”`;
       const shown = d ? (isAsk ? stripCites(d.text) : d.text) : partial;
       text.hidden = !shown;
-      text.textContent = shown || '';
+      shownText = shown || '';
+      const streaming = !!partial;
+      const key = `${streaming ? 1 : 0}\u0000${shownText}`;
+      if (drawn !== key) {
+        drawn = key;
+        const MD = self.MeetMemoMarkdown;
+        if (MD) text.replaceChildren(...MD.render(shownText, { streaming }).childNodes);
+        else { text.textContent = shownText; text.style.whiteSpace = 'pre-wrap'; } // keeps line breaks without ui/markdown.js
+      }
       text.classList.toggle('muted', !!noQuestion);
 
       note.replaceChildren();
@@ -790,7 +808,7 @@
     host.dataset.meetmemoMounted = '1';
     const root = host.attachShadow({ mode: 'open' });
     const style = el('style');
-    style.textContent = CSS;
+    style.textContent = (self.MeetMemoMarkdown?.css || '') + CSS;
     root.append(style);
     const ui = mountUi(root);
     mounts.add({ host, root, update: ui.update, reveal: ui.reveal });

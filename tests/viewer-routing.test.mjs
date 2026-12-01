@@ -389,7 +389,7 @@ test('ROUTE-01: bundle bridge anchors are present exactly once', () => {
   const manifest = JSON.parse(read('manifest.json'));
   const sync = manifest.content_scripts.find((c) => c.js.includes('sync/content.js'));
   // debug/bug-tracker.js first: the internal V1 bug tracker captures errors from everything after it.
-  assert.deepEqual(sync.js, ['debug/bug-tracker.js', 'extension-auth/session.js', 'extension-auth/localBridge.js', 'extension-auth/links.js', 'extension-auth/panelPrivacy.js', 'sync/live-detect.js', 'sync/platforms.js', 'sync/upwork-captions.js', 'sync/content.js', 'sync/claude-dock.js', 'sync/assist-dock.js']);
+  assert.deepEqual(sync.js, ['debug/bug-tracker.js', 'extension-auth/session.js', 'extension-auth/localBridge.js', 'extension-auth/links.js', 'extension-auth/panelPrivacy.js', 'sync/live-detect.js', 'sync/platforms.js', 'sync/upwork-captions.js', 'sync/content.js', 'sync/claude-dock.js', 'ui/markdown.js', 'sync/assist-dock.js']);
   // Two equal tabs (Transcript | Claude); the Notes tab was removed. The Claude switch moved from the tab bar into the
   // Claude tab's controls row: sync/assist-dock.js hands its host to sync/claude-dock.js.
   assert.equal(content.split('data-meetmemo-claude-toggle').length - 1, 0, 'no toggle placeholder left in the tab bar');
@@ -421,9 +421,9 @@ test('ROUTE-01: bundle bridge anchors are present exactly once', () => {
   assert.ok(read('ui/widget-theme.css').includes('.mm-widget-inner { width: 430px !important;'), 'CSS width matches');
   // Share opens this meeting's saved transcript (MEETMEMO_LINKS), never the hosted share menu.
   once(content, 'ee=()=>(G("Transcript Sharing Started",{source:fv,team_id:n?.team?.id}),Za("share-button"),!1)');
-  once(content, 'var mmBodyH=()=>Math.max(200,(_n()?window.innerHeight-108:Math.min(688,window.innerHeight-24)-56)-60-66)');
+  once(content, 'var mmBodyH=()=>Math.max(200,(_n()?window.innerHeight-108:Math.min(688,window.innerHeight-24)-56)-60-52)');
   const theme = read('ui/widget-theme.css');
-  for (const rule of ['--mm-widget-h: min(688px, calc(100vh - 24px));', '--mm-header-h: 56px;', '--mm-tabs-h: 60px;', '--mm-toolbar-h: 66px;']) assert.ok(theme.includes(rule), rule);
+  for (const rule of ['--mm-widget-h: min(688px, calc(100vh - 24px));', '--mm-header-h: 56px;', '--mm-tabs-h: 60px;', '--mm-toolbar-h: 52px;']) assert.ok(theme.includes(rule), rule);
   assert.ok(manifest.content_scripts.some((c) => c.css?.join() === 'content.css,ui/widget-theme.css'), 'theme loads after content.css');
   once(content, 'Iv.default.createElement("div",{"data-meetmemo-claude-feed":""})');
   assert.equal(content.split('defaultMessage:"Claude"').length - 1, 3, 'tab, minimised button and its tooltip say Claude');

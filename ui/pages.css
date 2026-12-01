@@ -240,6 +240,9 @@ body.panel-closed .ai-panel { display: none; }
 .answer li::marker { color: var(--muted); }
 .answer strong { color: var(--ink); font-weight: 620; }
 .answer > :last-child { margin-bottom: 0; }
+/* Markdown in answers (ui/markdown.js): page colours for its tokens. */
+.md { --md-strong: var(--ink); --md-link: var(--accent); --md-line: var(--line-strong); --md-code-bg: var(--surface-2);
+  --md-muted: var(--muted); --md-mono: var(--mono); }
 .cite {
   display: inline-flex; align-items: center; height: 19px; padding: 0 6px; margin: 0 1px; vertical-align: 1px;
   border: 1px solid var(--line-strong); border-radius: 5px; background: var(--surface-2); color: var(--accent);

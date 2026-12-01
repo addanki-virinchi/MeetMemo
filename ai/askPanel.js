@@ -60,76 +60,31 @@ function codeOf(e) {
   return 'ai_failed';
 }
 
-// ---- Answer formatting: paragraphs, "- " / "1. " lists, **bold**, citation chips. DOM only. ----
-function renderInline(parent, text, msg, ctx) {
-  const re = /\*\*(.+?)\*\*|\[\[cite:(\d+)\]\]/g;
-  let i = 0;
-  let m;
-  while ((m = re.exec(text))) {
-    if (m.index > i) parent.append(text.slice(i, m.index));
-    if (m[1] !== undefined) {
-      const strong = el('strong');
-      renderInline(strong, m[1], msg, ctx);
-      parent.append(strong);
-    } else {
-      const segId = msg.citations?.[Number(m[2])];
-      const seg = segId ? ctx.lookup(segId) : null;
-      if (seg) {
-        const chip = el('button', 'cite', seg.time);
-        chip.type = 'button';
-        chip.dataset.segmentId = segId;
-        chip.title = `${seg.speaker}: ${seg.text}`;
-        chip.setAttribute('aria-label', `Go to line at ${seg.time}`);
-        parent.append(chip);
-      }
-    }
-    i = re.lastIndex;
-  }
-  if (i < text.length) parent.append(text.slice(i));
+// ---- Answer formatting: Markdown (ui/markdown.js) plus citation chips. DOM only. ----
+function citeChip(n, msg, ctx) {
+  const segId = msg.citations?.[n];
+  const seg = segId ? ctx.lookup(segId) : null;
+  if (!seg) return null;
+  const chip = el('button', 'cite', seg.time);
+  chip.type = 'button';
+  chip.dataset.segmentId = segId;
+  chip.title = `${seg.speaker}: ${seg.text}`;
+  chip.setAttribute('aria-label', `Go to line at ${seg.time}`);
+  return chip;
 }
 
 function formatAnswer(msg, ctx, streaming) {
-  let text = String(msg.text || '').trim();
-  if (streaming && (text.match(/\*\*/g) || []).length % 2) text += '**';
-  const root = el('div', 'answer');
-  for (const block of text.split(/\n{2,}/)) {
-    const lines = block.split('\n').filter((l) => l.trim());
-    if (!lines.length) continue;
-    const bullet = lines.every((l) => /^\s*[-*•]\s+/.test(l));
-    const numbered = !bullet && lines.every((l) => /^\s*\d+[.)]\s+/.test(l));
-    if (bullet || numbered) {
-      const list = el(numbered ? 'ol' : 'ul');
-      for (const l of lines) {
-        const li = el('li');
-        renderInline(li, l.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, ''), msg, ctx);
-        list.append(li);
-      }
-      root.append(list);
-    } else {
-      // Mixed blocks: a lead-in line followed by bullets.
-      const p = el('p');
-      let list = null;
-      for (const l of lines) {
-        if (/^\s*[-*•]\s+/.test(l)) {
-          if (!list) { list = el('ul'); }
-          const li = el('li');
-          renderInline(li, l.replace(/^\s*[-*•]\s+/, ''), msg, ctx);
-          list.append(li);
-        } else {
-          if (p.childNodes.length) p.append(el('br'));
-          renderInline(p, l, msg, ctx);
-        }
-      }
-      if (p.childNodes.length) root.append(p);
-      if (list) root.append(list);
-    }
+  const text = String(msg.text || '').trim();
+  const MD = self.MeetMemoMarkdown;
+  if (!MD) {
+    const p = el('p', '', text);
+    p.style.whiteSpace = 'pre-wrap';
+    const root = el('div', 'answer');
+    root.append(p);
+    if (streaming) p.append(el('span', 'caret'));
+    return root;
   }
-  if (streaming) {
-    const last = root.lastElementChild;
-    const target = last && (last.tagName === 'UL' || last.tagName === 'OL') ? last.lastElementChild : last;
-    (target || root).append(el('span', 'caret'));
-  }
-  return root;
+  return MD.render(text, { streaming, className: 'answer', cite: (n) => citeChip(n, msg, ctx) });
 }
 
 function plainText(msg, ctx) {
@@ -146,6 +101,7 @@ export function createAskPanel({ api, meetingId, live = false, lookup, onCite })
   const send = $('ai-send');
   const toggle = $('ai-toggle');
   const ctx = { lookup: (id) => (id ? lookup(id) : null) };
+  self.MeetMemoMarkdown?.ensureStyles(document.head);
 
   let user = null;
   let gen = 0;

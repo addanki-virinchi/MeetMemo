@@ -10,7 +10,7 @@
  * #MeetMemo-content-div simply come after content.css's own MeetMemo-theme tokens.
  *
  * The heights below must agree with mmBodyH() in content.js:
- *   widget = min(688px, 100vh - 24px) = header 56 + tabs 60 + body + toolbar 66
+ *   widget = min(688px, 100vh - 24px) = header 56 + tabs 60 + body + toolbar 52
  */
 
 @layer properties, MeetMemo-theme, MeetMemo-base, MeetMemo-components, MeetMemo-utilities;
@@ -45,7 +45,7 @@
   --mm-widget-h: min(688px, calc(100vh - 24px));
   --mm-header-h: 56px;
   --mm-tabs-h: 60px;
-  --mm-toolbar-h: 66px;
+  --mm-toolbar-h: 52px;
 
   /* ---- re-point the bundle's own tokens at the MeetMemo palette ---- */
   --color-brand: var(--mm-green-deep);
@@ -203,7 +203,8 @@
   display: flex !important;
   align-items: center !important;
   justify-content: space-evenly !important;
-  padding: 0 14px !important;
+  gap: 8px !important;
+  padding: 0 12px !important;
   flex: none !important;
   margin-top: auto !important;
   background: var(--mm-toolbar) !important;
@@ -212,8 +213,8 @@
 .mm-main-float .mm-toolbar { border-radius: 0 0 22px 22px !important; }
 .mm-toolbar .rounded-\[50\%\] {
   margin: 0 !important;
-  width: 40px !important;
-  height: 40px !important;
+  width: 36px !important;
+  height: 36px !important;
   border: 1px solid var(--mm-border) !important;
   background: #1d1e21 !important;
   box-shadow: none !important;
@@ -221,9 +222,9 @@
 }
 .mm-toolbar .rounded-\[50\%\]:hover { background: var(--mm-surface-3) !important; }
 .mm-toolbar .rounded-\[50\%\]:active { transform: scale(0.96) !important; }
-.mm-toolbar .size-\[50px\] { width: 38px !important; height: 38px !important; }
+.mm-toolbar .size-\[50px\] { width: 36px !important; height: 36px !important; }
 /* Smaller glyphs inside the round toolbar buttons (Share, Screenshot, Pause, ...). */
-.mm-toolbar .rounded-\[50\%\] svg { width: 18px !important; height: 18px !important; }
+.mm-toolbar .rounded-\[50\%\] svg { width: 17px !important; height: 17px !important; }
 
 /* Nothing in the narrower panel is clipped: long labels wrap instead of running out of view. */
 .mm-widget .mm-private { flex-wrap: wrap !important; text-align: center !important; padding-inline: 10px !important; }
@@ -246,7 +247,7 @@
 .mm-prev-meeting { margin-top: 10px !important; }
 .mm-chat { padding: 12px 0 4px !important; }
 .mm-chat-loading { display: flex !important; justify-content: center !important; padding: 14px 0 !important; }
-.mm-composer { padding: 8px 14px 4px !important; background: var(--mm-bg) !important; }
+.mm-composer { padding: 8px 14px 2px !important; background: var(--mm-bg) !important; }
 .mm-composer .mb-1\.5 { margin-bottom: 0 !important; }
 textarea.mm-input {
   display: block !important;
@@ -330,6 +331,6 @@ textarea.mm-input:focus-visible { border-color: var(--mm-green-line) !important;
 }
 .mm-composer .mm-mic-note.is-error { color: var(--mm-danger) !important; border-color: rgba(255, 138, 122, 0.45) !important; }
 @media (prefers-reduced-motion: reduce) { .mm-composer .mm-mic.is-on { animation: none !important; } }
-.mm-private { margin: 6px 0 0 !important; color: var(--mm-text-3) !important; font-size: 12px !important; line-height: 16px !important; }
+.mm-private { margin: 4px 0 0 !important; color: var(--mm-text-3) !important; font-size: 12px !important; line-height: 15px !important; }
 
 } /* @layer MeetMemo-theme */
