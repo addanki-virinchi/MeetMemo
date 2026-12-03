@@ -67,7 +67,7 @@
         previous,
         ...(msg.userName ? { userName: String(msg.userName).slice(0, 200) } : {}),
         ...(prefs.aiLanguage ? { answerLanguage: prefs.aiLanguage } : {}),
-        ...(['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'].includes(prefs.aiModel) ? { model: prefs.aiModel } : {}),
+        ...(['claude-haiku-5-5', 'claude-sonnet-5-5'].includes(prefs.aiModel) ? { model: prefs.aiModel } : {}),
         ...(['low', 'medium', 'high'].includes(prefs.aiEffort) ? { effort: prefs.aiEffort } : {}),
         ...(timeZone ? { timeZone } : {}),
       });
@@ -97,7 +97,7 @@
         question,
         ...(typeof msg.threadId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(msg.threadId) ? { threadId: msg.threadId } : {}),
         ...(prefs.aiLanguage ? { answerLanguage: prefs.aiLanguage } : {}),
-        ...(['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'].includes(prefs.aiModel) ? { model: prefs.aiModel } : {}),
+        ...(['claude-haiku-5-5', 'claude-sonnet-5-5'].includes(prefs.aiModel) ? { model: prefs.aiModel } : {}),
         ...(['low', 'medium', 'high'].includes(prefs.aiEffort) ? { effort: prefs.aiEffort } : {}),
         ...(timeZone ? { timeZone } : {}),
       };
@@ -126,8 +126,10 @@
       let threadId = null;
       let status = 'complete';
       let lineCount = null;
+      const calcs = []; // calculator results: numbers used, expression, result, source times
       const handle = (event, data) => {
         if (event === 'meta') { threadId = data.threadId || null; lineCount = data.lineCount ?? null; }
+        else if (event === 'calc' && data?.calc) calcs[data.index ?? calcs.length] = data.calc;
         else if (event === 'delta') { text += data.text || ''; onText(text); }
         else if (event === 'done') status = data.status || 'complete';
         else if (event === 'error') throw fail(data.code || 'failed', data.message);
@@ -157,7 +159,7 @@
         if (done) break;
       }
       if (!text.trim()) throw fail('empty_answer', 'No answer came back. Try again.');
-      return { text, threadId, status, lineCount, model: body.model, effort: body.effort };
+      return { text, threadId, status, lineCount, calcs: calcs.filter(Boolean), model: body.model, effort: body.effort };
     }
 
     // How many uploaded context documents the assistant will use (shown in the Claude tab).

@@ -92,6 +92,8 @@ function openViewer(browser, backend, query = '?id=m1') {
     createAuthProvider: () => provider,
     createClient: (p) => createApiClient({ baseUrl: 'http://api.test', authProvider: p, fetchImpl: backend.fetchImpl }),
     createAskPanel,
+    // Recap tab beside Ask (ai/recapPanel.js, tested in ai.test.mjs): a silent stub here.
+    createRecapPanel: () => ({ setUser() {}, transcriptReady() {} }),
     // The live view uses the MeetMemo AI panel instead; same stub contract.
     createLivePanel: () => ({
       setUser: (u) => panelCalls.push(['setUser', u ? u.uid : null]),
@@ -389,7 +391,7 @@ test('ROUTE-01: bundle bridge anchors are present exactly once', () => {
   const manifest = JSON.parse(read('manifest.json'));
   const sync = manifest.content_scripts.find((c) => c.js.includes('sync/content.js'));
   // debug/bug-tracker.js first: the internal V1 bug tracker captures errors from everything after it.
-  assert.deepEqual(sync.js, ['debug/bug-tracker.js', 'extension-auth/session.js', 'extension-auth/localBridge.js', 'extension-auth/links.js', 'extension-auth/panelPrivacy.js', 'sync/live-detect.js', 'sync/platforms.js', 'sync/upwork-captions.js', 'sync/content.js', 'sync/claude-dock.js', 'ui/markdown.js', 'sync/assist-dock.js']);
+  assert.deepEqual(sync.js, ['debug/bug-tracker.js', 'extension-auth/session.js', 'extension-auth/localBridge.js', 'extension-auth/links.js', 'extension-auth/panelPrivacy.js', 'ui/panelMenu.js', 'sync/live-detect.js', 'sync/platforms.js', 'sync/upwork-captions.js', 'sync/content.js', 'sync/claude-dock.js', 'ui/markdown.js', 'sync/assist-dock.js']);
   // Two equal tabs (Transcript | Claude); the Notes tab was removed. The Claude switch moved from the tab bar into the
   // Claude tab's controls row: sync/assist-dock.js hands its host to sync/claude-dock.js.
   assert.equal(content.split('data-meetmemo-claude-toggle').length - 1, 0, 'no toggle placeholder left in the tab bar');

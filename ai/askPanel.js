@@ -5,6 +5,11 @@
 // holds no keys. Answers cite transcript lines as [[cite:N]] markers; N indexes the answer's
 // `citations` list of segment ids, shown here as time chips that jump to the line.
 //
+// Writing requests ("the main takeaways", "a summary I can share with my team") are ordinary
+// questions; their answers get a "Copy for sharing" action that leaves the timestamps out.
+// Calculations Claude made with the server's calculator tool arrive as `calc` events and are shown
+// under the answer: the numbers used (each with a time chip to its line), the expression and the result.
+//
 // Follows the page's identity: setUser() aborts any answer in progress and clears everything,
 // and every async step checks the generation it started in (same pattern as transcript.js).
 const F = self.MeetMemoFormat;
@@ -87,11 +92,57 @@ function formatAnswer(msg, ctx, streaming) {
   return MD.render(text, { streaming, className: 'answer', cite: (n) => citeChip(n, msg, ctx) });
 }
 
-function plainText(msg, ctx) {
-  return String(msg.text || '').replace(/\[\[cite:(\d+)\]\]/g, (_, i) => {
+// Copy: citations become [10:16]. Copy for sharing (withTimes: false): citations are dropped,
+// for pasting into chat or email. Bold markers are removed either way.
+function plainText(msg, ctx, { withTimes = true } = {}) {
+  return String(msg.text || '').replace(/\s?\[\[cite:(\d+)\]\]/g, (m, i) => {
+    if (!withTimes) return '';
     const seg = ctx.lookup(msg.citations?.[Number(i)]);
-    return seg ? `[${seg.time}]` : '';
-  }).replace(/\*\*(.+?)\*\*/g, '$1').trim();
+    return seg ? ` [${seg.time}]` : '';
+  }).replace(/\*\*(.+?)\*\*/g, '$1').replace(/[ \t]+\n/g, '\n').trim();
+}
+
+// Calculations behind an answer. Each input shows its value, what it is and a chip to the line it
+// was said on; a number that is not on that line is flagged so the user checks it.
+function renderCalcs(msg, ctx) {
+  const calcs = (msg.calcs || []).filter(Boolean);
+  if (!calcs.length) return null;
+  const box = el('details', 'calcs');
+  box.open = true;
+  box.append(el('summary', '', `${calcs.length} calculation${calcs.length === 1 ? '' : 's'}`));
+  for (const c of calcs) {
+    const card = el('div', 'calc');
+    card.append(el('div', 'calc-label', c.label || 'Calculation'));
+    const expr = el('div', 'calc-expr');
+    expr.append(el('code', '', c.expression), ' = ', el('strong', '', c.resultText ?? String(c.result)));
+    card.append(expr);
+    const inputs = (c.inputs || []).filter((i) => i && i.value !== undefined);
+    if (inputs.length) {
+      const ul = el('ul', 'calc-inputs');
+      for (const i of inputs) {
+        const li = el('li');
+        li.append(el('span', 'num', String(i.value)));
+        if (i.label) li.append(` ${i.label}`);
+        const seg = i.segmentId ? ctx.lookup(i.segmentId) : null;
+        if (seg) {
+          const chip = el('button', 'cite', seg.time);
+          chip.type = 'button';
+          chip.dataset.segmentId = i.segmentId;
+          chip.title = `${seg.speaker}: ${seg.text}`;
+          chip.setAttribute('aria-label', `Go to line at ${seg.time}`);
+          li.append(' ', chip);
+        } else if (i.time) {
+          li.append(el('span', 'meta', ` ${i.speaker ? `${i.speaker}, ` : ''}${i.time}`));
+        }
+        if (i.found === false) li.append(el('span', 'calc-warn', ' Not found on that line. Check it.'));
+        else if (i.found === null) li.append(el('span', 'calc-warn', ' Source line unknown.'));
+        ul.append(li);
+      }
+      card.append(ul);
+    }
+    box.append(card);
+  }
+  return box;
 }
 
 export function createAskPanel({ api, meetingId, live = false, lookup, onCite }) {
@@ -158,12 +209,17 @@ export function createAskPanel({ api, meetingId, live = false, lookup, onCite })
 
   function suggestions() {
     const named = speakers.find((s) => s && s !== 'Unknown speaker');
-    return [
-      'What decisions were made in this meeting?',
-      'List the action items and who owns each one',
-      'Summarize this meeting in a few sentences',
-      named ? `What did ${named} say?` : 'What questions were left open?',
-    ];
+    return {
+      ask: [
+        'What are the main takeaways?',
+        'What decisions were made, and who owns each action item?',
+        named ? `What did ${named} say?` : 'What questions were left open?',
+      ],
+      write: [
+        'Write a copy/paste summary of this meeting I can share with my team',
+        'Draft a follow-up email to the other participants',
+      ],
+    };
   }
 
   function renderEmpty() {
@@ -174,17 +230,22 @@ export function createAskPanel({ api, meetingId, live = false, lookup, onCite })
       return;
     }
     box.append(
-      el('h3', '', 'Ask anything about this meeting'),
-      el('p', '', 'Ask Meet Memo reads this transcript and answers with links to the lines it used. It only knows what was said in this meeting.'),
-      el('p', 'label', 'Try asking'),
+      el('h3', '', 'Ask or write about this meeting'),
+      el('p', '', 'Ask Meet Memo reads this transcript and answers with links to the lines it used. It can also write things for you, like a summary to share. It only knows what was said in this meeting.'),
     );
-    const list = el('div', 'suggest');
-    for (const q of suggestions()) {
-      const b = el('button', '', q);
-      b.type = 'button';
-      b.addEventListener('click', () => ask(q));
-      list.append(b);
-    }
+    const group = (title, items) => {
+      const list = el('div', 'suggest');
+      for (const q of items) {
+        const b = el('button', '', q);
+        b.type = 'button';
+        b.addEventListener('click', () => ask(q));
+        list.append(b);
+      }
+      return [el('p', 'label', title), list];
+    };
+    const s = suggestions();
+    const list = el('div', 'suggest-groups');
+    list.append(...group('Ask', s.ask), ...group('Write', s.write));
     const privacy = el('p', 'ai-privacy');
     const link = el('a', '', 'How Ask Meet Memo uses your data');
     link.href = 'privacy.html#ai';
@@ -232,6 +293,8 @@ export function createAskPanel({ api, meetingId, live = false, lookup, onCite })
     const streaming = msg.status === 'streaming';
     const note = live && msg.lineCountAtAsk && !streaming ? `based on ${msg.lineCountAtAsk} line${msg.lineCountAtAsk === 1 ? '' : 's'} saved so far` : '';
     box.append(who(note), formatAnswer(msg, ctx, streaming));
+    const calcs = renderCalcs(msg, ctx);
+    if (calcs) box.append(calcs);
     if (msg.status === 'stopped') box.append(el('p', 'ai-flag', 'Stopped. Ask again to get the full answer.'));
     if (msg.status === 'cut_short') box.append(el('p', 'ai-flag', 'This answer was cut short. Ask for the rest, or ask a narrower question.'));
     if (!streaming) {
@@ -243,6 +306,16 @@ export function createAskPanel({ api, meetingId, live = false, lookup, onCite })
         setTimeout(() => { copy.textContent = 'Copy'; }, 1500);
       });
       actions.append(copy);
+      if (msg.citations?.length) {
+        const share = el('button', 'btn ghost small', 'Copy for sharing');
+        share.type = 'button';
+        share.title = 'Copy without timestamps, ready to paste into chat or email';
+        share.addEventListener('click', async () => {
+          try { await navigator.clipboard.writeText(plainText(msg, ctx, { withTimes: false })); share.textContent = 'Copied'; } catch { share.textContent = 'Copy failed'; }
+          setTimeout(() => { share.textContent = 'Copy for sharing'; }, 1500);
+        });
+        actions.append(share);
+      }
       if (isLast) {
         const again = el('button', 'btn ghost small', 'Try again');
         again.type = 'button';
@@ -296,7 +369,7 @@ export function createAskPanel({ api, meetingId, live = false, lookup, onCite })
       await api.askMeeting(meetingId, {
         ...body,
         ...(prefs.aiLanguage ? { answerLanguage: prefs.aiLanguage } : {}),
-        ...(['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'].includes(prefs.aiModel) ? { model: prefs.aiModel } : {}),
+        ...(['claude-haiku-5-5', 'claude-sonnet-5-5'].includes(prefs.aiModel) ? { model: prefs.aiModel } : {}),
         ...(['low', 'medium', 'high'].includes(prefs.aiEffort) ? { effort: prefs.aiEffort } : {}),
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       }, {
@@ -311,6 +384,8 @@ export function createAskPanel({ api, meetingId, live = false, lookup, onCite })
             answer.lineCountAtAsk = data.lineCount;
           } else if (event === 'cite') {
             answer.citations[data.index] = data.segmentId;
+          } else if (event === 'calc') {
+            (answer.calcs ||= [])[data.index ?? answer.calcs.length] = data.calc;
           } else if (event === 'delta') {
             answer.pending = false;
             answer.status = 'streaming';
@@ -350,7 +425,7 @@ export function createAskPanel({ api, meetingId, live = false, lookup, onCite })
     if (narrow()) setView('ai');
     input.value = '';
     autosize();
-    const answer = { role: 'assistant', text: '', citations: [], status: 'pending', pending: true };
+    const answer = { role: 'assistant', text: '', citations: [], calcs: [], status: 'pending', pending: true };
     messages.push({ role: 'user', text: question, saved: false }, answer);
     render();
     run({ question, ...(threadId ? { threadId } : {}) }, answer);
@@ -362,7 +437,7 @@ export function createAskPanel({ api, meetingId, live = false, lookup, onCite })
     const i = messages.indexOf(msg);
     const question = messages[i - 1];
     if (!question || question.role !== 'user') return;
-    const answer = { role: 'assistant', text: '', citations: [], status: 'pending', pending: true };
+    const answer = { role: 'assistant', text: '', citations: [], calcs: [], status: 'pending', pending: true };
     messages[i] = answer;
     render();
     if (question.saved && threadId) run({ threadId, regenerate: true }, answer);
@@ -404,7 +479,7 @@ export function createAskPanel({ api, meetingId, live = false, lookup, onCite })
         const t = await api.getAiThread(meetingId, latest.id, { expectUid: user.uid });
         if (myGen !== gen || messages.length) return;
         threadId = t.id;
-        messages = t.messages.map((m) => ({ ...m, saved: true, citations: m.citations || [] }));
+        messages = t.messages.map((m) => ({ ...m, saved: true, citations: m.citations || [], calcs: m.calcs || [] }));
       }
     } catch (e) {
       if (myGen !== gen) return;
@@ -434,7 +509,8 @@ export function createAskPanel({ api, meetingId, live = false, lookup, onCite })
       render();
     },
     // A transcript for this user was rendered (first load or a live reload).
-    async transcriptReady(items, { focus = false } = {}) {
+    // focus: open the panel (and its tab on narrow screens); focusInput: also put the caret in the box.
+    async transcriptReady(items, { focus = false, focusInput = true } = {}) {
       if (!user) return;
       const counts = new Map();
       for (const s of items) counts.set(s.speaker || 'Unknown speaker', (counts.get(s.speaker || 'Unknown speaker') || 0) + 1);
@@ -451,7 +527,7 @@ export function createAskPanel({ api, meetingId, live = false, lookup, onCite })
         setOpen(focus || prefs.aiPanelOpen !== false, { save: false });
         if (focus) {
           setView('ai');
-          setTimeout(() => input.focus(), 0);
+          if (focusInput) setTimeout(() => input.focus(), 0);
         }
         if (!historyLoaded) loadHistory();
       }

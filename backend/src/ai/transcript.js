@@ -31,12 +31,16 @@ const clean = (s) => String(s ?? '').replace(/\s+/g, ' ').trim().replace(/<\/(tr
 export function buildTranscriptContext(meeting, segments, { timeZone = 'UTC' } = {}) {
   const lineToSegment = new Map();
   const segmentToLine = new Map();
+  const segmentInfo = new Map(); // segment id -> { time, speaker, text }, for calculation sources
   const lines = [];
   segments.forEach((s, i) => {
     const line = i + 1;
+    const time = clock(s.ts, timeZone);
+    const speaker = clean(s.speaker) || 'Unknown speaker';
     lineToSegment.set(line, s.id);
     segmentToLine.set(s.id, line);
-    lines.push(`[L${line} ${clock(s.ts, timeZone)}] ${clean(s.speaker) || 'Unknown speaker'}: ${clean(s.text)}`);
+    segmentInfo.set(s.id, { time, speaker, text: clean(s.text) });
+    lines.push(`[L${line} ${time}] ${speaker}: ${clean(s.text)}`);
   });
   const header = [
     meeting.title && meeting.title !== 'Untitled meeting' ? `Title: ${clean(meeting.title)}` : null,
@@ -45,5 +49,5 @@ export function buildTranscriptContext(meeting, segments, { timeZone = 'UTC' } =
     `Lines: ${segments.length}`,
   ].filter(Boolean);
   const text = `<meeting>\n${header.join('\n')}\n</meeting>\n<transcript>\n${lines.join('\n')}\n</transcript>`;
-  return { text, lineToSegment, segmentToLine, lineCount: segments.length };
+  return { text, lineToSegment, segmentToLine, segmentInfo, lineCount: segments.length };
 }

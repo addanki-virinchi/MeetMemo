@@ -81,6 +81,9 @@ function buildCard(item) {
   const askAi = el('a', 'btn small ghost', 'Ask Meet Memo');
   askAi.href = `${transcriptUrl(m.id)}&ask=1`;
   askAi.title = 'Ask questions about this meeting';
+  const recap = el('a', 'btn small ghost', 'Recap');
+  recap.href = `${transcriptUrl(m.id)}&recap=1`;
+  recap.title = 'Summary, decisions, action items and open questions, written by Claude and editable';
   const del = el('button', 'btn small ghost danger');
   del.type = 'button';
   del.title = 'Delete this meeting and its transcript';
@@ -93,7 +96,7 @@ function buildCard(item) {
   dl.setAttribute('aria-label', `Download meeting ${heading.title} as a text file`);
   dl.append(svg('<path d="M12 4v12"/><path d="m6 10 6 6 6-6"/><path d="M4 20h16"/>'), '.txt');
   dl.addEventListener('click', () => downloadMeeting(item, dl));
-  actions.append(open, askAi, dl, del);
+  actions.append(open, askAi, recap, dl, del);
 
   const preview = el('div', 'preview');
   preview.append(el('span', 'skeleton'), el('span', 'skeleton'));

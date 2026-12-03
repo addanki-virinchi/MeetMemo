@@ -17,6 +17,7 @@
 //   shown, and scrolls to a line when an answer cites it.
 import { createAuthProvider, createClient } from './extension-auth/index.js';
 import { createAskPanel } from './ai/askPanel.js';
+import { createRecapPanel } from './ai/recapPanel.js';
 import { createLivePanel } from './ai/livePanel.js';
 
 const { STATUS_KEY, statusFor } = self.MeetMemoSession;
@@ -27,7 +28,8 @@ const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const meetingId = params.get('id');
 const live = params.get('live') === '1';
-let askFocus = params.get('ask') === '1'; // opened from an "Ask Meet Memo" button: open the panel once
+let askFocus = params.get('ask') === '1' || params.get('recap') === '1'; // opened from an "Ask Meet Memo" / "Recap" button: open the panel once
+let recapFocus = params.get('recap') === '1'; // ...on its Recap tab
 
 // Rendered lines by segment id, for the citation chips in AI answers.
 const segIndex = new Map(); // id -> { row, time, speaker, text }
@@ -44,6 +46,7 @@ function highlightSegment(segmentId) {
 
 const lookup = (id) => segIndex.get(id) || null;
 const askPanel = meetingId && !live ? createAskPanel({ api, meetingId, live, lookup, onCite: highlightSegment }) : null;
+const recapPanel = askPanel ? createRecapPanel({ api, meetingId, lookup, onCite: highlightSegment }) : null;
 const livePanel = meetingId && live ? createLivePanel({ api, meetingId, lookup, onCite: highlightSegment }) : null;
 
 let currentUser = null;
@@ -90,6 +93,7 @@ function clearTranscript(title = 'Transcript') {
   translateRun += 1;
   segIndex.clear();
   askPanel?.transcriptReady([]); // hides the panel until a transcript is shown again (keeps the conversation)
+  recapPanel?.transcriptReady([]);
   livePanel?.transcriptReady([], { loaded: false });
   $('segments').replaceChildren();
   $('segments').className = '';
@@ -170,9 +174,10 @@ function renderSegments(meeting, items, complete) {
   lines = complete ? out : [];
   shown = { meeting, items, textEls, complete };
   setExportVisible(complete && items.length > 0); // never copy a partial transcript as if it were whole
-  askPanel?.transcriptReady(items, { focus: askFocus });
+  askPanel?.transcriptReady(items, { focus: askFocus, focusInput: !recapFocus });
+  recapPanel?.transcriptReady(items, { openRecap: recapFocus });
   livePanel?.transcriptReady(items, { loaded: true, focus: askFocus });
-  if (items.length || live) askFocus = false;
+  if (items.length || live) { askFocus = false; recapFocus = false; }
   // Live reloads keep the reader's chosen language.
   setupTranslation(items).then(() => { if (viewLang) applyLanguage(viewLang, { quiet: true }); });
 }
@@ -384,6 +389,7 @@ if (params.get('error')) {
     gen += 1; // invalidate anything loading for the previous identity
     currentUser = user;
     askPanel?.setUser(user); // stops any answer in progress and clears the old account's conversation
+    recapPanel?.setUser(user); // drops the old account's recap and unsaved edits
     livePanel?.setUser(user); // drops the old account's cards; the worker stops its work on its own
     clearTranscript();
     setNotice(null);

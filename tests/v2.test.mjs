@@ -1,0 +1,137 @@
+// V2 on the extension side: model controls (Haiku and Sonnet only), the
+// calculator results passed through to the meeting panel, the recap client and plain-text copy,
+// and the cleaned-up meeting panel (no save-status icon, extra buttons in a "More" menu, no
+// Share or Screenshot buttons). Backend behaviour is covered in backend/test/v2.test.js.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { read, runClassic, loadApiClient } from './harness.mjs';
+import { recapText } from '../ai/recapPanel.js';
+
+function sseResponse(chunks) {
+  const enc = new TextEncoder();
+  const body = new ReadableStream({ start(c) { for (const s of chunks) c.enqueue(enc.encode(s)); c.close(); } });
+  return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+}
+
+function engine(prefs, fetchImpl) {
+  const ctx = runClassic(['sync/assist-worker.js'], { MEETMEMO_SYNC_NO_AUTOSTART: true, TextDecoder, Intl });
+  return ctx.MeetMemoAssist.createAssistEngine({
+    storage: { get: async () => ({ meetmemo_prefs: prefs }) },
+    authority: { getUser: async () => ({ uid: 'A' }), getAuth: async () => ({ idToken: 'tok', user: { uid: 'A' } }) },
+    sync: { ensureMeeting: async () => ({ meetingId: 'm1', scheme: 2 }), drain: async () => {} },
+    baseUrl: 'http://api.test',
+    segmentDocId: async (id) => `s_${id}`,
+    fetchImpl,
+  });
+}
+
+test('V2-EXT-01: Ask in the meeting panel returns the calculations with the answer', async () => {
+  const calc = { label: 'Left', expression: '12000 - 4500', result: 7500, resultText: '7500', inputs: [{ value: 12000, label: 'Budget', time: '10:00', speaker: 'Priya', found: true }] };
+  const e = engine({}, async () => sseResponse([
+    'event: meta\ndata: {"threadId":"t1","lineCount":2}\n\n',
+    `event: calc\ndata: ${JSON.stringify({ index: 0, calc })}\n\n`,
+    'event: delta\ndata: {"text":"7,500 is left."}\n\nevent: done\ndata: {"status":"complete"}\n\n',
+  ]));
+  const r = await e.ask({ meeting: { sessionId: 's1' }, question: 'How much is left?' });
+  assert.equal(r.text, '7,500 is left.');
+  assert.deepEqual(JSON.parse(JSON.stringify(r.calcs)), [calc]); // the worker runs in another VM realm
+});
+
+test('V2-EXT-02: only Haiku and Sonnet are sent; an old Opus choice falls back to the server default', async () => {
+  const bodies = [];
+  const e = engine({ aiModel: 'claude-opus-5-5', aiEffort: 'high' }, async (url, opts) => {
+    bodies.push(JSON.parse(opts.body));
+    return sseResponse(['event: delta\ndata: {"text":"ok"}\n\nevent: done\ndata: {"status":"complete"}\n\n']);
+  });
+  await e.ask({ meeting: { sessionId: 's1' }, question: 'q' });
+  assert.equal(bodies[0].model, undefined);
+  assert.equal(bodies[0].effort, 'high');
+  for (const f of ['sync/assist-worker.js', 'sync/live-worker.js', 'ai/askPanel.js', 'sync/assist-dock.js', 'settings.js', 'settings.html']) {
+    assert.doesNotMatch(read(f), /claude-opus/, `${f} no longer offers Opus`);
+  }
+});
+
+test('V2-EXT-03: the model picker stays in the Claude tab and Settings has plain rows, no Advanced section', () => {
+  const html = read('settings.html');
+  assert.doesNotMatch(html, /class="advanced"/);
+  assert.match(html, /id="ai-model"[\s\S]*claude-haiku-5-5[\s\S]*claude-sonnet-5-5/);
+  assert.match(html, /id="ai-effort"[\s\S]*low[\s\S]*medium[\s\S]*high/);
+  const dock = read('sync/assist-dock.js');
+  assert.match(dock, /'chip pick'/);
+  assert.match(dock, /docsBtn, picker\.wrap, auto/);
+});
+
+test('V2-EXT-04: recap client calls and plain-text copy', async () => {
+  const seen = [];
+  const api = loadApiClient({ TextDecoder, AbortController })({
+    baseUrl: 'http://api.test',
+    authProvider: { getAuth: async () => ({ idToken: 't', user: { uid: 'A' } }) },
+    fetchImpl: async (url, opts) => { seen.push([opts.method, url, opts.body ? JSON.parse(opts.body) : null]); return new Response('{"recap":null}', { status: 200 }); },
+  });
+  await api.getRecap('m 1');
+  await api.generateRecap('m1', { effort: 'low' });
+  await api.saveRecap('m1', { summary: 'S' });
+  assert.deepEqual(seen, [
+    ['GET', 'http://api.test/v1/meetings/m%201/ai/recap', null],
+    ['POST', 'http://api.test/v1/meetings/m1/ai/recap', { effort: 'low' }],
+    ['PUT', 'http://api.test/v1/meetings/m1/ai/recap', { summary: 'S' }],
+  ]);
+
+  const text = recapText({
+    summary: 'We agreed the scope.',
+    decisions: [{ text: 'Use Shopify', refs: [] }],
+    actionItems: [{ task: 'Send proposal', owner: 'Ana', due: 'Friday', refs: [] }, { task: 'Share logins', owner: '', due: '', refs: [] }],
+    openQuestions: [],
+    followUp: { scope: 'Build the store.', access: ['Shopify admin'], nextStep: 'Proposal call', draft: 'Hi Sam, thanks for the call.' },
+  });
+  assert.equal(text, [
+    'Summary', 'We agreed the scope.', '',
+    'Decisions', '- Use Shopify', '',
+    'Action items', '- Send proposal · Owner: Ana · Due: Friday', '- Share logins', '',
+    'Follow-up', 'Scope: Build the store.', 'Access needed:', '- Shopify admin', 'Next step: Proposal call', '', 'Draft message:', 'Hi Sam, thanks for the call.',
+  ].join('\n'));
+});
+
+test('V2-EXT-05: the meeting panel has no save-status icon, a More menu, and only Transcript and Pause in the toolbar', () => {
+  const content = read('content.js');
+  const once = (s) => assert.equal(content.split(s).length - 1, 1, s.slice(0, 80));
+  assert.equal(content.split('createElement(QP,').length - 1, 0, 'save-status indicator not mounted (header or minimised)');
+  once('self.MEETMEMO_PANEL_MENU?self.MEETMEMO_PANEL_MENU.render(ye.default,[');
+  for (const label of ['"All meetings"', '"Settings"', '"Help"', '"Delete this transcript"']) assert.ok(content.includes(`label:${label}`), label);
+  assert.equal(content.split('defaultMessage:"View transcript list"').length - 1, 0, 'home icon moved into the menu');
+  assert.equal(content.split('defaultMessage:"Manage MeetMemo settings"').length - 1, 0, 'settings icon moved into the menu');
+  once('self.MEETMEMO_PANEL_PRIVACY?self.MEETMEMO_PANEL_PRIVACY.items(ye.default):'); // privacy shield stays
+  once('Ln.default.createElement("div",{className:"mm-tool","data-label":"Transcript"},Ln.default.createElement(zke,');
+  once('Ln.default.createElement("div",{className:"mm-tool","data-label":t?.isPaused?"Resume":"Pause"},Ln.default.createElement(Hke,');
+  assert.equal(content.split('createElement(pRe,').length - 1, 0, 'no Share button (it duplicated Open transcript)');
+  assert.equal(content.split('createElement(bNe,').length - 1, 0, 'no Screenshot button (not available)');
+  once('let Bt=null;!1&&(C?Bt='); // minimised screenshot button off
+
+  // The menu: trigger with aria state; items run their callback and close; hidden items are left out.
+  const ctx = runClassic(['ui/panelMenu.js'], {});
+  const hooks = [];
+  const React = {
+    createElement: (type, props, ...children) => (typeof type === 'function' ? type({ ...props, children }) : { type, props: props || {}, children: children.flat() }),
+    useState: (v) => { const slot = hooks.find((h) => h.kind === 'state') || (hooks.push({ kind: 'state', v }), hooks.at(-1)); return [slot.v, (n) => { slot.v = n; }]; },
+    useRef: () => ({ current: null }),
+    useEffect: () => {},
+  };
+  const ran = [];
+  const items = [{ id: 'a', label: 'All meetings', onClick: () => ran.push('a') }, { id: 'b', label: 'Hidden', hidden: true }];
+  let tree = ctx.MEETMEMO_PANEL_MENU.render(React, items);
+  const trigger = tree.children[0];
+  assert.equal(trigger.props['aria-haspopup'], 'menu');
+  assert.equal(trigger.props['aria-expanded'], false);
+  trigger.props.onClick();
+  tree = ctx.MEETMEMO_PANEL_MENU.render(React, items);
+  const menu = tree.children[1];
+  assert.equal(menu.props.role, 'menu');
+  assert.deepEqual(menu.children.map((b) => b.children[0]), ['All meetings']);
+  menu.children[0].props.onClick();
+  assert.deepEqual(ran, ['a']);
+  assert.equal(hooks[0].v, false, 'menu closes after a choice');
+
+  const manifest = JSON.parse(read('manifest.json'));
+  const bridge = manifest.content_scripts.find((c) => c.js.includes('sync/content.js'));
+  assert.ok(bridge.js.indexOf('ui/panelMenu.js') > -1, 'menu script loads with the bridge scripts');
+});

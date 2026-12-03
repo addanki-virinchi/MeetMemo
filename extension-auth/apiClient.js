@@ -123,6 +123,10 @@ export function createApiClient({ baseUrl, authProvider, fetchImpl = (...a) => f
     listAiThreads: (meetingId, opts) => request(`/v1/meetings/${id(meetingId)}/ai/threads`, opts),
     getAiThread: (meetingId, threadId, opts) => request(`/v1/meetings/${id(meetingId)}/ai/threads/${id(threadId)}`, opts),
     deleteAiThread: (meetingId, threadId, opts) => request(`/v1/meetings/${id(meetingId)}/ai/threads/${id(threadId)}`, { method: 'DELETE', ...opts }),
+    // Meeting recap: read, generate with Claude (a whole-meeting pass: allow a few minutes), save edits.
+    getRecap: (meetingId, opts) => request(`/v1/meetings/${id(meetingId)}/ai/recap`, opts),
+    generateRecap: (meetingId, body, opts) => request(`/v1/meetings/${id(meetingId)}/ai/recap`, { method: 'POST', body, timeoutMs: 240_000, ...opts }),
+    saveRecap: (meetingId, body, opts) => request(`/v1/meetings/${id(meetingId)}/ai/recap`, { method: 'PUT', body, ...opts }),
     // Live auto-answer: completed cards for one meeting (answers stream through the worker)
     listLiveCards: (meetingId, opts) => request(`/v1/meetings/${id(meetingId)}/ai/live`, opts),
     // Meeting context documents (Meetings page); the Claude tab's assistant reads the active ones.

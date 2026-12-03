@@ -118,6 +118,7 @@
     "extension-auth/localBridge.js",
     "extension-auth/links.js",
     "extension-auth/panelPrivacy.js",
+    "ui/panelMenu.js",
     "sync/live-detect.js",
     "sync/platforms.js",
     "sync/upwork-captions.js",

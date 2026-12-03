@@ -82,7 +82,14 @@
           </button>
         </div>
 
+        <!-- Ask (questions and writing) | Recap (editable summary, decisions, action items). ai/recapPanel.js -->
+        <div class="ai-tabs" role="tablist" aria-label="Claude">
+          <button type="button" role="tab" id="ai-tab-ask" data-pane="ask" aria-selected="true" aria-controls="ai-thread">Ask</button>
+          <button type="button" role="tab" id="ai-tab-recap" data-pane="recap" aria-selected="false" aria-controls="ai-recap">Recap</button>
+        </div>
+
         <div class="ai-thread" id="ai-thread" aria-live="polite"></div>
+        <div class="ai-recap" id="ai-recap" role="tabpanel" aria-labelledby="ai-tab-recap" hidden></div>
 
         <form class="ai-composer" id="ai-composer">
           <div class="composer-box">

@@ -66,13 +66,13 @@
 
       <h2 id="translation">Translation and AI</h2>
       <p><strong>Read in</strong> translation runs on your own device with Chrome's built-in translator. Your text is not sent to MeetMemo or anyone else to be translated.</p>
-      <h3 id="ai">Ask Meet Memo</h3>
-      <p>Nothing is sent for AI until you ask a question. When you do:</p>
+      <h3 id="ai">Ask Meet Memo and meeting recaps</h3>
+      <p>Nothing is sent for AI until you ask a question or select <strong>Write recap</strong>. When you do:</p>
       <ul>
         <li><strong>What is sent:</strong> your question, earlier questions and answers in the same conversation, and that one meeting's saved transcript (speaker names, times and text). Nothing from your other meetings.</li>
         <li><strong>Where it goes:</strong> the MeetMemo server sends it to Anthropic's Claude API, which writes the answer. Your browser never contacts Anthropic, and the API key stays on the MeetMemo server.</li>
-        <li><strong>What is saved:</strong> your questions and the answers are stored with the meeting in your MeetMemo account, so the conversation is there next time. Only you can see them.</li>
-        <li><strong>Deleting:</strong> deleting a meeting also deletes all of its AI conversations.</li>
+        <li><strong>What is saved:</strong> your questions and the answers (with any calculations Claude made) are stored with the meeting in your MeetMemo account, so the conversation is there next time. The recap, including your edits, is stored with the meeting too. Only you can see them.</li>
+        <li><strong>Deleting:</strong> deleting a meeting also deletes all of its AI conversations and its recap.</li>
       </ul>
       <p>Server logs record which meeting was asked about, timing and token counts, never your question, the transcript or the answer.</p>
       <h3 id="ai-live">Claude answers in live meetings</h3>

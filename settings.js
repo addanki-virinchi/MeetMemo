@@ -41,7 +41,7 @@ async function initPreferences() {
     flash(e.target.value ? `Saved. Ask Meet Memo will answer in ${F.languageName(e.target.value)}.` : 'Saved. Ask Meet Memo will answer in the language you ask in.');
   });
 
-  const modelNames = { 'claude-haiku-5-5': 'Haiku 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-opus-5-5': 'Opus 5.5' };
+  const modelNames = { 'claude-haiku-5-5': 'Haiku 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5' };
   $('ai-model').value = modelNames[prefs.aiModel] ? prefs.aiModel : 'claude-haiku-5-5';
   $('ai-effort').value = ['low', 'medium', 'high'].includes(prefs.aiEffort) ? prefs.aiEffort : 'low';
   $('ai-model').addEventListener('change', async (e) => {

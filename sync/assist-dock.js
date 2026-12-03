@@ -57,7 +57,6 @@
   const MODELS = [
     { id: 'claude-haiku-5-5', name: 'Haiku 5.5', hint: 'Fastest answers, lowest cost' },
     { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5', hint: 'Balanced speed and depth' },
-    { id: 'claude-opus-5-5', name: 'Opus 5.5', hint: 'Most capable, slowest' },
   ];
   const EFFORTS = [
     { id: 'low', name: 'Low' },
@@ -224,6 +223,14 @@
       background: var(--g); animation: blink 1s steps(2, start) infinite; }
     @keyframes blink { to { visibility: hidden; } }
     .note { margin: 8px 0 0; color: var(--t2); font-size: 12.5px; }
+    /* Calculations behind an Ask answer: numbers used, the expression, the result, where each number was said. */
+    .calcs { display: grid; gap: 6px; margin: 10px 0 0; }
+    .calc { padding: 8px 10px; border: 1px solid var(--b1); border-radius: 10px; background: var(--bg); font-size: 12.5px; color: var(--t2); }
+    .calc b { display: block; color: var(--t1); font-weight: 500; margin-bottom: 2px; }
+    .calc code { font: 12.5px/1.45 ui-monospace, 'Cascadia Mono', Consolas, monospace; color: var(--t1); overflow-wrap: anywhere; }
+    .calc ul { margin: 4px 0 0; padding: 0 0 0 16px; }
+    .calc li { margin: 1px 0; }
+    .calc .warn { color: var(--danger); }
     .note b { color: var(--t1); font-weight: 500; }
     .error { display: flex; align-items: flex-start; gap: 8px; margin: 2px 0 8px; color: var(--danger); font-size: 13.5px; }
     .error svg { width: 18px; height: 18px; margin-top: 1px; }
@@ -623,6 +630,8 @@
     let shownText = ''; // the answer as written (Markdown), for Copy
     let drawn = null; // what `text` currently shows, so unchanged answers are not rebuilt
     const note = el('p', 'note');
+    const calcBox = el('div', 'calcs');
+    calcBox.setAttribute('aria-label', 'Calculations');
     const error = el('p', 'error');
     const errorText = el('span');
     error.setAttribute('role', 'alert');
@@ -665,7 +674,7 @@
     const vr1 = vr();
     const vr2 = vr();
     foot.append(copy, vr1, again, signIn, vr2, expand);
-    response.append(label, thinking, skeleton, q, text, note, error, foot);
+    response.append(label, thinking, skeleton, q, text, calcBox, note, error, foot);
 
     const askGroup = el('div', 'askgroup');
     askGroup.hidden = true;
@@ -762,6 +771,8 @@
       }
       text.classList.toggle('muted', !!noQuestion);
 
+      renderCalcs(calcBox, d && isAsk ? d.calcs : null);
+
       note.replaceChildren();
       if (d && current.action === 'next' && d.why) note.append(el('b', '', 'Why: '), d.why);
       if (d && current.action === 'next' && d.covered?.length) {
@@ -794,6 +805,30 @@
     }
 
     return { update, reveal: doReveal };
+  }
+
+  // One card per calculation: label, "expression = result", then each input with who said it
+  // and when. A number that does not appear on the line it was taken from is flagged.
+  function renderCalcs(box, calcs) {
+    const list = Array.isArray(calcs) ? calcs : [];
+    box.hidden = !list.length;
+    box.replaceChildren(...list.map((c) => {
+      const card = el('div', 'calc');
+      const expr = el('code', '', `${c.expression} = ${c.resultText ?? c.result}`);
+      card.append(el('b', '', c.label || 'Calculation'), expr);
+      const inputs = (c.inputs || []).filter((i) => i && i.value !== undefined);
+      if (inputs.length) {
+        const ul = el('ul');
+        for (const i of inputs) {
+          const li = el('li', '', `${i.value}${i.label ? ` · ${i.label}` : ''}${i.time ? ` · ${i.speaker ? `${i.speaker}, ` : ''}${i.time}` : ''}`);
+          if (i.found === false) li.append(' ', el('span', 'warn', '(not found on that line)'));
+          else if (i.found === null || !i.time) li.append(' ', el('span', 'warn', '(source line unknown)'));
+          ul.append(li);
+        }
+        card.append(ul);
+      }
+      return card;
+    }));
   }
 
   function render() {

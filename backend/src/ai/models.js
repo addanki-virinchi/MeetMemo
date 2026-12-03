@@ -1,19 +1,49 @@
 import { z } from 'zod';
 
-// The models and effort levels a user can pick in the extension (Claude tab model picker,
-// sync/assist-dock.js). The client sends { model, effort }; anything else is rejected by the
-// schemas below, so a request can never name an arbitrary model.
+// The models and effort levels a user can pick in the extension (Claude tab or Settings, saved in
+// meetmemo_prefs as aiModel / aiEffort). The client sends { model, effort }; anything else is
+// rejected by the schemas below, so a request can never name an arbitrary model.
 //
 // Request rules differ per model (Claude API, November 2026):
-//   Haiku 5.5   thinking can be disabled (at effort high or below)
-//   Sonnet 5.5  { type: 'disabled' } is a 400; { type: 'between_tools' } turns it off (high or below)
-//   Opus 5.5    thinking can't be turned off; omit `thinking` and use effort to keep it short
-export const MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'];
+//   Haiku 5.5   effort low/medium/high; thinking can be disabled (at effort high or below)
+//   Sonnet 5.5  effort low/medium/high; { type: 'disabled' } is a 400,
+//               { type: 'between_tools' } turns it off (high or below)
+//   Opus 5.5    no longer offered (see RETIRED_MODELS); the rules stay in applyModelChoice
+//               so AI_MODEL / AI_LIVE_MODEL on the server can still name it.
+export const MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5'];
 export const EFFORTS = ['low', 'medium', 'high'];
-export const DEFAULT_EFFORT = 'low'; // what every route used before the picker existed
 
-export const modelField = z.enum(MODELS).optional();
+// Defaults when the user has not picked anything: Haiku 5.5 at low effort (fastest and cheapest)
+// until the model comparison on the shared meeting examples (accuracy, speed, cost) says otherwise.
+// The extension mirrors them in settings.js (DEFAULTS): change them together.
+export const DEFAULT_MODEL = 'claude-haiku-5-5';
+export const DEFAULT_EFFORT = 'low';
+
+// Models an older extension build may still send. They are accepted and replaced by the server's
+// default, so a user who once picked Opus keeps getting answers instead of a 400.
+export const RETIRED_MODELS = ['claude-opus-5-5'];
+
+export const modelField = z.enum([...MODELS, ...RETIRED_MODELS]).optional()
+  .transform((m) => (RETIRED_MODELS.includes(m) ? undefined : m));
 export const effortField = z.enum(EFFORTS).optional();
+
+// Per-million-token prices (USD, prompts up to 100K tokens), for the cost line in logs only.
+// The Haiku cache-read price assumes the same 0.05x ratio as Sonnet and Opus.
+export const PRICES = {
+  'claude-haiku-5-5': { input: 0.10, output: 0.50, cacheRead: 0.005 },
+  'claude-sonnet-5-5': { input: 2.00, output: 10.00, cacheRead: 0.10 },
+  'claude-opus-5-5': { input: 4.00, output: 20.00, cacheRead: 0.20 },
+};
+
+// Approximate cost of one request in USD from its usage, or null for an unknown model.
+// Cache writes are billed at 1.25x input.
+export function costOf(model, usage) {
+  const p = PRICES[model];
+  if (!p || !usage) return null;
+  const usd = ((usage.input || 0) * p.input + (usage.cacheWrite || 0) * p.input * 1.25
+    + (usage.cacheRead || 0) * p.cacheRead + (usage.output || 0) * p.output) / 1e6;
+  return Math.round(usd * 1e6) / 1e6;
+}
 
 // Fills model, effort and thinking on a Messages request.
 //   base         the route's request params (model is replaced)
