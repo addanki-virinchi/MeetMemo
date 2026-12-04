@@ -12,6 +12,7 @@ import { modelField, effortField, applyModelChoice, slowness, DEFAULT_EFFORT } f
 import {
   ACTIONS, OUTPUT_SCHEMAS, MAX_TRANSCRIPT_LINES, buildDocsBlock, mergeTranscript, buildAssistRequest,
 } from '../ai/assist.js';
+import { activeBehaviour } from './aiBehaviourRouter.js';
 
 // In-meeting assistant actions (the Claude tab in the Meet panel): "Answer Client",
 // "Next Best Question" and "Close the Conversation". Mounted at /v1/meetings/:id/ai/assist behind
@@ -77,9 +78,11 @@ export function createAssistRouter({
     const { ref, snap } = await ownedMeeting(req);
     if (!anthropic) throw httpError(503, 'ai_unavailable', AI_MESSAGES.ai_unavailable);
 
-    const [savedSnap, docs] = await Promise.all([
+    // Read on every click: an edited or switched-off behaviour document applies immediately.
+    const [savedSnap, docs, behaviour] = await Promise.all([
       ref.collection('segments').orderBy('ts', 'desc').limit(SAVED_LINES).get(),
       activeDocs(req.user.uid),
+      activeBehaviour(db, req.user.uid),
     ]);
     const lines = mergeTranscript({
       savedLines: savedSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
@@ -91,6 +94,7 @@ export function createAssistRouter({
       model,
       docsBlock,
       docs, // for the per-click relevant passages
+      behaviour, // the user's AI behaviour instructions, or null for the default behaviour
       lines,
       meeting: snap.data(),
       userName: body.userName,
@@ -118,7 +122,7 @@ export function createAssistRouter({
     }
     const u = message.usage || {};
     logger.info({
-      action: body.action, model: usedModel, effort: usedEffort, ms: Date.now() - startedAt, lines: lines.length, docs: docsBlock.used,
+      action: body.action, model: usedModel, effort: usedEffort, ms: Date.now() - startedAt, lines: lines.length, docs: docsBlock.used, behaviour: !!behaviour,
       stopReason: message.stop_reason,
       usage: { input: u.input_tokens ?? 0, output: u.output_tokens ?? 0, cacheRead: u.cache_read_input_tokens ?? 0 },
     }, 'Assist answered');
@@ -132,7 +136,7 @@ export function createAssistRouter({
       ...out,
       model: usedModel,
       effort: usedEffort,
-      context: { documents: docsBlock.used, omitted: docsBlock.omitted, cut: docsBlock.cut, lines: lines.length },
+      context: { documents: docsBlock.used, omitted: docsBlock.omitted, cut: docsBlock.cut, lines: lines.length, behaviour: !!behaviour },
     });
   }));
 

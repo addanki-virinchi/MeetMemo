@@ -58,7 +58,7 @@ test('V2-EXT-03: the model picker stays in the Claude tab and Settings has plain
   assert.match(html, /id="ai-effort"[\s\S]*low[\s\S]*medium[\s\S]*high/);
   const dock = read('sync/assist-dock.js');
   assert.match(dock, /'chip pick'/);
-  assert.match(dock, /docsBtn, picker\.wrap, auto/);
+  assert.match(dock, /docsBtn, behBtn, picker\.wrap, auto/);
 });
 
 test('V2-EXT-04: recap client calls and plain-text copy', async () => {
@@ -97,7 +97,7 @@ test('V2-EXT-05: the meeting panel has no save-status icon, a More menu, and onl
   const once = (s) => assert.equal(content.split(s).length - 1, 1, s.slice(0, 80));
   assert.equal(content.split('createElement(QP,').length - 1, 0, 'save-status indicator not mounted (header or minimised)');
   once('self.MEETMEMO_PANEL_MENU?self.MEETMEMO_PANEL_MENU.render(ye.default,[');
-  for (const label of ['"All meetings"', '"Settings"', '"Help & feedback"', '"Delete this transcript"']) assert.ok(content.includes(`label:${label}`), label);
+  for (const label of ['"All meetings"', '"Settings"', '"AI behaviour"', '"Help & feedback"', '"Delete this transcript"']) assert.ok(content.includes(`label:${label}`), label);
   assert.equal(content.split('defaultMessage:"View transcript list"').length - 1, 0, 'home icon moved into the menu');
   assert.equal(content.split('defaultMessage:"Manage MeetMemo settings"').length - 1, 0, 'settings icon moved into the menu');
   once('self.MEETMEMO_PANEL_PRIVACY?self.MEETMEMO_PANEL_PRIVACY.items(ye.default):'); // privacy shield stays

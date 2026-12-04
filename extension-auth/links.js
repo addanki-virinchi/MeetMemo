@@ -73,7 +73,7 @@
 
   // Opens one of the extension's own pages (history, settings, help, privacy) in a new tab via
   // the service worker, so it works from any context, including Meet pages.
-  const PAGES = ['history', 'settings', 'help', 'privacy'];
+  const PAGES = ['history', 'settings', 'behaviour', 'help', 'privacy'];
   function openPage(name) {
     if (PAGES.includes(name)) send({ target: 'page', page: name });
     return null;

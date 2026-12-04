@@ -1,11 +1,9 @@
 import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
-import Anthropic from '@anthropic-ai/sdk';
 import { asyncHandler, httpError } from '../middleware/error.js';
-import { logger } from '../logger.js';
-import { EXTRACTABLE, buildExtractRequest } from '../ai/assist.js';
-import { AI_MESSAGES, mapAiError } from '../ai/errors.js';
+import { EXTRACTABLE } from '../ai/assist.js';
+import { extractText } from '../ai/extract.js';
 
 // Meeting context documents: anything the user wants Claude to know during their calls (client
 // background, requirements, product details, agenda, prepared questions, notes). Uploaded on the
@@ -102,30 +100,8 @@ export function createContextDocsRouter({
     res.json({ items, limit: MAX_DOCS_PER_USER });
   }));
 
-  // Turns a PDF or image into text with Claude. Returns { text, truncated }.
-  async function extract(body) {
-    if (!anthropic) throw httpError(503, 'ai_unavailable', AI_MESSAGES.ai_unavailable);
-    const startedAt = Date.now();
-    try {
-      const final = await anthropic.messages
-        .stream(buildExtractRequest({ model, mimeType: body.mimeType, data: body.data, name: body.name }), { signal: AbortSignal.timeout(extractTimeoutMs) })
-        .finalMessage();
-      if (final.stop_reason === 'refusal') throw httpError(422, 'ai_declined', "Claude couldn't read this document.");
-      const text = final.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
-      logger.info({ model, ms: Date.now() - startedAt, stopReason: final.stop_reason, usage: final.usage && { input: final.usage.input_tokens, output: final.usage.output_tokens } }, 'Context document extracted');
-      return { text, truncated: final.stop_reason === 'max_tokens' };
-    } catch (err) {
-      if (err?.expose === true) throw err; // our own httpError
-      if (err instanceof Anthropic.APIUserAbortError || err?.name === 'TimeoutError' || err?.name === 'AbortError') {
-        throw httpError(504, 'ai_timeout', 'Reading this document took too long. Try a shorter file, or paste its text into a .txt file.');
-      }
-      const { code, log } = mapAiError(err);
-      logger[log]({ err: { name: err?.name, status: err?.status, message: err?.message } }, 'Context document extraction failed');
-      // A PDF the API cannot open (encrypted, corrupt, too many pages) comes back as a 400.
-      if (err?.status === 400) throw httpError(422, 'unreadable_document', "Claude couldn't open this file. If it is password-protected or very long, export the text and upload that instead.");
-      throw httpError(code === 'ai_busy' ? 503 : 502, code, AI_MESSAGES[code] || AI_MESSAGES.ai_failed);
-    }
-  }
+  // PDFs and images become text with Claude (ai/extract.js).
+  const extract = (body) => extractText({ anthropic, model, body, timeoutMs: extractTimeoutMs });
 
   router.post('/', uploadLimiter, asyncHandler(async (req, res) => {
     const body = createSchema.parse(req.body);

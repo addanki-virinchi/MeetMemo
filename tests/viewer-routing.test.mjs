@@ -326,7 +326,7 @@ test('ROUTE-01: worker opens the right page for each panel action', async () => 
   await tab.runtime.sendMessage({ type: 'meetmemo-open', target: 'unavailable', feature: 'billing' });
   await settle(20);
   assert.equal(browser.opened.at(-1).url, 'chrome-extension://ext/unavailable.html?feature=billing');
-  for (const page of ['history', 'settings', 'help', 'privacy']) {
+  for (const page of ['history', 'settings', 'behaviour', 'help', 'privacy']) {
     await tab.runtime.sendMessage({ type: 'meetmemo-open', target: 'page', page });
     await settle(20);
     assert.deepEqual(browser.opened.at(-1), { kind: 'tab', url: `chrome-extension://ext/${page}.html`, index: 5, windowId: 9 });
@@ -464,7 +464,7 @@ test('ROUTE-01: bundle bridge anchors are present exactly once', () => {
 });
 
 test('PAGES-01: new pages reference files that exist and share one stylesheet', () => {
-  for (const page of ['history.html', 'transcript.html', 'settings.html', 'help.html', 'privacy.html', 'unavailable.html']) {
+  for (const page of ['history.html', 'transcript.html', 'settings.html', 'behaviour.html', 'help.html', 'privacy.html', 'unavailable.html']) {
     const html = read(page);
     assert.match(html, /href="ui\/pages\.css"/, page);
     for (const [, src] of html.matchAll(/(?:src|href)="([^"#:]+\.(?:js|css|png|svg|html))"/g)) {

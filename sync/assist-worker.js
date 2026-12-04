@@ -178,9 +178,18 @@
     async function docs() {
       const user = await authority.getUser();
       if (!user) throw fail('signed_out');
-      const r = await call(user.uid, '/v1/context-docs');
+      const [r, b] = await Promise.all([
+        call(user.uid, '/v1/context-docs'),
+        // AI behaviour instructions (behaviour.html); an older server without them counts as off.
+        call(user.uid, '/v1/ai-behaviour').catch(() => null),
+      ]);
       const items = r.items || [];
-      return { active: items.filter((d) => d.active !== false).length, total: items.length };
+      const instr = b?.instructions;
+      return {
+        active: items.filter((d) => d.active !== false).length,
+        total: items.length,
+        behaviour: instr ? { enabled: instr.enabled !== false, name: instr.name } : null,
+      };
     }
 
     return { run, ask, docs };

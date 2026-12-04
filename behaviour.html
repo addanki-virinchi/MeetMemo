@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI behaviour · MeetMemo</title>
+  <link rel="icon" type="image/png" href="icons/meetmemo-32.png">
+  <link rel="stylesheet" href="ui/pages.css">
+  <script src="meetmemo.config.js"></script>
+  <script src="debug/bug-tracker.js"></script>
+  <script src="ui/format.js"></script>
+  <script type="module" src="behaviour.js"></script>
+</head>
+<body class="app">
+  <header class="topnav">
+    <div class="inner">
+      <a class="brand" href="history.html"><img src="icons/meetmemo-48.png" alt="">MeetMemo</a>
+      <nav aria-label="Main">
+        <a href="history.html">Meetings</a>
+        <a href="behaviour.html" aria-current="page">AI behaviour</a>
+        <a href="settings.html">Settings</a>
+        <a href="help.html">Help</a>
+        <a href="privacy.html">Privacy</a>
+      </nav>
+      <span class="who" id="nav-who"></span>
+    </div>
+  </header>
+
+  <main class="container narrow">
+    <div class="page-header">
+      <div>
+        <p class="eyebrow">Claude in your meetings</p>
+        <h1 class="page-title">AI behaviour instructions</h1>
+        <p class="page-sub">Tell Claude how to speak for you: tone, length, structure, pacing, phrases, your own approach to a conversation. Your <a href="history.html">meeting documents</a> decide what Claude knows; these instructions decide how it answers.</p>
+      </div>
+    </div>
+
+    <section id="signed-out" class="card empty" hidden>
+      <h2>Sign in to set your AI behaviour</h2>
+      <p>Your instructions are saved to your MeetMemo account and used in every meeting.</p>
+      <button type="button" class="btn primary" id="sign-in">Sign in</button>
+    </section>
+
+    <div id="signed-in" hidden>
+      <p id="status" class="notice" role="status" hidden></p>
+
+      <section class="card settings-section" aria-labelledby="h-yours">
+        <div class="behaviour-head">
+          <div>
+            <h2 id="h-yours">Your instructions <span class="badge muted" id="state-badge">Default behaviour</span></h2>
+            <p class="muted small" id="state-text">Claude uses its built-in behaviour.</p>
+          </div>
+          <label class="doc-toggle" id="toggle-wrap" hidden>
+            <input type="checkbox" role="switch" id="enabled" aria-describedby="state-text">
+            <span>Use my instructions</span>
+          </label>
+        </div>
+
+        <div id="file-row" class="doc-item behaviour-file" hidden>
+          <span class="doc-icon" id="file-badge" aria-hidden="true">TXT</span>
+          <div class="doc-main">
+            <div class="doc-name" id="file-name"></div>
+            <div class="doc-meta" id="file-meta"></div>
+          </div>
+          <div class="doc-actions">
+            <button type="button" class="btn small" id="replace">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4"/><path d="m6 10 6-6 6 6"/><path d="M4 20h16"/></svg>
+              Replace file
+            </button>
+            <button type="button" class="btn small ghost danger" id="restore">Restore default</button>
+          </div>
+        </div>
+
+        <div id="empty" class="behaviour-empty" hidden>
+          <p>No instructions yet, so Claude uses its default behaviour. Upload a document you already have, or write your instructions here. Any format and any wording works.</p>
+          <div class="behaviour-buttons">
+            <button type="button" class="btn primary" id="upload">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4"/><path d="m6 10 6-6 6 6"/><path d="M4 20h16"/></svg>
+              Upload a document
+            </button>
+            <button type="button" class="btn" id="write">Write instructions</button>
+          </div>
+          <p class="muted small">Text, Word, PowerPoint, Excel, PDF and image files, up to 10 MB.</p>
+        </div>
+        <input type="file" id="file" hidden>
+
+        <div id="editor" class="behaviour-editor" hidden>
+          <label class="label" for="text">Instructions</label>
+          <textarea id="text" class="input" spellcheck="true" rows="14" placeholder="Describe how Claude should answer for you, in your own words."></textarea>
+          <div class="editor-foot">
+            <span class="muted small" id="counter" aria-live="polite"></span>
+            <span class="editor-buttons">
+              <button type="button" class="btn ghost" id="discard" hidden>Discard changes</button>
+              <button type="button" class="btn primary" id="save" disabled>Save</button>
+            </span>
+          </div>
+          <p class="muted small">Saved changes apply from your next click in a meeting; nothing needs to restart.</p>
+        </div>
+      </section>
+
+      <section class="card settings-section" aria-labelledby="h-how">
+        <h2 id="h-how">How Claude uses them</h2>
+        <div class="setting-row">
+          <div>
+            <div class="label">Where they apply</div>
+            <div class="hint">The Claude tab's <b>Answer Client</b>, <b>Next Best Question</b> and <b>Close the Conversation</b> buttons. Instructions about one button only are used for that button.</div>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="label">What you can steer</div>
+            <div class="hint">Anything about how replies sound and are built: tone, length, structure, pacing, words to use or avoid, when to ask a question, how to handle objections, your own methodology. Write it the way you would brief a colleague.</div>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="label">What stays fixed</div>
+            <div class="hint">Facts still come only from the call and your meeting documents, Claude still knows which speaker is you, and each button still does its job. Instructions change the delivery, never the truth.</div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

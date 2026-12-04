@@ -123,6 +123,10 @@
     .chip span { overflow: visible; }
     .chip svg { width: 14px; height: 14px; color: var(--t2); }
     .docs { flex: 0 1 auto; }
+    /* AI behaviour instructions: icon-only chip, green while the user's instructions are on. */
+    .beh { padding: 0 8px; }
+    .beh.on { border-color: var(--g); background: color-mix(in srgb, var(--g) 12%, var(--s2)); }
+    .beh.on svg { color: var(--g); }
     .pick b { font-weight: 600; }
     .pick .spark { color: var(--claude); font-size: 15px; line-height: 1; }
     .chev { width: 12px; height: 12px; color: var(--t3); transition: transform .12s; }
@@ -264,6 +268,7 @@
   const ICONS = {
     chev: '<path d="m6 9 6 6 6-6"/>',
     up: '<path d="m6 15 6-6 6 6"/>',
+    sliders: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1M15 4v4M9 10v4M17 16v4"/>',
     doc: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/>',
     check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
     sparkle: '<path d="M12 2.5c.5 4.8 2.7 7 7.5 7.5-4.8.5-7 2.7-7.5 7.5-.5-4.8-2.7-7-7.5-7.5 4.8-.5 7-2.7 7.5-7.5z" fill="currentColor" stroke="none"/>',
@@ -418,7 +423,16 @@
         ctx.st.previous.push({ action, text: r.data.text });
         if (ctx.st.previous.length > MAX_PREVIOUS) ctx.st.previous.shift();
       }
-      if (r.data.context) { docs = { ...(docs || {}), active: r.data.context.documents }; docsAt = Date.now(); }
+      if (r.data.context) {
+        const b = r.data.context.behaviour;
+        docs = {
+          ...(docs || {}),
+          active: r.data.context.documents,
+          // The answer says whether it followed the instructions: keep the chip in step with it.
+          ...(typeof b === 'boolean' && (b || docs?.behaviour) ? { behaviour: { ...(docs?.behaviour || {}), enabled: b } } : {}),
+        };
+        docsAt = Date.now();
+      }
     } else {
       current = { action, at: Date.now(), error: r.error || { code: 'failed' }, ...asked };
     }
@@ -533,6 +547,7 @@
       el('h3', '', 'This meeting'),
       scopeItem('All live answers', 'Every question Claude answered in this call', () => self.MEETMEMO_SYNC?.openTranscript?.()),
       scopeItem('Meeting documents', 'Upload or manage what Claude reads', () => self.MEETMEMO_LINKS?.openPage('history')),
+      scopeItem('AI behaviour', 'Set how Claude speaks and responds for you', () => self.MEETMEMO_LINKS?.openPage('behaviour')),
     );
     const scope = dropdown(scopeBtn, scopeMenu, 'left');
 
@@ -541,6 +556,10 @@
     const docsText = el('span');
     docsBtn.append(svg(ICONS.doc, 1.8), docsText);
     docsBtn.addEventListener('click', () => self.MEETMEMO_LINKS?.openPage('history'));
+
+    const behBtn = button('chip beh');
+    behBtn.append(svg(ICONS.sliders, 1.8));
+    behBtn.addEventListener('click', () => self.MEETMEMO_LINKS?.openPage('behaviour'));
 
     // model picker: "✳ Haiku 5.5 ▾" opens a menu of models and effort
     const pick = button('chip pick');
@@ -588,7 +607,7 @@
     toggleHost.setAttribute('data-compact', '');
     auto.append(toggleHost, el('span', '', 'Auto'));
 
-    bar.append(scope.wrap, el('span', 'divider'), docsBtn, picker.wrap, auto);
+    bar.append(scope.wrap, el('span', 'divider'), docsBtn, behBtn, picker.wrap, auto);
 
     // ---- actions, with the answer under the selected one ----
     const cards = el('div', 'cards');
@@ -700,6 +719,14 @@
       docsText.textContent = !known ? 'Documents'
         : docs.active === 0 ? 'Add documents'
           : `Using ${docs.active} document${docs.active === 1 ? '' : 's'}`;
+      const beh = docs?.behaviour;
+      behBtn.classList.toggle('on', !!beh?.enabled);
+      const behText = beh?.enabled
+        ? `AI behaviour: Claude follows your instructions${beh.name ? ` (${beh.name})` : ''}. Click to change them.`
+        : beh ? 'AI behaviour: your instructions are switched off, so Claude uses its default. Click to change.'
+          : 'AI behaviour: default. Click to tell Claude how to speak and respond for you.';
+      behBtn.title = behText;
+      behBtn.setAttribute('aria-label', behText);
 
       pickName.textContent = modelName(choice.model);
       pick.title = `Claude model: ${modelName(choice.model)} · ${effortName(choice.effort)} effort. Click to change.`;
@@ -784,7 +811,7 @@
       if (cut) { if (note.childNodes.length) note.append(el('br')); note.append('Some documents did not fit, so Claude saw only part of them.'); }
       note.hidden = !note.childNodes.length;
       const c = d?.context;
-      label.title = c ? `Based on ${c.lines} transcript line${c.lines === 1 ? '' : 's'} and ${c.documents} document${c.documents === 1 ? '' : 's'}${c.omitted?.length || c.cut?.length ? ' · some documents did not fit' : ''}` : '';
+      label.title = c ? `Based on ${c.lines} transcript line${c.lines === 1 ? '' : 's'} and ${c.documents} document${c.documents === 1 ? '' : 's'}${c.behaviour ? ' · following your AI behaviour instructions' : ''}${c.omitted?.length || c.cut?.length ? ' · some documents did not fit' : ''}` : '';
 
       error.hidden = !err;
       errorText.textContent = err ? (err.code === 'reload' ? 'MeetMemo was updated. Refresh this page to use Claude.' : ERRORS[err.code] || err.message || 'Something went wrong. Try again.') : '';

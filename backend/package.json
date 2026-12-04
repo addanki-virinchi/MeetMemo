@@ -11,7 +11,8 @@
     "dev": "cross-env NODE_ENV=development node --watch src/server.js",
     "migrate": "node migrations/run.js",
     "check:secrets": "node scripts/check-secrets.js",
-    "test": "node --test"
+    "test": "node --test",
+    "eval:behaviour": "node scripts/eval-behaviour.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.14.0",

@@ -135,5 +135,11 @@ export function createApiClient({ baseUrl, authProvider, fetchImpl = (...a) => f
     uploadContextDoc: (body, opts) => request('/v1/context-docs', { method: 'POST', body, timeoutMs: 240_000, ...opts }),
     updateContextDoc: (docId, body, opts) => request(`/v1/context-docs/${id(docId)}`, { method: 'PATCH', body, ...opts }),
     deleteContextDoc: (docId, opts) => request(`/v1/context-docs/${id(docId)}`, { method: 'DELETE', ...opts }),
+    // AI behaviour instructions (behaviour.html): how Claude speaks in the three action buttons.
+    getAiBehaviour: (opts) => request('/v1/ai-behaviour', opts),
+    // A PDF or image is read by Claude on the server first, like a meeting document.
+    saveAiBehaviour: (body, opts) => request('/v1/ai-behaviour', { method: 'PUT', body, timeoutMs: 240_000, ...opts }),
+    setAiBehaviourEnabled: (enabled, opts) => request('/v1/ai-behaviour', { method: 'PATCH', body: { enabled }, ...opts }),
+    deleteAiBehaviour: (opts) => request('/v1/ai-behaviour', { method: 'DELETE', ...opts }),
   };
 }

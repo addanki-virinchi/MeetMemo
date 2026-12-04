@@ -1,0 +1,60 @@
+// AI behaviour instructions in the extension: the page (behaviour.html / behaviour.js), the ways
+// to reach it, and the Claude tab's status of it (sync/assist-worker.js docs()).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { runClassic } from './harness.mjs';
+
+const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
+
+test('BEHAVIOUR-EXT-01: the page has every control its script uses, and is reachable from everywhere', () => {
+  const html = read('behaviour.html');
+  const js = read('behaviour.js');
+  const ids = new Set([...html.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]));
+  for (const [, id] of js.matchAll(/\$\('([^']+)'\)/g)) assert.ok(ids.has(id), `behaviour.html has #${id}`);
+  assert.match(html, /<script type="module" src="behaviour.js">/);
+  assert.match(js, /api\.getAiBehaviour[\s\S]*api\.saveAiBehaviour[\s\S]*api\.setAiBehaviourEnabled[\s\S]*api\.deleteAiBehaviour/);
+  assert.match(js, /readDocument\(file\)/, 'files are read like meeting documents');
+
+  for (const page of ['history.html', 'settings.html', 'help.html', 'privacy.html', 'transcript.html', 'unavailable.html']) {
+    assert.equal(read(page).split('href="behaviour.html">AI behaviour</a>').length - 1, 1, `${page} nav`);
+  }
+  assert.match(read('history.html'), /decide what Claude knows; to change how it speaks and responds, use <a href="behaviour.html">/);
+
+  const manifest = JSON.parse(read('manifest.json'));
+  assert.ok(manifest.web_accessible_resources.some((w) => w.resources.includes('behaviour.html')));
+  assert.match(read('sync/worker.js'), /OWN_PAGES = \[[^\]]*'behaviour'/);
+  assert.match(read('extension-auth/links.js'), /PAGES = \[[^\]]*'behaviour'/);
+  assert.match(read('content.js'), /\{id:"behaviour",label:"AI behaviour",hidden:!!t,onClick:\(\)=>self\.MEETMEMO_LINKS\?\.openPage\("behaviour"\)\}/, 'in-meeting More menu');
+  const dock = read('sync/assist-dock.js');
+  assert.match(dock, /scopeItem\('AI behaviour'[^)]*\) => self\.MEETMEMO_LINKS\?\.openPage\('behaviour'\)/, 'Claude tab menu');
+  assert.match(dock, /behBtn\.addEventListener\('click', \(\) => self\.MEETMEMO_LINKS\?\.openPage\('behaviour'\)\)/, 'Claude tab chip');
+});
+
+function engine(routes) {
+  const ctx = runClassic(['sync/assist-worker.js'], { MEETMEMO_SYNC_NO_AUTOSTART: true, TextDecoder, Intl });
+  return ctx.MeetMemoAssist.createAssistEngine({
+    storage: { get: async () => ({}) },
+    authority: { getUser: async () => ({ uid: 'A' }), getAuth: async () => ({ idToken: 'tok', user: { uid: 'A' } }) },
+    sync: { ensureMeeting: async () => ({ meetingId: 'm1', scheme: 2 }) },
+    baseUrl: 'http://api.test',
+    segmentDocId: async (id) => `s_${id}`,
+    fetchImpl: async (url) => {
+      const r = routes[new URL(url).pathname];
+      return typeof r === 'number' ? Response.json({ error: 'route_not_found' }, { status: r }) : Response.json(r);
+    },
+  });
+}
+
+test('BEHAVIOUR-EXT-02: the Claude tab learns whether custom behaviour is on; an older server counts as off', async () => {
+  const docs = { items: [{ active: true }, { active: false }] };
+  let r = await engine({ '/v1/context-docs': docs, '/v1/ai-behaviour': { instructions: { name: 'style.md', enabled: true } } }).docs();
+  assert.deepEqual({ ...r, behaviour: { ...r.behaviour } }, { active: 1, total: 2, behaviour: { enabled: true, name: 'style.md' } });
+  r = await engine({ '/v1/context-docs': docs, '/v1/ai-behaviour': { instructions: { name: 'style.md', enabled: false } } }).docs();
+  assert.equal(r.behaviour.enabled, false);
+  r = await engine({ '/v1/context-docs': docs, '/v1/ai-behaviour': { instructions: null } }).docs();
+  assert.equal(r.behaviour, null);
+  r = await engine({ '/v1/context-docs': docs, '/v1/ai-behaviour': 404 }).docs();
+  assert.equal(r.behaviour, null, 'documents still load from a server without the feature');
+  assert.equal(r.active, 1);
+});

@@ -360,7 +360,7 @@
   // ---- Sign in / Share / app links from the in-meeting panel (MEETMEMO_LINKS in sync/content.js) ----
   const pageUrl = (p) => chrome.runtime.getURL(p);
   const openSignIn = () => chrome.windows.create({ url: pageUrl('auth.html'), type: 'popup', width: 380, height: 640 });
-  const OWN_PAGES = ['history', 'settings', 'help', 'privacy'];
+  const OWN_PAGES = ['history', 'settings', 'behaviour', 'help', 'privacy'];
   // Opens next to the tab that asked, in the same window. The manifest uses "incognito": "split",
   // so in an incognito window this runs in the extension's incognito process and the page opens
   // in that incognito window (Chrome's default "spanning" mode blocks extension pages there).

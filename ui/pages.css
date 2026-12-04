@@ -475,3 +475,20 @@ details.faq .answer p:last-child { margin-bottom: 0; }
   .doc-item { grid-template-columns: auto 1fr; }
   .doc-actions { grid-column: 1 / -1; justify-content: flex-end; }
 }
+
+/* ---- AI behaviour instructions (behaviour.html) ---- */
+.behaviour-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
+.behaviour-head h2 { margin-bottom: 2px; }
+.behaviour-head .doc-toggle { flex: none; margin-top: 2px; }
+.behaviour-file { margin: 0 0 16px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2); }
+.behaviour-empty { padding: 18px; margin-bottom: 4px; border: 1px dashed var(--line-strong); border-radius: var(--radius-sm); text-align: center; }
+.behaviour-empty p { margin: 0 0 12px; color: var(--ink-2); }
+.behaviour-empty p.small { margin: 12px 0 0; }
+.behaviour-buttons { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+.behaviour-editor { display: grid; gap: 8px; }
+.behaviour-editor .label { font-weight: 550; font-size: 14.5px; }
+.behaviour-editor textarea { width: 100%; min-height: 280px; resize: vertical; font: 14px/1.6 var(--font); padding: 12px 14px; }
+.behaviour-editor p { margin: 0; }
+.editor-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.editor-buttons { display: flex; gap: 8px; }
+#counter.over { color: var(--danger); font-weight: 600; }
