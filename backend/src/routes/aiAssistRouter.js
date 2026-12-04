@@ -90,6 +90,7 @@ export function createAssistRouter({
       action: body.action,
       model,
       docsBlock,
+      docs, // for the per-click relevant passages
       lines,
       meeting: snap.data(),
       userName: body.userName,

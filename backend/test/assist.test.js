@@ -10,7 +10,7 @@ import { createContextDocsRouter, fitText, normalizeText, MAX_DOC_CHARS } from '
 import { errorHandler, notFound } from '../src/middleware/error.js';
 import { createFakeFirestore, FieldValue, FieldPath } from './fakeFirestore.js';
 import {
-  buildDocsBlock, mergeTranscript, identifyUser, nameTokens, buildAssistRequest, MAX_DOCS_CHARS, MAX_TRANSCRIPT_LINES, ASSIST_SYSTEM,
+  buildDocsBlock, mergeTranscript, identifyUser, nameTokens, buildAssistRequest, findExcerpts, MAX_DOCS_CHARS, MAX_TRANSCRIPT_LINES, ASSIST_SYSTEM,
 } from '../src/ai/assist.js';
 
 // ---- scripted provider ----
@@ -338,4 +338,35 @@ test('ASSIST-ROLES: the user is found under the names captions really use; roles
   assert.ok(text.includes('Alex Morgan (user):'), 'the sign-in name identifies the user');
   assert.match(text, /never suggest one the user already asked/);
   assert.match(ASSIST_SYSTEM, /Keep the roles straight/);
+});
+
+test('ASSIST-DOCS: the passages that answer the client are put next to the instruction; the reply never defers to "the documents"', async () => {
+  const filler = Array.from({ length: 40 }, (_, i) => `## ${i + 5}. Section ${i}\nGeneral notes about pricing tiers, onboarding steps and reporting cadence number ${i}.`).join('\n\n');
+  const prep = `# Interview Prep - KYZD\n\n## 3. Why Amazon\nKYZD wants to expand to Amazon Marketplace because 60% of their category searches start on Amazon. Brand readiness: trademark registered, Brand Registry eligible.\n\n${filler}\n\n## 16. Copilot Pack\nQ: Why should we sell on Amazon? A: Reach high-intent buyers; lower CAC than DTC.`;
+  const q = [{ speaker: 'Alex Morgan', text: 'Happy to walk through the plan.', ts: 1 }, { speaker: 'Jane (KYZD)', text: 'So what is the rationale for KYZD going onto the Amazon marketplace, and are we brand ready?', ts: 2 }];
+  const found = findExcerpts([{ name: 'prep', text: prep }], q, { self: new Set(['Alex Morgan']) });
+  const heads = found.map((e) => e.heading);
+  assert.ok(heads.includes('3. Why Amazon'), 'the section worded differently from the question');
+  assert.ok(heads.includes('16. Copilot Pack'), 'the prepared answer');
+  assert.ok(!heads.some((h) => /Section \d/.test(h)), 'unrelated sections stay out');
+  assert.deepEqual(findExcerpts([{ name: 'prep', text: prep }], [{ speaker: 'Jane', text: 'Lovely weather today, how was your weekend?', ts: 1 }]), []);
+
+  await call('D1', 'POST', '/v1/context-docs', { name: 'Interview Prep - KYZD.txt', text: prep });
+  const id = await meeting('D1', q.map((l, i) => ({ id: `m2_d${i}`, ...l })));
+  script = { parsed: { found: true, question: 'Why Amazon?', text: 'Because most of your category searches start there.' } };
+  const r = await call('D1', 'POST', `/v1/meetings/${id}/ai/assist`, { action: 'answer', accountName: 'Alex Morgan' });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const content = calls[0].params.messages[0].content;
+  assert.deepEqual(content[0].cache_control, { type: 'ephemeral' }, 'the full documents stay first and cached');
+  const excerpts = content.at(-2).text;
+  assert.match(excerpts, /^<relevant_excerpts>/);
+  assert.match(excerpts, /section="3\. Why Amazon"[\s\S]*60% of their category searches/);
+  assert.match(content.at(-1).text, /^Action: ASK THIS QUESTION/);
+  assert.match(content.at(-1).text, /Wrong: "I don't have the Amazon rationale/);
+
+  // The rules that stop "I don't have that in the documents" replies.
+  assert.match(ASSIST_SYSTEM, /Never mention the documents/);
+  assert.match(ASSIST_SYSTEM, /Never ask the other side to supply the answer to their own question/);
+  assert.match(ASSIST_SYSTEM, /A "why", "how" or "what would you recommend" question is never a reason to defer/);
+  assert.match(ASSIST_SYSTEM, /Search by meaning, not by the exact words/);
 });
