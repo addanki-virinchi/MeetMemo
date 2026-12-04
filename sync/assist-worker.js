@@ -61,16 +61,28 @@
         .filter((p) => ['answer', 'next', 'close'].includes(p?.action) && String(p.text || '').trim())
         .slice(-30)
         .map((p) => ({ action: p.action, text: String(p.text).slice(0, 2000) }));
-      return call(user.uid, `/v1/meetings/${encodeURIComponent(mapping.meetingId)}/ai/assist`, {
+      const path = `/v1/meetings/${encodeURIComponent(mapping.meetingId)}/ai/assist`;
+      const body = {
         action: msg.action,
         lines,
         previous,
         ...(msg.userName ? { userName: String(msg.userName).slice(0, 200) } : {}),
+        // Only Google Meet reports the user's own caption name; on Zoom, Teams and Upwork the
+        // account name is how the backend tells the user's lines from the client's.
+        ...(user.displayName ? { accountName: String(user.displayName).slice(0, 200) } : {}),
         ...(prefs.aiLanguage ? { answerLanguage: prefs.aiLanguage } : {}),
         ...(['claude-haiku-5-5', 'claude-sonnet-5-5'].includes(prefs.aiModel) ? { model: prefs.aiModel } : {}),
         ...(['low', 'medium', 'high'].includes(prefs.aiEffort) ? { effort: prefs.aiEffort } : {}),
         ...(timeZone ? { timeZone } : {}),
-      });
+      };
+      try {
+        return await call(user.uid, path, body);
+      } catch (err) {
+        // A server from before accountName existed rejects unknown fields: ask it again without.
+        if (err?.code !== 'invalid_request' || !body.accountName) throw err;
+        const { accountName, ...older } = body;
+        return call(user.uid, path, older);
+      }
     }
 
     // "Ask me anything" in the Claude tab: one question about this meeting, answered by

@@ -11,11 +11,11 @@ function sseResponse(chunks, status = 200) {
   return new Response(body, { status, headers: { 'Content-Type': 'text/event-stream' } });
 }
 
-function engine(fetchImpl, { drained = [] } = {}) {
+function engine(fetchImpl, { drained = [], user = { uid: 'A' } } = {}) {
   const ctx = runClassic(['sync/assist-worker.js'], { MEETMEMO_SYNC_NO_AUTOSTART: true, TextDecoder, Intl });
   return ctx.MeetMemoAssist.createAssistEngine({
     storage: { get: async () => ({ meetmemo_prefs: { aiModel: 'claude-sonnet-5-5', aiEffort: 'medium' } }) },
-    authority: { getUser: async () => ({ uid: 'A' }), getAuth: async () => ({ idToken: 'tok', user: { uid: 'A' } }) },
+    authority: { getUser: async () => user, getAuth: async () => ({ idToken: 'tok', user: { uid: 'A' } }) },
     sync: { ensureMeeting: async () => ({ meetingId: 'm1', scheme: 2 }), drain: async () => { drained.push(true); } },
     baseUrl: 'http://api.test',
     segmentDocId: async (id) => `s_${id}`,
@@ -61,4 +61,31 @@ test('ASSIST-ASK-02: follow-ups reuse the thread; server errors keep their code'
 test('ASSIST-ASK-03: an error event in the stream rejects with its code', async () => {
   const e = engine(async () => sseResponse(['event: error\ndata: {"code":"ai_busy","message":"busy"}\n\n']));
   await assert.rejects(e.ask({ meeting: { sessionId: 's1' }, question: 'Hi' }), (err) => err.code === 'ai_busy');
+});
+
+test('ASSIST-ROLES-01: the action buttons send the account name so the backend can find the user on every platform', async () => {
+  const sent = [];
+  const e = engine(async (url, opts) => {
+    const body = JSON.parse(opts.body);
+    sent.push(body);
+    // A server from before accountName existed rejects the unknown field.
+    if (body.accountName && sent.length === 1) return Response.json({ error: 'invalid_request', message: 'Unrecognized key' }, { status: 400 });
+    return Response.json({ action: 'answer', found: true, question: 'q', text: 'Two weeks.' });
+  }, { user: { uid: 'A', displayName: 'Alex Morgan' } });
+  const r = await e.run({
+    action: 'answer', meeting: { sessionId: 's1' }, userName: 'Alex M',
+    lines: [{ sourceId: 'c1', speaker: 'Priya Shah', ts: 5, text: 'How long would onboarding take?' }],
+  });
+  assert.equal(r.text, 'Two weeks.');
+  assert.equal(sent[0].accountName, 'Alex Morgan');
+  assert.equal(sent[0].userName, 'Alex M');
+  assert.equal(sent.length, 2, 'retried once for an older server');
+  assert.equal(sent[1].accountName, undefined);
+  assert.equal(sent[1].lines[0].speaker, 'Priya Shah');
+
+  // Other validation errors are not retried.
+  const once = [];
+  const e2 = engine(async (url, opts) => { once.push(opts); return Response.json({ error: 'invalid_request' }, { status: 400 }); });
+  await assert.rejects(e2.run({ action: 'next', meeting: { sessionId: 's1' }, lines: [] }), { code: 'invalid_request' });
+  assert.equal(once.length, 1);
 });

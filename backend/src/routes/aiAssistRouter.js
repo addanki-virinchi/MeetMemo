@@ -33,7 +33,8 @@ const assistSchema = z.object({
   action: z.enum(ACTIONS),
   lines: z.array(lineSchema).max(MAX_TRANSCRIPT_LINES * 2).default([]),
   previous: z.array(z.object({ action: z.enum(ACTIONS), text: z.string().max(2000) })).max(30).default([]),
-  userName: z.string().max(200).optional(),
+  userName: z.string().max(200).optional(), // the platform's own name for the user (Google Meet)
+  accountName: z.string().max(200).optional(), // the MeetMemo account's display name
   answerLanguage: z.string().regex(/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/).optional(),
   timeZone: z.string().max(64).optional(),
   model: modelField,
@@ -92,6 +93,8 @@ export function createAssistRouter({
       lines,
       meeting: snap.data(),
       userName: body.userName,
+      // Every name the user may appear under in captions; assist.js matches them tolerantly.
+      userNames: [body.accountName, req.user.name],
       previous: body.previous,
       timeZone: resolveTimeZone(body.timeZone),
       answerLanguage: body.answerLanguage,

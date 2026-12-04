@@ -9,7 +9,9 @@ import { createAiRouter } from '../src/routes/aiRouter.js';
 import { createContextDocsRouter, fitText, normalizeText, MAX_DOC_CHARS } from '../src/routes/contextDocsRouter.js';
 import { errorHandler, notFound } from '../src/middleware/error.js';
 import { createFakeFirestore, FieldValue, FieldPath } from './fakeFirestore.js';
-import { buildDocsBlock, mergeTranscript, MAX_DOCS_CHARS, MAX_TRANSCRIPT_LINES, ASSIST_SYSTEM } from '../src/ai/assist.js';
+import {
+  buildDocsBlock, mergeTranscript, identifyUser, nameTokens, buildAssistRequest, MAX_DOCS_CHARS, MAX_TRANSCRIPT_LINES, ASSIST_SYSTEM,
+} from '../src/ai/assist.js';
 
 // ---- scripted provider ----
 const calls = [];
@@ -38,7 +40,7 @@ before(async () => {
   db = createFakeFirestore();
   const app = express();
   app.use(express.json({ limit: '15mb' }));
-  app.use((req, res, next) => { req.user = { uid: req.get('x-test-uid') }; next(); });
+  app.use((req, res, next) => { req.user = { uid: req.get('x-test-uid'), name: req.get('x-test-name') || null }; next(); });
   app.use('/v1/meetings/:id/ai', createAiRouter({ db, FieldValue, FieldPath, anthropic, model: 'claude-haiku-5-5', questionsPerWindow: 1000, livePerWindow: 1000, assistPerWindow: 1000 }));
   app.use('/v1/meetings', createMeetingsRouter({ db, FieldValue, FieldPath }));
   app.use('/v1/context-docs', createContextDocsRouter({ db, FieldValue, anthropic, model: 'claude-haiku-5-5', uploadsPerWindow: 1000 }));
@@ -50,10 +52,10 @@ before(async () => {
 after(() => new Promise((r) => server.close(r)));
 beforeEach(() => { calls.length = 0; script = {}; });
 
-async function call(uid, method, path, body) {
+async function call(uid, method, path, body, { name } = {}) {
   const res = await fetch(`${base}${path}`, {
     method,
-    headers: { 'x-test-uid': uid, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    headers: { 'x-test-uid': uid, ...(name ? { 'x-test-name': name } : {}),...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
   const text = await res.text();
@@ -284,4 +286,56 @@ test('ASSIST-VOICE: replies are the words the user speaks, in the first person, 
   assert.equal(r.status, 200, JSON.stringify(r.body));
   const text = userText(calls[0]);
   assert.match(text, /exact words the user says now to answer it, in the first person/);
+});
+
+test('ASSIST-ROLES: the user is found under the names captions really use; roles are stated, never guessed wrong', async () => {
+  // Tolerant name matching.
+  assert.deepEqual(nameTokens('Morgan, Álex (Host)'), ['alex', 'morgan']);
+  assert.deepEqual(nameTokens('Alex Morgan - Acme'), ['alex', 'morgan']);
+  const lines = (...speakers) => speakers.map((speaker, i) => ({ id: `m2_r${i}`, speaker, ts: T0 + i, text: `t${i}` }));
+  const self = (ls, names) => [...identifyUser(ls, names).self];
+  assert.deepEqual(self(lines('Alex Morgan (Host)', 'Priya Shah'), ['Alex Morgan']), ['Alex Morgan (Host)']);
+  assert.deepEqual(self(lines('Morgan, Alex', 'Priya Shah'), ['Alex Morgan']), ['Morgan, Alex']);
+  assert.deepEqual(self(lines('Alex', 'Priya Shah'), ['Alex Morgan']), ['Alex'], 'first name alone');
+  assert.deepEqual(self(lines('You', 'Priya Shah'), []), ['You']);
+  assert.deepEqual(self(lines('Morgan', 'Priya Shah'), ['Alex Morgan']), [], 'a surname alone is not enough');
+  assert.deepEqual(self(lines('Alex', 'Alex Kim', 'Priya'), ['Alex Morgan']), [], 'two possible Alexes: no guess');
+  assert.deepEqual(self(lines('Alex Morgan', 'Alex'), ['Alex Morgan']), ['Alex Morgan'], 'an exact match beats a partial one');
+  assert.deepEqual(self(lines('Unknown speaker', 'Speaker'), ['Speaker']), [], 'placeholders are nobody');
+
+  // The request: user lines marked, the roster stated, and an explicit warning when the user is unknown.
+  const req = (names, speakers) => buildAssistRequest({
+    action: 'answer', model: 'm', docsBlock: buildDocsBlock([]), lines: lines(...speakers), meeting: {}, userNames: names,
+  }).messages[0].content[1].text;
+  const known = req(['Alex Morgan'], ['Priya Shah', 'Alex Morgan (Host)']);
+  assert.match(known, /The user \(the person you write for\) speaks as: Alex Morgan \(Host\)/);
+  assert.match(known, /Other participants \(the other side[^)]*\): Priya Shah\./);
+  assert.ok(known.includes('Alex Morgan (Host) (user): t1'));
+  assert.ok(known.includes('Priya Shah: t0'));
+  const unknown = req(['Alex Morgan'], ['Priya Shah', 'Jordan Lee']);
+  assert.match(unknown, /could not be identified[^.]*\(the user's name is Alex Morgan, but no speaker matched it\)/);
+  assert.match(unknown, /never treat the user's own questions or statements as the other side's/);
+  assert.ok(!unknown.includes('(user)'));
+
+  // End to end: Zoom-style call with no caption self name; the account name finds the user, and
+  // the token's name is used when the extension did not send one.
+  const id = await meeting('R1', [
+    { id: 'm2_q1', speaker: 'Alex Morgan', text: 'What does your current reporting look like?', ts: T0 },
+    { id: 'm2_q2', speaker: 'Priya Shah', text: 'Mostly spreadsheets. How long would onboarding take?', ts: T0 + 5_000 },
+  ]);
+  script = { parsed: { found: true, question: 'How long would onboarding take?', text: 'Usually about two weeks.' } };
+  const r = await call('R1', 'POST', `/v1/meetings/${id}/ai/assist`, { action: 'answer', accountName: 'Alex Morgan' });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  let text = userText(calls[0]);
+  assert.ok(text.includes('Alex Morgan (user): What does your current reporting look like?'));
+  assert.ok(text.includes('Priya Shah: Mostly spreadsheets.'));
+  assert.ok(!text.includes('Priya Shah (user)'));
+  assert.match(text, /Questions the user asked are never the one to answer/);
+
+  const viaToken = await call('R1', 'POST', `/v1/meetings/${id}/ai/assist`, { action: 'next' }, { name: 'Alex Morgan' });
+  assert.equal(viaToken.status, 200);
+  text = userText(calls[1]);
+  assert.ok(text.includes('Alex Morgan (user):'), 'the sign-in name identifies the user');
+  assert.match(text, /never suggest one the user already asked/);
+  assert.match(ASSIST_SYSTEM, /Keep the roles straight/);
 });
