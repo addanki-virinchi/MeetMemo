@@ -370,3 +370,21 @@ test('ASSIST-DOCS: the passages that answer the client are put next to the instr
   assert.match(ASSIST_SYSTEM, /A "why", "how" or "what would you recommend" question is never a reason to defer/);
   assert.match(ASSIST_SYSTEM, /Search by meaning, not by the exact words/);
 });
+
+test('ASSIST-TONE: confident, positive framing; no caveats and no unrequested "I can send it after the call"', async () => {
+  const { LIVE_SYSTEM } = await import('../src/ai/live.js');
+  const answer = buildAssistRequest({ action: 'answer', model: 'm', docsBlock: buildDocsBlock([]), lines: [], meeting: {} }).messages[0].content.at(-1).text;
+  for (const prompt of [ASSIST_SYSTEM, answer, LIVE_SYSTEM]) {
+    assert.ok(!/send it over right after the call|I'd want to confirm that number/.test(prompt), 'the prompts no longer model a hedge');
+  }
+  assert.match(ASSIST_SYSTEM, /No disclaimers, hedges or self-protective caveats/);
+  assert.match(ASSIST_SYSTEM, /Do not offer to send, confirm or follow up on anything after the call[^.]*unless the other side explicitly asked/);
+  assert.match(ASSIST_SYSTEM, /never announce that it is missing/);
+  assert.match(ASSIST_SYSTEM, /drop the caveats/);
+  assert.match(ASSIST_SYSTEM, /general knowledge never stands in for a client-specific fact/, 'facts are still never invented');
+  assert.match(answer, /Wrong: "The account went from about \$167K[\s\S]*I don't want to attribute[\s\S]*Right: "The account went from about \$167K/);
+  const right = answer.slice(answer.indexOf('Right: "The account'));
+  assert.ok(!/after the call|attribute|checking my records/.test(right.split('\n')[0]), 'the right example has neither');
+  assert.match(LIVE_SYSTEM, /no disclaimers, hedges or self-protective caveats/);
+  assert.match(LIVE_SYSTEM, /do not offer to confirm, send or follow up on anything after the call unless the person explicitly asked/);
+});
