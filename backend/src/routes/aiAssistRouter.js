@@ -131,9 +131,16 @@ export function createAssistRouter({
     const out = message.parsed_output;
     if (!out || !String(out.text || '').trim()) throw httpError(502, 'empty_answer', AI_MESSAGES.empty_answer);
 
+    // Instructions Claude could not follow on this click (rule A6), shown under the reply. Only the
+    // user's own instructions can be "skipped"; without them the list is always empty.
+    const skipped = behaviour && Array.isArray(out.skipped)
+      ? out.skipped.filter((s) => String(s?.instruction || '').trim()).slice(0, 5)
+        .map((s) => ({ instruction: String(s.instruction).trim().slice(0, 300), reason: String(s.reason || '').trim().slice(0, 300) }))
+      : [];
     res.json({
       action: body.action,
       ...out,
+      skipped,
       model: usedModel,
       effort: usedEffort,
       context: { documents: docsBlock.used, omitted: docsBlock.omitted, cut: docsBlock.cut, lines: lines.length, behaviour: !!behaviour },

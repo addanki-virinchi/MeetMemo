@@ -807,6 +807,12 @@
         note.append(el('b', '', 'Covered: '), d.covered.join(', '));
       }
       if (d && current.action === 'close' && d.nextStep) note.append(el('b', '', 'Next step: '), d.nextStep);
+      // Instructions from the user's AI behaviour document that this reply could not follow, and why.
+      const skipped = !isAsk && Array.isArray(d?.skipped) ? d.skipped.filter((s) => s?.instruction) : [];
+      if (skipped.length) {
+        if (note.childNodes.length) note.append(el('br'));
+        note.append(el('b', '', 'Not followed: '), skipped.map((s) => `"${s.instruction}"${s.reason ? ` (${s.reason})` : ''}`).join('; '));
+      }
       const cut = d?.context && (d.context.omitted?.length || d.context.cut?.length);
       if (cut) { if (note.childNodes.length) note.append(el('br')); note.append('Some documents did not fit, so Claude saw only part of them.'); }
       note.hidden = !note.childNodes.length;

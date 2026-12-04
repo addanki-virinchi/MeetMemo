@@ -17,7 +17,8 @@ test('BEHAVIOUR-EXT-01: the page has every control its script uses, and is reach
   assert.match(js, /readDocument\(file\)/, 'files are read like meeting documents');
 
   for (const page of ['history.html', 'settings.html', 'help.html', 'privacy.html', 'transcript.html', 'unavailable.html']) {
-    assert.equal(read(page).split('href="behaviour.html">AI behaviour</a>').length - 1, 1, `${page} nav`);
+    const nav = read(page).match(/<nav[\s\S]*?<\/nav>/)[0]; // body text may link it too (privacy.html)
+    assert.equal(nav.split('href="behaviour.html">AI behaviour</a>').length - 1, 1, `${page} nav`);
   }
   assert.match(read('history.html'), /decide what Claude knows; to change how it speaks and responds, use <a href="behaviour.html">/);
 
@@ -57,4 +58,35 @@ test('BEHAVIOUR-EXT-02: the Claude tab learns whether custom behaviour is on; an
   r = await engine({ '/v1/context-docs': docs, '/v1/ai-behaviour': 404 }).docs();
   assert.equal(r.behaviour, null, 'documents still load from a server without the feature');
   assert.equal(r.active, 1);
+});
+
+test('BEHAVIOUR-EXT-03: saving shows an instruction check; capabilities come from the server; skipped instructions show in the Claude tab', async () => {
+  const { loadApiClient } = await import('./harness.mjs');
+  const seen = [];
+  const api = loadApiClient({ TextDecoder, AbortController })({
+    baseUrl: 'http://api.test',
+    authProvider: { getAuth: async () => ({ idToken: 't', user: { uid: 'A' } }) },
+    fetchImpl: async (url, opts) => { seen.push([opts.method, url, opts.body ? JSON.parse(opts.body) : null]); return new Response('{"check":null}', { status: 200 }); },
+  });
+  await api.checkAiBehaviour();
+  assert.deepEqual(seen, [['POST', 'http://api.test/v1/ai-behaviour/check', {}]]);
+
+  const js = read('behaviour.js');
+  const html = read('behaviour.html');
+  // The full review runs after every save and when a loaded document has only the quick scan.
+  assert.match(js, /reviewAfterSave = true;[\s\S]*if \(myGen === gen && reviewAfterSave\) \{ reviewAfterSave = false; runCheck\(\); \}/);
+  assert.match(js, /if \(check\?\.status === 'quick'\) runCheck\(\);/);
+  assert.match(js, /api\.checkAiBehaviour\(/);
+  // Every kind of finding has a place: conflicts, unsupported capabilities, unclear parts, sources, what is applied.
+  for (const t of ['t be followed as written', 'Needs something MeetMemo doesn','Unclear, so Claude follows the evident intent', "group('Sources'", "group('What Claude will do'"]) assert.ok(js.includes(t), t);
+  // Capabilities: rendered from the server's lists, with the live document count; static text only as a fallback.
+  assert.match(js, /capabilities = r\.capabilities \|\| null;/);
+  assert.match(js, /api\.listContextDocs\(/);
+  assert.match(html, /id="cap-configurable"[\s\S]*id="cap-sources"[\s\S]*id="cap-fixed"/);
+  assert.match(html, /id="caps-fallback"/);
+  assert.doesNotMatch(html, /Instructions change the delivery, never the truth/, 'the old static explanation is gone');
+
+  const dock = read('sync/assist-dock.js');
+  assert.match(dock, /const skipped = !isAsk && Array\.isArray\(d\?\.skipped\)/);
+  assert.match(dock, /el\('b', '', 'Not followed: '\)/);
 });

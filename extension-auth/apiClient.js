@@ -141,5 +141,7 @@ export function createApiClient({ baseUrl, authProvider, fetchImpl = (...a) => f
     saveAiBehaviour: (body, opts) => request('/v1/ai-behaviour', { method: 'PUT', body, timeoutMs: 240_000, ...opts }),
     setAiBehaviourEnabled: (enabled, opts) => request('/v1/ai-behaviour', { method: 'PATCH', body: { enabled }, ...opts }),
     deleteAiBehaviour: (opts) => request('/v1/ai-behaviour', { method: 'DELETE', ...opts }),
+    // Claude reviews the saved instructions against what MeetMemo can do (stored per text).
+    checkAiBehaviour: (opts) => request('/v1/ai-behaviour/check', { method: 'POST', body: {}, timeoutMs: 90_000, ...opts }),
   };
 }

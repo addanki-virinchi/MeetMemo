@@ -98,26 +98,29 @@
         </div>
       </section>
 
+      <section class="card settings-section" id="check-card" aria-labelledby="h-check" hidden>
+        <div class="behaviour-head">
+          <div>
+            <h2 id="h-check">Instruction check <span class="badge muted" id="check-badge"></span></h2>
+            <p class="muted small" id="check-summary" aria-live="polite"></p>
+          </div>
+          <button type="button" class="btn small" id="recheck">Check again</button>
+        </div>
+        <div id="check-body" class="check-body"></div>
+      </section>
+
       <section class="card settings-section" aria-labelledby="h-how">
-        <h2 id="h-how">How Claude uses them</h2>
-        <div class="setting-row">
-          <div>
-            <div class="label">Where they apply</div>
-            <div class="hint">The Claude tab's <b>Answer Client</b>, <b>Next Best Question</b> and <b>Close the Conversation</b> buttons. Instructions about one button only are used for that button.</div>
-          </div>
+        <h2 id="h-how">What your instructions can change</h2>
+        <p class="muted small">They apply to the Claude tab's <b>Answer Client</b>, <b>Next Best Question</b> and <b>Close the Conversation</b> buttons. A rule about one button only is used for that button. Write them the way you would brief a colleague.</p>
+        <div id="caps" hidden>
+          <h3 class="cap-h">You can change</h3>
+          <ul class="cap-list" id="cap-configurable"></ul>
+          <h3 class="cap-h">Sources Claude can use</h3>
+          <ul class="cap-list" id="cap-sources"></ul>
+          <h3 class="cap-h">Always fixed, and why</h3>
+          <ul class="cap-list" id="cap-fixed"></ul>
         </div>
-        <div class="setting-row">
-          <div>
-            <div class="label">What you can steer</div>
-            <div class="hint">Anything about how replies sound and are built: tone, length, structure, pacing, words to use or avoid, when to ask a question, how to handle objections, your own methodology. Write it the way you would brief a colleague.</div>
-          </div>
-        </div>
-        <div class="setting-row">
-          <div>
-            <div class="label">What stays fixed</div>
-            <div class="hint">Facts still come only from the call and your meeting documents, Claude still knows which speaker is you, and each button still does its job. Instructions change the delivery, never the truth.</div>
-          </div>
-        </div>
+        <p class="muted small" id="caps-fallback">Anything about how replies sound and are built can change: tone, length, structure, wording, which sources to use, your own approach. Facts about you and the client are never invented, Claude always knows which speaker is you, each button keeps its job, and Claude cannot browse the web or reach your other accounts.</p>
       </section>
     </div>
   </main>

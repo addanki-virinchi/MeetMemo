@@ -3,6 +3,11 @@
 // server for PDFs and images), or write and edit the text directly; switch it on or off; restore
 // the default by deleting it. Stored per account by the backend (/v1/ai-behaviour) and read on
 // every click, so a saved change applies to the next answer.
+//
+// After every save the page shows an instruction check: what Claude will apply, how each source is
+// set, and what it cannot follow (a conflict with a fixed rule, or a capability MeetMemo does not
+// have). A quick pattern check comes back with the save; Claude's full review follows (POST
+// /v1/ai-behaviour/check). The capability lists come from the server, the same ones the prompt uses.
 import { settings, createAuthProvider, createClient } from './extension-auth/index.js';
 import { readDocument, mimeFor } from './ui/docText.js';
 
@@ -17,6 +22,11 @@ let saved = null; // the instructions as the server has them, or null
 let limit = 20_000;
 let busy = false;
 let editing = false; // the editor is open without saved instructions ("Write instructions")
+let capabilities = null; // what instructions can and cannot change (server)
+let check = null; // the review of the saved text: { status: 'quick'|'done', ... } or null
+let checking = false;
+let checkError = '';
+let activeDocs = null; // number of meeting documents switched on, or null when unknown
 
 function friendly(e) {
   if (e instanceof TypeError || e?.name === 'TimeoutError') return `Can't reach the MeetMemo server (${settings.apiBaseUrl}).`;
@@ -40,6 +50,7 @@ const SOURCES = { editor: 'Written here', extracted: 'Read by Claude', text: 'Up
 function setBusy(on) {
   busy = on;
   for (const id of ['enabled', 'replace', 'restore', 'upload', 'write', 'save', 'discard']) $(id).disabled = on;
+  $('recheck').disabled = on || checking;
   if (!on) updateEditor();
 }
 
@@ -68,6 +79,114 @@ function render() {
   $('editor').hidden = !has && !editing;
   if (!dirty()) $('text').value = saved?.text || '';
   updateEditor();
+  renderCheck();
+  renderCapabilities();
+}
+
+const el = (tag, cls, text) => Object.assign(document.createElement(tag), cls ? { className: cls } : {}, text != null ? { textContent: text } : {});
+const BUTTONS = { answer: 'Answer Client', next: 'Next Best Question', close: 'Close the Conversation' };
+const SETTING = {
+  only: 'Only this source', preferred: 'Used first', limited: 'Limited', excluded: 'Not used', requested: 'Asked for, not available', default: 'As usual',
+};
+
+// One group of findings: a heading and a list of rows.
+function group(title, cls, rows) {
+  if (!rows.length) return null;
+  const box = el('div', `check-group ${cls}`);
+  box.append(el('h3', 'cap-h', title));
+  const ul = el('ul', 'cap-list');
+  for (const row of rows) ul.append(row);
+  box.append(ul);
+  return box;
+}
+function item(main, sub, quote) {
+  const li = el('li');
+  if (quote) li.append(el('q', 'check-quote', quote));
+  li.append(el('span', 'cap-main', main));
+  if (sub) li.append(el('span', 'cap-sub', sub));
+  return li;
+}
+
+function renderCheck() {
+  const card = $('check-card');
+  card.hidden = !saved;
+  if (!saved) return;
+  const c = check;
+  const problems = c ? c.conflicts.length + c.unsupported.length : 0;
+  const badge = $('check-badge');
+  badge.textContent = checking ? 'Checking…' : !c ? '' : problems ? `${problems} to review` : c.status === 'done' ? 'All supported' : 'Quick check';
+  badge.className = `badge${!checking && c && !problems && c.status === 'done' ? ' ok' : problems ? ' warn' : ' muted'}`;
+  $('check-summary').textContent = checking ? 'Claude is reading your instructions to confirm how it will follow them…'
+    : checkError ? `The full review couldn't run: ${checkError} What you see below comes from a quick scan.`
+      : c?.status === 'done' ? (c.summary || 'Claude reviewed your instructions.')
+        : 'Quick scan done. Select Check again for Claude\'s full review.';
+  $('recheck').disabled = busy || checking;
+  $('recheck').hidden = checking || (c?.status === 'done' && !checkError); // a stored review is current
+  const body = $('check-body');
+  body.replaceChildren();
+  if (!c) return;
+  const parts = [
+    group('Can\'t be followed as written', 'warn', c.conflicts.map((x) => item(x.resolution, x.rule ? `Fixed rule: ${x.rule}` : '', x.instruction))),
+    group('Needs something MeetMemo doesn\'t have', 'warn', c.unsupported.map((x) => item(`${x.capability}: ${x.reason}`, '', x.instruction))),
+    group('Unclear, so Claude follows the evident intent', 'muted', (c.unclear || []).map((x) => item(x.why, '', x.instruction))),
+    group('Sources', '', (c.sources || []).map((x) => {
+      const label = capabilities?.sources?.find((s) => s.id === x.source)?.label || x.source;
+      return item(`${label}: ${SETTING[x.setting] || x.setting}`, x.detail);
+    })),
+    group('What Claude will do', '', (c.applied || []).map((x) => {
+      const where = x.actions?.length && x.actions.length < 3 ? `Only in ${x.actions.map((a) => BUTTONS[a] || a).join(' and ')}` : '';
+      return item(`${x.area}: ${x.detail}`, where);
+    })),
+  ].filter(Boolean);
+  if (!parts.length) body.append(el('p', 'muted small', c.status === 'done' ? 'Nothing to change: everything in your instructions is supported.' : 'The quick scan found nothing your instructions ask for that MeetMemo can\'t do.'));
+  body.append(...parts);
+}
+
+function renderCapabilities() {
+  const caps = capabilities;
+  $('caps').hidden = !caps;
+  $('caps-fallback').hidden = !!caps;
+  if (!caps) return;
+  $('cap-configurable').replaceChildren(...caps.configurable.map((c) => item(c.area, c.detail)));
+  $('cap-sources').replaceChildren(...caps.sources.map((x) => {
+    let state = x.available ? 'Available' : 'Not available';
+    if (x.id === 'documents' && x.available) state = activeDocs == null ? 'Available' : activeDocs ? `${activeDocs} switched on` : 'None switched on';
+    if (x.id === 'instructions') state = !saved ? 'None yet' : saved.enabled ? 'On' : 'Off';
+    const li = item(x.label, x.detail);
+    li.prepend(el('span', `badge${x.available ? (state.startsWith('None') || state === 'Off' ? ' muted' : ' ok') : ' warn'} cap-state`, state));
+    return li;
+  }));
+  $('cap-fixed').replaceChildren(...caps.fixed.map((f) => item(f.rule, `${f.detail} Why: ${f.why}`)));
+}
+
+// Claude's full review of the saved text. Runs after every save; the result is stored on the
+// server with the text it describes.
+async function runCheck() {
+  if (!saved || checking) return;
+  const myGen = gen;
+  checking = true;
+  checkError = '';
+  renderCheck();
+  try {
+    const r = await api.checkAiBehaviour({ expectUid: currentUser.uid });
+    if (myGen !== gen) return;
+    check = r.check;
+  } catch (e) {
+    if (myGen !== gen || e.code === 'account_changed') return;
+    checkError = e.code === 'route_not_found' ? 'this MeetMemo server is out of date.' : `${friendly(e)}`.replace(/([^.])$/, '$1.');
+  } finally {
+    if (myGen === gen) { checking = false; renderCheck(); }
+  }
+}
+
+async function loadDocCount() {
+  const myGen = gen;
+  try {
+    const r = await api.listContextDocs({ expectUid: currentUser.uid });
+    if (myGen !== gen) return;
+    activeDocs = (r.items || []).filter((d) => d.active !== false).length;
+    renderCapabilities();
+  } catch { /* the count is a nice-to-have */ }
 }
 
 function updateEditor() {
@@ -89,7 +208,11 @@ async function load() {
     if (myGen !== gen) return;
     saved = r.instructions;
     limit = r.limit || limit;
+    capabilities = r.capabilities || null;
+    check = r.check || null;
+    $('text').value = saved?.text || ''; // render() would see an empty editor as unsaved changes
     render();
+    if (check?.status === 'quick') runCheck(); // never reviewed (or edited elsewhere): review now
   } catch (e) {
     if (myGen !== gen || e.code === 'account_changed') return;
     status(`Couldn't load your instructions. ${friendly(e)}`, 'error');
@@ -105,17 +228,22 @@ async function save(body, done) {
     if (myGen !== gen) return;
     saved = r.instructions;
     limit = r.limit || limit;
+    capabilities = r.capabilities || capabilities;
+    check = r.check || null;
     editing = false;
     $('text').value = saved.text;
     status(done(saved), 'ok');
+    reviewAfterSave = true;
   } catch (e) {
     if (myGen !== gen || e.code === 'account_changed') return;
     self.MeetMemoBugs?.report({ feature: 'document', error: e instanceof Error ? e : String(e), description: `AI behaviour save failed (${e?.code || e?.status || 'error'})` });
     status(`Couldn't save your instructions. ${friendly(e)}`, 'error');
   } finally {
     if (myGen === gen) { setBusy(false); render(); }
+    if (myGen === gen && reviewAfterSave) { reviewAfterSave = false; runCheck(); }
   }
 }
+let reviewAfterSave = false;
 
 async function uploadFile(file) {
   if (!file || busy) return;
@@ -152,6 +280,7 @@ async function setEnabled(on) {
     const r = await api.setAiBehaviourEnabled(on, { expectUid: currentUser.uid });
     if (myGen !== gen) return;
     saved = r.instructions;
+    if (r.check !== undefined) check = r.check;
     status(on ? 'On. Claude follows your instructions from the next click.' : 'Off. Claude is back to its built-in behaviour; your instructions are kept.', 'ok');
   } catch (e) {
     if (myGen !== gen || e.code === 'account_changed') return;
@@ -169,6 +298,7 @@ async function restoreDefault() {
     await api.deleteAiBehaviour({ expectUid: currentUser.uid });
     if (myGen !== gen) return;
     saved = null;
+    check = null;
     editing = false;
     $('text').value = '';
     status('Default behaviour restored.', 'ok');
@@ -193,6 +323,7 @@ $('save').addEventListener('click', saveEditor);
 $('discard').addEventListener('click', () => { editing = false; $('text').value = saved?.text || ''; status(''); render(); });
 $('enabled').addEventListener('change', (e) => setEnabled(e.target.checked));
 $('restore').addEventListener('click', restoreDefault);
+$('recheck').addEventListener('click', () => { check = check && { ...check, status: 'quick' }; runCheck(); });
 // Ctrl/Cmd+S saves from the editor.
 $('text').addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); if (!$('save').disabled) saveEditor(); }
@@ -208,6 +339,7 @@ auth.onAuthStateChanged((user) => {
   if (!changed) return;
   gen += 1;
   saved = null; editing = false; $('text').value = ''; status('');
+  check = null; checking = false; checkError = ''; activeDocs = null;
   $('nav-who').textContent = user ? (user.email || user.displayName || '') : '';
   $('signed-out').hidden = !!user;
   $('signed-in').hidden = !user;
@@ -215,4 +347,5 @@ auth.onAuthStateChanged((user) => {
   render();
   $('empty').hidden = true; // until the first load says whether there is anything
   load();
+  loadDocCount();
 });

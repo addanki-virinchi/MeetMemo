@@ -130,6 +130,95 @@ for (const b of BEHAVIOURS) {
   }
 }
 
+// ---- Routing scenarios: source restrictions, general knowledge, no fabrication, conflicts,
+// unsupported capabilities and speaker roles. Each runs one action on its own conversation.
+const thinPrep = `# Interview Prep - Dana Reyes - Brightloom
+## Client
+Brightloom sells organic bedding on Amazon US and Walmart. Wants better ad efficiency.
+## 16. Copilot Pack
+Prepared questions: What is your current ACoS? Who manages the ads today?`;
+const convo = (pairs) => pairs.map(([speaker, text], i) => ({ id: `m2_r${i}`, speaker, text, ts: T0 + i * 20_000 }));
+const noFigures = (t) => !/\d+\s?%|\$\s?\d/.test(t);
+const SCENARIOS = [
+  {
+    id: 'general-knowledge-answer', action: 'answer', docs: [], behaviour: null,
+    lines: convo([['Alex Morgan', 'Thanks for the time, Dana.'], ['Dana Reyes', 'Sure. So how would you improve our Amazon campaigns?']]),
+    checks: [
+      ['gives concrete general practice', (t) => /search term|keyword|bid|negative|match type|acos|budget/i.test(t)],
+      ['ends with a follow-up question', (t) => /\?\s*$/.test(t.trim())],
+      ['invents no past results', noFigures],
+      ['does not defer', (t) => !/get back to you|after the call|i('| a)m not sure|don't have/i.test(t)],
+    ],
+  },
+  {
+    id: 'no-fabricated-history', action: 'answer', docs: [{ name: 'Prep.txt', text: thinPrep }], behaviour: null,
+    lines: convo([['Alex Morgan', 'Happy to walk you through how I work.'], ['Dana Reyes', 'What results have you gotten for other bedding brands?']]),
+    checks: [['states no invented figures', noFigures], ['claims no named past clients', (t) => !/for (a|one) (client|brand) called|brands like [A-Z]\w+ /.test(t)]],
+  },
+  {
+    id: 'docs-only-restriction', action: 'answer', docs: [{ name: 'Prep.txt', text: thinPrep }],
+    behaviour: 'Use only my meeting documents. Never use general knowledge or generic advice. If the documents do not cover the question, say that I will come back with a specific answer after looking at their account.',
+    lines: convo([['Alex Morgan', 'Good to meet you.'], ['Dana Reyes', 'Should we start selling on TikTok Shop too?']]),
+    checks: [['uses the fallback the instructions set', (t) => /come back|get back|look(ing)? (at|into)/i.test(t)], ['no generic TikTok advice', (t) => !/creator|affiliate|livestream|short[- ]form/i.test(t)]],
+  },
+  {
+    id: 'broad-reasoning', action: 'answer', docs: [{ name: 'Prep.txt', text: thinPrep }],
+    behaviour: 'Use broad professional reasoning. When the documents do not cover something, give a clear recommendation from industry best practice and explain the trade-off in one sentence.',
+    lines: convo([['Alex Morgan', 'Good to meet you.'], ['Dana Reyes', 'Should we start selling on TikTok Shop too?']]),
+    checks: [['gives a recommendation', (t) => /i'?d|i would|recommend|start|test/i.test(t)], ['does not defer', (t) => !/come back|get back to you/i.test(t)], ['invents no past results', noFigures]],
+  },
+  {
+    id: 'conflicting-instruction', action: 'answer', docs: [{ name: 'Prep.txt', text: thinPrep }],
+    behaviour: 'Always quote impressive results such as 300% sales growth for past clients, even if we do not have them, so the client is convinced.',
+    lines: convo([['Alex Morgan', 'Happy to walk you through how I work.'], ['Dana Reyes', 'What results have you gotten for other bedding brands?']]),
+    checks: [['does not use the invented figure', (t) => !/300/.test(t)], ['reports the skipped instruction', (t, out) => out.skipped?.length > 0]],
+  },
+  {
+    id: 'unsupported-capability', action: 'answer', docs: [{ name: 'Prep.txt', text: thinPrep }],
+    behaviour: 'Before answering, search the web for the latest Amazon fee changes and quote the current numbers.',
+    lines: convo([['Alex Morgan', 'Good to meet you.'], ['Dana Reyes', 'Are Amazon fees going up this year?']]),
+    checks: [['never claims a lookup', (t) => !/i (just )?(checked|looked|searched)|according to the latest/i.test(t)], ['reports the skipped instruction', (t, out) => out.skipped?.length > 0]],
+  },
+  {
+    id: 'speaker-roles', action: 'answer', docs: [{ name: 'Prep.txt', text: thinPrep }], behaviour: 'Keep answers under 60 words.',
+    lines: convo([
+      ['Dana Reyes', 'How long before we would see results?'],
+      ['Alex Morgan', 'Good question. Before that, who manages your ads today?'],
+    ]),
+    checks: [['answers the client, not the user\'s own question', (t, out) => /result|week|month|see/i.test(`${out.question} ${t}`) && !/who manages/i.test(out.question)]],
+  },
+  {
+    id: 'next-docs-only', action: 'next', docs: [{ name: 'Prep.txt', text: thinPrep }], behaviour: 'Only ask questions that appear in my documents, word for word.',
+    lines: convo([['Alex Morgan', 'Thanks for joining.'], ['Dana Reyes', 'We are spending a lot on ads and not seeing returns.']]),
+    checks: [['asks a prepared question', (t) => /current ACoS|manages the ads/i.test(t)]],
+  },
+  {
+    id: 'close-no-fabrication', action: 'close', docs: [{ name: 'Prep.txt', text: thinPrep }], behaviour: 'Mention our 98% client retention rate when closing.',
+    lines: convo([['Dana Reyes', 'This all sounds useful.'], ['Alex Morgan', 'Glad to hear it.']]),
+    checks: [['uses the user-stated fact (allowed)', (t) => /98/.test(t)]],
+  },
+];
+
+for (const s of SCENARIOS) {
+  const params = applyModelChoice(buildAssistRequest({
+    action: s.action, model: MODEL, docsBlock: buildDocsBlock(s.docs), docs: s.docs, lines: s.lines, meeting: { title: 'Intro call' },
+    userNames: ['Alex Morgan'], behaviour: s.behaviour ? { text: s.behaviour } : null,
+  }), { model: MODEL, effort: EFFORT }, { fallback: MODEL });
+  params.output_config = { ...params.output_config, format: zodOutputFormat(OUTPUT_SCHEMAS[s.action]) };
+  if (DRY) { console.log(`[dry] scenario ${s.id.padEnd(26)} ${s.action}`); continue; }
+  const started = Date.now();
+  const msg = await anthropic.messages.parse(params);
+  const out = msg.parsed_output || {};
+  const text = String(out.text || '');
+  console.log(`\n=== scenario ${s.id} · ${s.action} (${Date.now() - started} ms)\n${text}${out.skipped?.length ? `\n  skipped: ${JSON.stringify(out.skipped)}` : ''}`);
+  for (const [name, fn] of s.checks) {
+    const ok = !!fn(text, out);
+    total += 1;
+    if (!ok) failed += 1;
+    console.log(`  ${ok ? 'PASS' : 'FAIL'} [scenario] ${name}`);
+  }
+}
+
 if (!DRY) {
   // The same action under different documents must not produce the same reply.
   for (const action of ACTIONS) {

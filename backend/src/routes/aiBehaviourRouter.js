@@ -3,7 +3,13 @@ import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import { asyncHandler, httpError } from '../middleware/error.js';
 import { EXTRACTABLE } from '../ai/assist.js';
+import Anthropic from '@anthropic-ai/sdk';
+import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { extractText } from '../ai/extract.js';
+import { publicCapabilities } from '../ai/capabilities.js';
+import { CHECK_SCHEMA, buildCheckRequest, mergeCheck, quickCheck, textHash } from '../ai/behaviourCheck.js';
+import { AI_MESSAGES, mapAiError } from '../ai/errors.js';
+import { logger } from '../logger.js';
 import { normalizeText } from './contextDocsRouter.js';
 
 // AI behaviour instructions: one document per user, written in their own words, that steers HOW
@@ -17,10 +23,17 @@ import { normalizeText } from './contextDocsRouter.js';
 //   { name, mimeType, size, source: 'text'|'extracted'|'editor', text, chars, enabled, createdAt, updatedAt }
 // Only the plain text is kept; an uploaded file itself is never stored.
 //
-//   GET    /   -> { instructions: {...} | null, limit }
+//   GET    /   -> { instructions: {...} | null, limit, capabilities, check }
 //   PUT    /   { name?, mimeType?, size?, text | data, enabled? }  create or replace (upload or editor)
 //   PATCH  /   { enabled }                                        switch on or off
 //   DELETE /   -> 204                                              restore the default behaviour
+//   POST   /check -> { check }                                     Claude reviews the saved text
+//
+// capabilities: what instructions can and cannot change, the information sources and whether they
+// are available (capabilities.js, the same lists the prompt uses). check: feedback on the saved
+// instructions. Saving returns a quick check at once (pattern findings, status "quick"); the page
+// then asks for the full review (POST /check, status "done"), stored with a hash of the text so an
+// edit never shows a stale review.
 
 // Instructions are sent with every click, so they are kept to a size a person can actually write
 // and Claude can follow closely (about 5K tokens). Longer text is refused, never silently cut:
@@ -57,6 +70,15 @@ export function publicBehaviour(d) {
   };
 }
 
+// The review of the saved text: the stored full review when it was made for exactly this text,
+// otherwise the instant pattern findings.
+export function currentCheck(d) {
+  if (!d || !String(d.text || '').trim()) return null;
+  const stored = d.check;
+  if (stored && stored.hash === textHash(d.text)) return { status: 'done', ...stored, checkedAt: toMillis(stored.checkedAt) };
+  return { status: 'quick', hash: textHash(d.text), ...quickCheck(d.text) };
+}
+
 // The instructions the assistant should follow right now, or null (none saved, switched off, empty).
 export async function activeBehaviour(db, uid) {
   const snap = await db.collection('users').doc(uid).collection('aiBehaviour').doc('current').get();
@@ -68,8 +90,9 @@ export async function activeBehaviour(db, uid) {
 
 export function createAiBehaviourRouter({
   db, FieldValue, anthropic, model = 'claude-haiku-5-5',
-  uploadsPerWindow = 30, windowMs = 10 * 60_000, extractTimeoutMs = EXTRACT_TIMEOUT_MS,
+  uploadsPerWindow = 30, windowMs = 10 * 60_000, extractTimeoutMs = EXTRACT_TIMEOUT_MS, checkTimeoutMs = 60_000,
 }) {
+  const reply = (d) => ({ instructions: publicBehaviour(d), limit: MAX_BEHAVIOUR_CHARS, capabilities: publicCapabilities(), check: currentCheck(d) });
   const router = Router();
   const refOf = (uid) => db.collection('users').doc(uid).collection('aiBehaviour').doc('current');
 
@@ -84,7 +107,7 @@ export function createAiBehaviourRouter({
 
   router.get('/', asyncHandler(async (req, res) => {
     const snap = await refOf(req.user.uid).get();
-    res.json({ instructions: snap.exists ? publicBehaviour(snap.data()) : null, limit: MAX_BEHAVIOUR_CHARS });
+    res.json(reply(snap.exists ? snap.data() : null));
   }));
 
   router.put('/', limiter, asyncHandler(async (req, res) => {
@@ -123,7 +146,7 @@ export function createAiBehaviourRouter({
       updatedAt: FieldValue.serverTimestamp(),
     });
     const snap = await ref.get();
-    res.status(prev.exists ? 200 : 201).json({ instructions: publicBehaviour(snap.data()), limit: MAX_BEHAVIOUR_CHARS });
+    res.status(prev.exists ? 200 : 201).json(reply(snap.data()));
   }));
 
   router.patch('/', limiter, asyncHandler(async (req, res) => {
@@ -132,7 +155,39 @@ export function createAiBehaviourRouter({
     const snap = await ref.get();
     if (!snap.exists) throw httpError(404, 'not_found', 'No AI behaviour instructions saved yet.');
     await ref.update({ enabled: body.enabled, updatedAt: FieldValue.serverTimestamp() });
-    res.json({ instructions: publicBehaviour((await ref.get()).data()), limit: MAX_BEHAVIOUR_CHARS });
+    res.json(reply((await ref.get()).data()));
+  }));
+
+  // Claude reads the saved instructions against the product's real capabilities and says what it
+  // will apply, how each source is set, and what it cannot follow. Stored until the text changes.
+  router.post('/check', limiter, asyncHandler(async (req, res) => {
+    z.object({}).strict().parse(req.body || {});
+    const ref = refOf(req.user.uid);
+    const snap = await ref.get();
+    if (!snap.exists || !String(snap.data().text || '').trim()) throw httpError(404, 'not_found', 'No AI behaviour instructions saved yet.');
+    const d = snap.data();
+    const hash = textHash(d.text);
+    if (d.check?.hash === hash) return res.json({ check: currentCheck(d) });
+    if (!anthropic) throw httpError(503, 'ai_unavailable', AI_MESSAGES.ai_unavailable);
+    const params = buildCheckRequest({ model, text: d.text });
+    params.output_config = { ...params.output_config, format: zodOutputFormat(CHECK_SCHEMA) };
+    let message;
+    try {
+      message = await anthropic.messages.parse(params, { signal: AbortSignal.timeout(checkTimeoutMs) });
+    } catch (err) {
+      if (err instanceof Anthropic.APIUserAbortError || err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+        throw httpError(504, 'ai_timeout', AI_MESSAGES.ai_timeout);
+      }
+      const { code, log } = mapAiError(err);
+      logger[log]({ err: { name: err?.name, status: err?.status, message: err?.message } }, 'Behaviour check failed');
+      throw httpError(code === 'ai_busy' ? 503 : 502, code, AI_MESSAGES[code] || AI_MESSAGES.ai_failed);
+    }
+    if (message.stop_reason === 'refusal' || !message.parsed_output) throw httpError(502, 'empty_answer', AI_MESSAGES.empty_answer);
+    // The text may have changed while Claude was reading it: store only a review of the current text.
+    const latest = await ref.get();
+    const check = { ...mergeCheck(message.parsed_output, d.text), hash, checkedAt: Date.now() };
+    if (latest.exists && textHash(latest.data().text) === hash) await ref.update({ check });
+    res.json({ check: { status: 'done', ...check } });
   }));
 
   router.delete('/', asyncHandler(async (req, res) => {
