@@ -119,14 +119,14 @@
 .mm-brand-mark { display: block !important; flex: none !important; }
 .mm-brand-name { font: 700 19px/1 var(--mm-font) !important; letter-spacing: -0.01em !important; color: var(--mm-text) !important; white-space: nowrap !important; }
 .mm-header-actions { gap: 2px !important; }
-.mm-header-actions button {
+.mm-header-actions button:not(.mm-more-menu *) {
   width: 32px !important;
   height: 32px !important;
   border-radius: 9px !important;
   color: #d3d5d9 !important;
 }
-.mm-header-actions button:hover { background: var(--mm-surface-2) !important; }
-.mm-header-actions svg { width: 19px !important; height: 19px !important; }
+.mm-header-actions button:not(.mm-more-menu *):hover { background: var(--mm-surface-2) !important; }
+.mm-header-actions svg:not(.mm-more-menu *) { width: 19px !important; height: 19px !important; }
 .mm-header-actions svg path[fill="#B9BBBE"], .mm-header-actions svg[fill="#B9BBBE"] { fill: #d3d5d9 !important; }
 /* The header and the toolbar's empty space drag the widget; their controls never do. */
 .mm-header button, .mm-header a, .mm-toolbar .cursor-pointer, .mm-toolbar button { cursor: pointer !important; }
@@ -336,30 +336,49 @@ textarea.mm-input:focus-visible { border-color: var(--mm-green-line) !important;
 } /* @layer MeetMemo-theme */
 
 /* ---------------- header "More" menu (ui/panelMenu.js) ----------------
-   All meetings, Settings, Help and Delete live here; the header keeps the privacy shield,
-   this menu and the collapse arrow. */
+   All meetings, Settings and Help, then Delete under a divider; the header keeps the privacy
+   shield, this menu and the collapse arrow. Each row: icon, label (+ confirm note), new-tab arrow. */
 .mm-more { position: relative !important; display: flex !important; }
 .mm-more-btn {
   display: grid !important; place-items: center !important;
   width: 32px !important; height: 32px !important; padding: 0 !important;
   border: 0 !important; border-radius: 9px !important;
   background: transparent !important; color: #d3d5d9 !important; cursor: pointer !important;
+  transition: background 0.15s, color 0.15s !important;
 }
-.mm-more-btn:hover, .mm-more-btn[aria-expanded="true"] { background: var(--mm-surface-2) !important; }
+.mm-more-btn:hover { background: var(--mm-surface-2) !important; color: var(--mm-text) !important; }
+.mm-more-btn[aria-expanded="true"] { background: var(--mm-green-tint) !important; color: var(--mm-green) !important; }
 .mm-more-btn:focus-visible { outline: 2px solid var(--mm-green) !important; outline-offset: 1px !important; }
 .mm-more-menu {
-  position: absolute !important; top: calc(100% + 6px) !important; right: 0 !important; z-index: 20 !important;
-  display: flex !important; flex-direction: column !important; min-width: 190px !important; padding: 6px !important;
-  background: #2a2c31 !important; border: 1px solid var(--mm-border-strong) !important; border-radius: 12px !important;
-  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.55) !important;
+  position: absolute !important; top: calc(100% + 8px) !important; right: -4px !important; z-index: 20 !important;
+  display: flex !important; flex-direction: column !important; gap: 2px !important;
+  width: 236px !important; padding: 6px !important; box-sizing: border-box !important;
+  background: #2a2c31 !important; border: 1px solid var(--mm-border-strong) !important; border-radius: 14px !important;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.3) !important;
+  transform-origin: top right !important;
+  animation: mm-menu-in 0.14s cubic-bezier(0.2, 0.9, 0.3, 1) !important;
 }
+@keyframes mm-menu-in { from { opacity: 0; transform: translateY(-4px) scale(0.97); } to { opacity: 1; transform: none; } }
 .mm-more-item {
-  display: block !important; width: 100% !important; padding: 8px 10px !important;
-  border: 0 !important; border-radius: 8px !important; background: transparent !important;
+  display: flex !important; align-items: center !important; gap: 11px !important;
+  width: 100% !important; min-height: 38px !important; padding: 8px 10px !important; box-sizing: border-box !important;
+  border: 0 !important; border-radius: 9px !important; background: transparent !important;
   color: var(--mm-text) !important; font: 500 13.5px/1.3 var(--mm-font) !important; text-align: left !important; cursor: pointer !important;
+  transition: background 0.12s, color 0.12s !important;
 }
-.mm-more-item:hover, .mm-more-item:focus-visible { background: var(--mm-surface-3) !important; outline: none !important; }
-.mm-more-item.danger { color: var(--mm-danger, #ff8a7a) !important; }
+.mm-more-item:hover, .mm-more-item:focus-visible, .mm-more-item:focus { background: var(--mm-surface-3) !important; outline: none !important; }
+.mm-more-icon { width: 18px !important; height: 18px !important; flex: none !important; color: var(--mm-text-2) !important; transition: color 0.12s !important; }
+.mm-more-item:hover .mm-more-icon, .mm-more-item:focus .mm-more-icon { color: var(--mm-green) !important; }
+.mm-more-text { display: flex !important; flex-direction: column !important; gap: 2px !important; flex: 1 1 auto !important; min-width: 0 !important; }
+.mm-more-label { white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; }
+.mm-more-sub { font: 400 11.5px/1.3 var(--mm-font) !important; color: var(--mm-danger) !important; opacity: 0.9 !important; white-space: normal !important; }
+.mm-more-ext { width: 14px !important; height: 14px !important; flex: none !important; color: var(--mm-text-3) !important; opacity: 0 !important; transition: opacity 0.12s !important; }
+.mm-more-item:hover .mm-more-ext, .mm-more-item:focus .mm-more-ext { opacity: 1 !important; }
+.mm-more-sep { height: 1px !important; margin: 4px 6px !important; background: var(--mm-border-strong) !important; }
+.mm-more-item.danger, .mm-more-item.danger .mm-more-icon { color: var(--mm-danger) !important; }
+.mm-more-item.danger:hover, .mm-more-item.danger:focus { background: rgba(255, 138, 122, 0.1) !important; }
+.mm-more-item.danger.is-armed { background: rgba(255, 138, 122, 0.16) !important; box-shadow: inset 0 0 0 1px rgba(255, 138, 122, 0.45) !important; }
+@media (prefers-reduced-motion: reduce) { .mm-more-menu { animation: none !important; } }
 
 /* ---------------- toolbar labels: Transcript · Pause / Resume ---------------- */
 .mm-tool { display: flex !important; align-items: center !important; gap: 6px !important; }

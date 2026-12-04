@@ -8,9 +8,10 @@
   --muted: #6b707b;
   --line: #e7e4de;
   --line-strong: #d4d0c8;
-  --accent: #5b3fd0;
-  --accent-hover: #4a30b8;
-  --accent-soft: #efebfc;
+  --accent: #1a7f5a;
+  --accent-hover: #146a4a;
+  --on-accent: #ffffff;
+  --accent-soft: #e5f4ec;
   --danger: #b42318;
   --danger-soft: #fdeceb;
   --ok: #1d7a4b;
@@ -37,9 +38,10 @@
     --muted: #979ba6;
     --line: #2c2e34;
     --line-strong: #3a3d44;
-    --accent: #a594ff;
-    --accent-hover: #bcafff;
-    --accent-soft: #2a2546;
+    --accent: #66dd95;
+    --accent-hover: #7fe7a8;
+    --on-accent: #0e2a19;
+    --accent-soft: #1a3527;
     --danger: #ff8a80;
     --danger-soft: #3a1f1f;
     --ok: #6fd69c;
@@ -95,7 +97,7 @@ h1.page-title { font: 650 28px/1.2 var(--font-display); letter-spacing: -0.02em;
 .btn:hover { background: var(--surface-2); text-decoration: none; }
 .btn:disabled { opacity: 0.55; cursor: default; }
 .btn svg { width: 16px; height: 16px; flex: none; }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 .btn.ghost { border-color: transparent; background: transparent; color: var(--ink-2); }
 .btn.ghost:hover { background: var(--surface); }
@@ -274,7 +276,7 @@ body.panel-closed .ai-panel { display: none; }
 .composer-box textarea { flex: 1; min-width: 0; max-height: 140px; padding: 7px 0; border: 0; outline: 0; resize: none; background: transparent; color: var(--ink); font: 14.5px/1.45 var(--font); }
 .composer-box textarea::placeholder { color: var(--muted); }
 .composer-box textarea:disabled { cursor: not-allowed; }
-.send { width: 34px; height: 34px; flex: none; border: 0; border-radius: 9px; background: var(--accent); color: #fff; display: grid; place-items: center; cursor: pointer; }
+.send { width: 34px; height: 34px; flex: none; border: 0; border-radius: 9px; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; cursor: pointer; }
 .send:hover { background: var(--accent-hover); }
 .send:disabled { background: var(--line); color: var(--muted); cursor: default; }
 .send svg { width: 17px; height: 17px; }

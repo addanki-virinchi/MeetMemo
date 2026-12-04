@@ -156,6 +156,7 @@ function renderStatus(rawStatus) {
   if (!meetings.length) {
     const p = document.createElement('p');
     p.textContent = 'Join a Google Meet, Zoom or Microsoft Teams meeting in the browser and turn on captions; lines are saved every few seconds.';
+    p.dataset.state = 'idle';
     el.append(p);
     return;
   }
@@ -163,6 +164,7 @@ function renderStatus(rawStatus) {
     const { text, error } = describe(m);
     const p = document.createElement('p');
     p.textContent = text;
+    p.dataset.state = m.state || 'waiting'; // auth.css colours the row's dot by state
     if (error) p.className = 'notice notice-error';
     el.append(p);
     // A meeting created while the popup is open appears in Recent meetings without reopening.
@@ -230,6 +232,7 @@ async function loadMeetings({ more = false } = {}) {
 function clearSignedInView() {
   $('user-name').textContent = '';
   $('user-email').textContent = '';
+  $('user-avatar').textContent = '';
   $('profile-warning').hidden = true;
   $('meetings').replaceChildren();
   listedMeetingIds.clear();
@@ -243,6 +246,7 @@ function clearSignedInView() {
 async function renderSignedIn(user, identityChanged) {
   $('user-name').textContent = user.displayName || user.email;
   $('user-email').textContent = user.displayName ? user.email : '';
+  $('user-avatar').textContent = (user.displayName || user.email || '?').trim().charAt(0).toUpperCase();
   show('signed-in');
   renderProfile(user);
   if (!identityChanged) return; // only the profile state changed

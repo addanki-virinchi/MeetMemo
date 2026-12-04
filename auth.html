@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="color-scheme" content="dark">
   <title>MeetMemo</title>
   <link rel="icon" type="image/png" href="icons/meetmemo-32.png">
   <link rel="stylesheet" href="auth.css">
@@ -22,9 +23,10 @@
   </p>
 
   <main>
-    <section id="view-loading" class="muted">Loading…</section>
+    <section id="view-loading" class="muted loading"><span class="spinner" aria-hidden="true"></span>Loading…</section>
 
     <section id="view-signed-out" hidden>
+      <p class="welcome">Transcripts and live AI help for Google Meet, Zoom and Teams.</p>
       <div class="tabs" role="tablist">
         <button type="button" role="tab" id="tab-signin" aria-selected="true">Sign in</button>
         <button type="button" role="tab" id="tab-signup" aria-selected="false">Create account</button>
@@ -34,7 +36,7 @@
         <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.9 2.4 30.4 0 24 0 14.6 0 6.5 5.4 2.6 13.2l7.9 6.1C12.4 13.6 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.7c-.6 3-2.3 5.5-4.8 7.2l7.5 5.8c4.4-4.1 7.1-10.1 7.1-17.5z"/><path fill="#FBBC05" d="M10.5 28.7A14.5 14.5 0 0 1 9.5 24c0-1.6.3-3.2.8-4.7l-7.9-6.1A24 24 0 0 0 0 24c0 3.9.9 7.5 2.6 10.8l7.9-6.1z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.5-5.8c-2.1 1.4-4.8 2.3-8.4 2.3-6.3 0-11.6-4.1-13.5-9.8l-7.9 6.1C6.5 42.6 14.6 48 24 48z"/></svg>
         Continue with Google
       </button>
-      <p class="muted small divider">or use email</p>
+      <p class="muted small divider"><span>or use email</span></p>
 
       <form id="auth-form" novalidate>
         <label id="name-field" hidden>Name
@@ -52,12 +54,13 @@
     </section>
 
     <section id="view-signed-in" hidden>
-      <div class="account">
-        <div>
+      <div class="account card">
+        <div id="user-avatar" class="avatar" aria-hidden="true"></div>
+        <div class="who">
           <div id="user-name" class="strong"></div>
           <div id="user-email" class="muted small"></div>
         </div>
-        <button type="button" id="sign-out" class="link">Sign out</button>
+        <button type="button" id="sign-out" class="ghost">Sign out</button>
       </div>
 
       <p id="profile-warning" class="notice notice-error small" hidden>
@@ -66,21 +69,23 @@
       </p>
 
       <h2>Live sync</h2>
-      <div id="sync-status" class="small"></div>
+      <div id="sync-status" class="card status small" aria-live="polite"></div>
 
-      <h2>Recent meetings</h2>
-      <ul id="meetings" class="meetings"></ul>
-      <p id="meetings-empty" class="muted small" hidden>No saved meetings yet.</p>
+      <div class="section-head">
+        <h2>Recent meetings</h2>
+        <button type="button" id="open-history" class="link small">View all</button>
+      </div>
+      <ul id="meetings" class="card meetings"></ul>
+      <p id="meetings-empty" class="card empty muted small" hidden>No saved meetings yet. Your next meeting will show up here.</p>
       <p id="meetings-error" class="notice notice-error small" hidden></p>
-      <button type="button" id="meetings-more" class="link small" hidden>Show more</button>
-      <p><button type="button" id="open-history" class="primary wide">View all meetings</button></p>
+      <button type="button" id="meetings-more" class="ghost wide" hidden>Show more</button>
     </section>
   </main>
 
-  <footer class="bar footer">
-    <button type="button" id="open-options" class="link small">Settings</button>
-    <button type="button" id="open-help" class="link small">Help</button>
-    <button type="button" id="open-privacy" class="link small">Privacy</button>
+  <footer class="footer">
+    <button type="button" id="open-options" class="navbtn"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 4.3c.4-1.8 3-1.8 3.4 0a1.7 1.7 0 0 0 2.6 1c1.5-.9 3.3.8 2.4 2.4a1.7 1.7 0 0 0 1 2.6c1.8.4 1.8 3 0 3.4a1.7 1.7 0 0 0-1 2.6c.9 1.5-.8 3.3-2.4 2.4a1.7 1.7 0 0 0-2.6 1c-.4 1.8-3 1.8-3.4 0a1.7 1.7 0 0 0-2.6-1c-1.5.9-3.3-.8-2.4-2.4a1.7 1.7 0 0 0-1-2.6c-1.8-.4-1.8-3 0-3.4a1.7 1.7 0 0 0 1-2.6c-.9-1.5.8-3.3 2.4-2.4a1.7 1.7 0 0 0 2.6-1zM9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0"/></svg>Settings</button>
+    <button type="button" id="open-help" class="navbtn"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M12 17v.01M12 13.5a1.5 1.5 0 0 1 1-1.5a2.6 2.6 0 1 0-3-4"/></svg>Help</button>
+    <button type="button" id="open-privacy" class="navbtn"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a12 12 0 0 0 8.5 3a12 12 0 0 1-8.5 15a12 12 0 0 1-8.5-15a12 12 0 0 0 8.5-3"/></svg>Privacy</button>
   </footer>
 </body>
 </html>

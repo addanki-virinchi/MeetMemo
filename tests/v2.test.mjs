@@ -97,7 +97,7 @@ test('V2-EXT-05: the meeting panel has no save-status icon, a More menu, and onl
   const once = (s) => assert.equal(content.split(s).length - 1, 1, s.slice(0, 80));
   assert.equal(content.split('createElement(QP,').length - 1, 0, 'save-status indicator not mounted (header or minimised)');
   once('self.MEETMEMO_PANEL_MENU?self.MEETMEMO_PANEL_MENU.render(ye.default,[');
-  for (const label of ['"All meetings"', '"Settings"', '"Help"', '"Delete this transcript"']) assert.ok(content.includes(`label:${label}`), label);
+  for (const label of ['"All meetings"', '"Settings"', '"Help & feedback"', '"Delete this transcript"']) assert.ok(content.includes(`label:${label}`), label);
   assert.equal(content.split('defaultMessage:"View transcript list"').length - 1, 0, 'home icon moved into the menu');
   assert.equal(content.split('defaultMessage:"Manage MeetMemo settings"').length - 1, 0, 'settings icon moved into the menu');
   once('self.MEETMEMO_PANEL_PRIVACY?self.MEETMEMO_PANEL_PRIVACY.items(ye.default):'); // privacy shield stays
@@ -107,29 +107,58 @@ test('V2-EXT-05: the meeting panel has no save-status icon, a More menu, and onl
   assert.equal(content.split('createElement(bNe,').length - 1, 0, 'no Screenshot button (not available)');
   once('let Bt=null;!1&&(C?Bt='); // minimised screenshot button off
 
-  // The menu: trigger with aria state; items run their callback and close; hidden items are left out.
+  assert.equal(content.split('confirm("Do you want to delete this transcription?")').length - 1, 0, 'delete confirms inside the menu, not with window.confirm');
+  once('confirm:"Click again to delete. This can\x27t be undone."');
+
+  // The menu: trigger with aria state; items run their callback and close; hidden items are left out;
+  // danger items sit last under a divider and need a second click.
   const ctx = runClassic(['ui/panelMenu.js'], {});
   const hooks = [];
+  let cursor = 0;
   const React = {
-    createElement: (type, props, ...children) => (typeof type === 'function' ? type({ ...props, children }) : { type, props: props || {}, children: children.flat() }),
-    useState: (v) => { const slot = hooks.find((h) => h.kind === 'state') || (hooks.push({ kind: 'state', v }), hooks.at(-1)); return [slot.v, (n) => { slot.v = n; }]; },
+    createElement: (type, props, ...children) => {
+      if (typeof type === 'function') { cursor = 0; return type({ ...props, children }); }
+      return { type, props: props || {}, children: children.flat().filter((c) => c != null) };
+    },
+    useState: (v) => { const i = cursor++; if (!hooks[i]) hooks[i] = { v }; const slot = hooks[i]; return [slot.v, (n) => { slot.v = n; }]; },
     useRef: () => ({ current: null }),
     useEffect: () => {},
   };
+  const text = (node) => (typeof node === 'string' ? node : (node?.children || []).map(text).join(''));
   const ran = [];
-  const items = [{ id: 'a', label: 'All meetings', onClick: () => ran.push('a') }, { id: 'b', label: 'Hidden', hidden: true }];
+  const items = [
+    { id: 'delete', label: 'Delete', danger: true, confirm: 'Click again', onClick: () => ran.push('del') },
+    { id: 'meetings', label: 'All meetings', onClick: () => ran.push('a') },
+    { id: 'b', label: 'Hidden', hidden: true },
+  ];
   let tree = ctx.MEETMEMO_PANEL_MENU.render(React, items);
   const trigger = tree.children[0];
   assert.equal(trigger.props['aria-haspopup'], 'menu');
   assert.equal(trigger.props['aria-expanded'], false);
   trigger.props.onClick();
   tree = ctx.MEETMEMO_PANEL_MENU.render(React, items);
-  const menu = tree.children[1];
+  let menu = tree.children[1];
   assert.equal(menu.props.role, 'menu');
-  assert.deepEqual(menu.children.map((b) => b.children[0]), ['All meetings']);
-  menu.children[0].props.onClick();
-  assert.deepEqual(ran, ['a']);
+  assert.deepEqual(menu.children.map((c) => c.props.role), ['menuitem', 'separator', 'menuitem'], 'navigation, divider, then danger');
+  assert.deepEqual(menu.children.filter((c) => c.props.role === 'menuitem').map(text), ['All meetings', 'Delete']);
+  assert.equal(menu.children[0].children[0].type, 'svg', 'items have icons');
+
+  menu.children[2].props.onClick(); // first click only arms Delete
+  assert.deepEqual(ran, []);
+  tree = ctx.MEETMEMO_PANEL_MENU.render(React, items);
+  menu = tree.children[1];
+  assert.ok(menu.children[2].props.className.includes('is-armed'));
+  assert.equal(text(menu.children[2]), 'DeleteClick again');
+  menu.children[2].props.onClick();
+  assert.deepEqual(ran, ['del']);
   assert.equal(hooks[0].v, false, 'menu closes after a choice');
+  assert.equal(hooks[1].v, null, 'confirmation resets');
+
+  trigger.props.onClick();
+  tree = ctx.MEETMEMO_PANEL_MENU.render(React, items);
+  tree.children[1].children[0].props.onClick();
+  assert.deepEqual(ran, ['del', 'a']);
+  assert.equal(hooks[0].v, false);
 
   const manifest = JSON.parse(read('manifest.json'));
   const bridge = manifest.content_scripts.find((c) => c.js.includes('sync/content.js'));
