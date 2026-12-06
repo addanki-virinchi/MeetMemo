@@ -97,8 +97,10 @@ for (let i = 0; i < lines.length; i += 1) {
   const ms = Date.now() - started;
   if (!res.ok) { console.log(`${fmt(l.secs)}  pass failed: ${body.error} ${body.message || ''}`); failures.push(`pass at ${fmt(l.secs)} failed: ${body.error}`); continue; }
   timeline.push({ secs: l.secs, cards: body.cards, ran: body.ran });
-  const ran = [body.ran?.answer && 'answer', body.ran?.ask && 'ask'].filter(Boolean).join('+') || 'gate closed';
-  console.log(`${fmt(l.secs)}  ${ran}  ${(ms / 1000).toFixed(1)} s  $${spent.toFixed(4)} so far${body.warning ? `\n   ! ${body.warning}` : ''}`);
+  const lp = body.lastPass;
+  const ran = [body.ran?.answer && 'answer', body.ran?.ask && 'ask'].filter(Boolean).join('+')
+    || (lp?.outcome === 'waiting' ? `waiting (${lp.substance} of ${body.needed}, counted ${lp.by})` : 'skipped (user turn)');
+  console.log(`${fmt(l.secs)}  ${ran}  ${(ms / 1000).toFixed(1)} s  $${spent.toFixed(4)} so far${lp?.outcome === 'complete' && !body.cards.length ? '\n   (pass complete, no cards)' : ''}`);
   for (const c of body.cards.slice(0, 8)) console.log(`   ${String(c.rank).padStart(2)}. ${c.kind === 'ask' ? (c.best ? 'Ask*  ' : 'Ask   ') : 'Answer'} ${String(c.points).padStart(3)}  ${c.text}${c.mentions >= 2 ? `  ×${c.mentions}` : ''}${c.kind === 'answer' ? `  (${c.type})` : ''}`);
 }
 const all = (await (await fetch(base)).json()).all;

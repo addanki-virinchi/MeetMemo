@@ -9,7 +9,7 @@ import { createAiRouter } from '../src/routes/aiRouter.js';
 import { createContextDocsRouter } from '../src/routes/contextDocsRouter.js';
 import { errorHandler, notFound } from '../src/middleware/error.js';
 import { createFakeFirestore, FieldValue, FieldPath } from './fakeFirestore.js';
-import { POINTS, pointsFor, rankCards, personWarning, followUpAsk, isPriceQuestion, substantiveClientLines } from '../src/ai/cards.js';
+import { POINTS, pointsFor, rankCards, followUpAsk, isPriceQuestion, substantiveClientLines, passOutcome, withoutRetired, CARDS_SYSTEM, OPEN_INSTRUCTION } from '../src/ai/cards.js';
 
 // ---- scripted provider: one handler per request kind ----
 const calls = [];
@@ -19,7 +19,7 @@ const kindOf = (params) => {
   if (/Answer pass/.test(last)) return 'answer';
   if (/Ask pass/.test(last)) return 'ask';
   if (/tapped a card/.test(last)) return 'open';
-  return 'person';
+  return 'other';
 };
 const anthropic = {
   messages: {
@@ -117,14 +117,14 @@ test('CARDS-01: fixed points, recent bonus, ties go to the newer card; a worry s
   assert.deepEqual(ranked.map((c) => c.rank), [1, 2, 3]);
 });
 
-test('CARDS-02: helpers: price questions, substance, the wrong-person warning, the follow-up question', () => {
+test('CARDS-02: helpers: price questions, substance, the pass outcome, retired state, the follow-up question', () => {
   assert.ok(isPriceQuestion('How much would the audit cost?'));
   assert.ok(!isPriceQuestion('What would you need, and how long does it take?'));
   assert.equal(substantiveClientLines(SMALL, new Set([R])).length, 0, 'small talk never counts');
   assert.equal(substantiveClientLines(SUBSTANCE, new Set([R])).length, 3);
-  assert.equal(personWarning('Munirah Khan', ['Munirah']), null);
-  assert.match(personWarning('Sarah Lee', ['Munirah']), /prepared for Sarah Lee, but Munirah is on this call/);
-  assert.equal(personWarning(null, ['Munirah']), null);
+  assert.deepEqual(passOutcome({ gateOpen: false, substance: 1, by: 'local', at: 5 }), { outcome: 'waiting', substance: 1, by: 'local', at: 5 });
+  assert.deepEqual(passOutcome({ gateOpen: true, substance: 4, at: 6 }), { outcome: 'complete', substance: 4, at: 6 });
+  assert.deepEqual(withoutRetired({ gateOpen: true, person: 'Sarah', personFor: 'x', warning: 'w' }), { gateOpen: true });
   const ranked = [{ id: 'q', kind: 'ask', question: 'How many units a month?' }];
   assert.deepEqual(followUpAsk({ id: 'w', kind: 'answer', type: 'worry' }, ranked, { priceAsked: false }), { id: 'q', question: 'How many units a month?' });
   assert.equal(followUpAsk({ id: 'w', kind: 'answer', type: 'client_question' }, ranked, { priceAsked: true }), null, 'left off after a price question');
@@ -140,6 +140,8 @@ test('CARDS-03: no model call and no cards until the client has said three thing
   assert.deepEqual(r.body.cards, []);
   assert.equal(r.body.gateOpen, false);
   assert.equal(calls.length, 0, 'greetings never cost a model call');
+  assert.deepEqual(r.body.lastPass, { outcome: 'waiting', substance: 0, by: 'local', at: clock }, 'greetings and audio checks: waiting, none counted');
+  assert.equal(r.body.needed, 3);
 
   // Three substantive lines locally, but the model counts fewer: still no cards.
   script.answer = () => ({ substantive_client_lines: 2, price_question: false, cards: [] });
@@ -147,6 +149,9 @@ test('CARDS-03: no model call and no cards until the client has said three thing
   assert.equal(r2.body.gateOpen, false);
   assert.deepEqual(r2.body.cards, []);
   assert.deepEqual(calls.map((c) => c.kind), ['answer']);
+  assert.equal(r2.body.lastPass.outcome, 'waiting');
+  assert.equal(r2.body.lastPass.by, 'model', 'the answer pass counted fewer than three');
+  assert.equal(r2.body.lastPass.substance, 2);
 });
 
 test('CARDS-04: answer + ask passes make ranked cards; high effort; whole transcript; stored and listed', async () => {
@@ -316,20 +321,145 @@ test('CARDS-07: dismiss and seen are saved; the export lists every card with its
   assert.ok(![...db.store.keys()].some((k) => k.startsWith(`meetings/${id}/`)), 'cards are deleted with the meeting');
 });
 
-test('CARDS-08: documents name a different person: one warning line; the same person: none', async () => {
-  await call('U3', 'POST', '/v1/context-docs', { name: 'prep.txt', mimeType: 'text/plain', size: 40, text: 'Interview prep for Sarah Lee at Glow Labs.' });
-  const id = await meeting('U3');
-  script.person = () => ({ person: 'Sarah Lee' });
-  const r = await pass('U3', id, SMALL);
-  assert.match(r.body.warning, /prepared for Sarah Lee, but Munirah is on this call/);
-  assert.deepEqual(calls.map((c) => c.kind), ['person']);
-  calls.length = 0;
-  await pass('U3', id, SMALL);
-  assert.equal(calls.length, 0, 'asked once per document set');
+// ------------------------------------------------------------------ documents, statuses, older meetings
 
-  const id2 = await meeting('U3');
-  script.person = () => ({ person: 'Munirah Khan' });
-  // A new meeting asks again (state is per meeting).
-  const r2 = await pass('U3', id2, SMALL);
-  assert.equal(r2.body.warning, null);
+const ROLLOUT_DOC = 'Prep for Sarah Lee (Ops lead, Northwind). Rollout plan: the second warehouse goes live in two phases, pilot from March 2, full switch March 16, cutover on a Saturday to avoid downtime. Sarah committed to send us the SKU list by February 20. Sarah prefers updates by email.';
+const ROLLOUT = [
+  L('r1', M, "Hi, I'm covering for Sarah today, she's out this week", at(0, 0)),
+  L('r2', R, 'No problem, welcome.', at(0, 5)),
+  L('r3', M, 'We want to understand how the rollout to the second warehouse will work for us', at(1, 0)),
+  L('r4', M, 'Our main worry is downtime during the switch, we cannot stop shipping', at(1, 30)),
+  L('r5', M, 'What does the timeline for the rollout look like from here?', at(2, 0)),
+];
+const textOf = (params) => [...(params.system || []).map((b) => b.text), ...params.messages[0].content.map((b) => b.text)].join('\n');
+const labelIn = (params, line) => textOf(params).split('\n').find((r) => r.includes(line.text.slice(0, 30)))?.match(/^\[(L\d+)/)?.[1];
+async function doc(uid, text, name = 'northwind-prep.txt') {
+  const r = await call(uid, 'POST', '/v1/context-docs', { name, mimeType: 'text/plain', size: text.length, text });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  return r.body.doc?.id || r.body.id;
+}
+
+test('CARDS-08: a document prepared for X gives rollout context when Y joins; the card is made and there is no name check or warning', async () => {
+  await doc('U3', ROLLOUT_DOC);
+  const id = await meeting('U3');
+  script.answer = (p) => ({ substantive_client_lines: 3, price_question: false, cards: [
+    { ref: null, type: 'client_question', key: 'Rollout timeline from here?', mentions: 1, source_ids: [labelIn(p, ROLLOUT[4])], addressed: false },
+    { ref: null, type: 'worry', key: 'Downtime during the switch', mentions: 1, source_ids: [labelIn(p, ROLLOUT[3])], addressed: false },
+  ] });
+  script.ask = (p) => ({ asks: [{ ref: null, question: 'Is a Saturday cutover workable for your shipping?', key: 'Saturday cutover workable?', source_ids: [labelIn(p, ROLLOUT[3])], ten_seconds: true, tests_theory: true, client_words: true, not_asked: true, best: true }] });
+  const r = await pass('U3', id, ROLLOUT);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual(calls.map((c) => c.kind).sort(), ['answer', 'ask'], 'no call to work out who the documents are for');
+  assert.ok(!('warning' in r.body), 'no name warning in the response');
+  for (const c of calls) {
+    const t = textOf(c.params);
+    assert.match(t, /cutover on a Saturday to avoid downtime/, 'the rollout details reach both passes');
+    assert.match(t, /Use them by topic, not by name/);
+    assert.match(t, /Munirah: What does the timeline/, 'who said what comes from the caption speaker');
+  }
+  assert.deepEqual(r.body.cards.map((c) => c.text).sort(), ['Downtime during the switch', 'Rollout timeline from here?', 'Saturday cutover workable?']);
+  assert.equal(r.body.lastPass.outcome, 'complete');
+  const g = await call('U3', 'GET', `/v1/meetings/${id}/ai/cards`);
+  assert.ok(!('warning' in g.body));
+  assert.equal(g.body.cards.length, 3);
+});
+
+test("CARDS-09: a commitment specific to X stays X's when Y joins: the rules say so, and the card and spoken line keep the attribution", async () => {
+  assert.match(CARDS_SYSTEM, /stay theirs\. Name that person/);
+  assert.match(CARDS_SYSTEM, /Never present it as something the people on this call said/);
+  assert.match(CARDS_SYSTEM, /do not assume it does: check it with them/);
+  assert.match(OPEN_INSTRUCTION, /name that person .*ask them to confirm/s);
+  await doc('U4', ROLLOUT_DOC);
+  const id = await meeting('U4');
+  const lines = [...ROLLOUT, L('r6', M, 'And what do you still need from our side before the pilot can start?', at(2, 30))];
+  script.answer = (p) => ({ substantive_client_lines: 4, price_question: false, cards: [
+    { ref: null, type: 'client_question', key: 'What do you need before the pilot?', mentions: 1, source_ids: [labelIn(p, lines[5])], addressed: false },
+  ] });
+  const askQ = 'Sarah planned to send the SKU list by February 20. Is that still on, or will it come from you?';
+  script.ask = (p) => ({ asks: [{ ref: null, question: askQ, key: "Sarah's SKU list: still Feb 20?", source_ids: [labelIn(p, lines[5])], ten_seconds: true, tests_theory: true, client_words: true, not_asked: true, best: true }] });
+  const r = await pass('U4', id, lines);
+  const q = r.body.cards.find((c) => c.type === 'client_question');
+  const ask = r.body.cards.find((c) => c.kind === 'ask');
+  assert.equal(ask.question, askQ, 'the Ask card keeps Sarah named and asks to confirm');
+
+  const say = 'Mainly the SKU list. Sarah had planned to send it by February 20. Is that still the plan on your side?';
+  script.open = (p) => {
+    const t = textOf(p);
+    assert.match(t, /Sarah committed to send us the SKU list by February 20/, 'the document is context for the spoken line');
+    assert.match(t, /Munirah: And what do you still need/);
+    return { say };
+  };
+  const o = await call('U4', 'POST', `/v1/meetings/${id}/ai/cards/${q.id}/open`, { lines, accountName: R });
+  assert.equal(o.status, 200, JSON.stringify(o.body));
+  assert.equal(o.body.card.spoken.say, say, 'the spoken line is stored as written, with the attribution');
+  const all = (await call('U4', 'GET', `/v1/meetings/${id}/ai/cards`)).body.all;
+  assert.equal(all.find((c) => c.kind === 'ask').question, askQ);
+});
+
+test('CARDS-10: with no active documents the passes run on the transcript alone and still make cards', async () => {
+  const docId = await doc('U5', ROLLOUT_DOC);
+  assert.equal((await call('U5', 'PATCH', `/v1/context-docs/${docId}`, { active: false })).status, 200);
+  const id = await meeting('U5');
+  script.answer = (p) => ({ substantive_client_lines: 3, price_question: false, cards: [
+    { ref: null, type: 'worry', key: 'Downtime during the switch', mentions: 1, source_ids: [labelIn(p, ROLLOUT[3])], addressed: false },
+  ] });
+  script.ask = (p) => ({ asks: [{ ref: null, question: 'How many orders ship on a normal Saturday?', key: 'Saturday orders?', source_ids: [labelIn(p, ROLLOUT[3])], ten_seconds: true, tests_theory: true, client_words: true, not_asked: true, best: true }] });
+  const r = await pass('U5', id, ROLLOUT);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  for (const c of calls) {
+    const t = textOf(c.params);
+    assert.match(t, /<context_documents>\n\(none uploaded\)/);
+    assert.doesNotMatch(t, /Northwind/, 'an inactive document is not read');
+  }
+  assert.match(calls.find((c) => c.kind === 'ask').params.messages[0].content.at(-1).text, /otherwise from what the client has said/, 'an ask can pass without documents');
+  assert.deepEqual(r.body.cards.map((c) => c.kind).sort(), ['answer', 'ask']);
+  assert.equal(r.body.cards.find((c) => c.kind === 'ask').best, true);
+});
+
+test('CARDS-11: an older meeting with a saved wrong-person warning opens without it; the next pass drops it from the state', async () => {
+  const id = await meeting('U6');
+  const stateRef = db.collection('meetings').doc(id).collection('aiCardsMeta').doc('state');
+  await stateRef.set({ gateOpen: false, person: 'Sarah Lee', personFor: 'prep.txt|120', warning: 'The documents are prepared for Sarah Lee, but Munirah is on this call.' });
+  const g = await call('U6', 'GET', `/v1/meetings/${id}/ai/cards`);
+  assert.equal(g.status, 200);
+  assert.ok(!('warning' in g.body), 'never returned');
+  assert.equal(g.body.lastPass, null);
+  await pass('U6', id, SMALL);
+  const saved = (await stateRef.get()).data();
+  assert.ok(!('warning' in saved) && !('person' in saved) && !('personFor' in saved), JSON.stringify(saved));
+  assert.equal(saved.lastPass.outcome, 'waiting');
+});
+
+test('CARDS-12: a completed pass with nothing to act on, a failed pass, a skipped user turn, and a gate that stays open', async () => {
+  const id = await meeting('U7');
+  script.answer = () => ({ substantive_client_lines: 3, price_question: false, cards: [] });
+  script.ask = () => ({ asks: [] });
+  const r = await pass('U7', id, SUBSTANCE);
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.cards, []);
+  assert.equal(r.body.gateOpen, true);
+  assert.equal(r.body.lastPass.outcome, 'complete', 'complete with no cards');
+
+  // A failed pass is an error response, and the saved outcome is untouched.
+  clock += 5000;
+  script.answer = () => { throw Object.assign(new Error('overloaded'), { status: 500 }); };
+  const f = await pass('U7', id, [...SUBSTANCE, L('s9', M, 'And one more thing about the listing photos', at(3, 40))]);
+  assert.ok(f.status >= 500, `status ${f.status}`);
+  assert.match(f.body.error, /^ai_/);
+  assert.equal((await call('U7', 'GET', `/v1/meetings/${id}/ai/cards`)).body.lastPass.outcome, 'complete');
+
+  // The user spoke last: no model call, the outcome stands.
+  calls.length = 0;
+  const u = await pass('U7', id, [...SUBSTANCE, L('s10', R, 'Got it, let me look at the photos.', at(3, 50))]);
+  assert.equal(calls.length, 0);
+  assert.equal(u.body.lastPass.outcome, 'complete');
+
+  // A later pass that counts fewer substantive lines keeps the gate open and keeps its cards.
+  clock += 5000;
+  script.answer = (p) => ({ substantive_client_lines: 1, price_question: false, cards: [
+    { ref: null, type: 'number', key: '354 impressions', mentions: 1, source_ids: [labelOf(p, 's6')], addressed: false },
+  ] });
+  const r2 = await pass('U7', id, [...SUBSTANCE, ...MORE]);
+  assert.equal(r2.body.gateOpen, true);
+  assert.deepEqual(r2.body.cards.filter((c) => c.kind === 'answer').map((c) => c.text), ['354 impressions']);
 });

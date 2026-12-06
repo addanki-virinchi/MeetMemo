@@ -15,7 +15,14 @@
 //   - tab open: the list does not move. New or changed cards wait behind an "N new" marker;
 //   - tapping a card writes the spoken line once (bridge, substance, then "Then ask" with the top
 //     Ask question; none after a price question). After that the card never changes;
-//   - one warning line when the documents name a different person than the one on the call.
+//   - with no cards, one status line saying why (data-status on the element):
+//       waiting     the client hasn't said 3 things of substance yet (greetings, audio checks and
+//                   short lines don't count); "So far: N of 3" once a pass has counted
+//       processing  a pass is reading the conversation (gate open, no outcome yet)
+//       none        a pass completed and found nothing to answer or ask
+//       error       the last pass failed (the existing error line, with the reason)
+//   There is no check of who the documents were prepared for: a warning saved by an older version
+//   is ignored.
 (() => {
   const PORT_NAME = 'meetmemo-cards';
   const LIST_SEL = '[data-meetmemo-cards]';
@@ -32,6 +39,9 @@
     ai_rate_limited: 'Many requests in a short time, so cards paused for a few minutes.',
     ai_busy: 'Claude is busy. Cards will catch up on the next turn.',
     ai_timeout: 'Claude took too long. Cards will catch up on the next turn.',
+    ai_failed: "Claude couldn't read the conversation this time. Cards will catch up on the next turn.",
+    ai_declined: "Claude declined to make cards from this part of the call.",
+    empty_answer: "Claude returned nothing usable this time. Cards will catch up on the next turn.",
     network: "Can't reach the MeetMemo server. If it was idle it can take up to a minute to wake up.",
     timeout: 'The MeetMemo server took too long. Cards will catch up on the next turn.',
     not_found: 'This meeting is no longer in your account.',
@@ -52,11 +62,6 @@
     .badge { min-width: 20px; padding: 1px 6px; border-radius: 999px; background: var(--g); color: #10241a;
       font: 700 12px/1.4 var(--mm-font, system-ui, sans-serif); text-align: center; }
     .wrap { display: flex; flex-direction: column; gap: 8px; padding: 6px 0 8px; }
-    .warn { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border-radius: 10px;
-      border: 1px solid rgba(245,194,107,.45); background: rgba(245,194,107,.1); color: #f5c26b; font-size: 13px; }
-    .warn span { flex: 1; }
-    .x { flex: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: none; color: inherit; }
-    .x:hover { background: rgba(255,255,255,.08); }
     .marker { min-height: 40px; border: 1px solid rgba(102,221,149,.6); border-radius: 10px; background: rgba(102,221,149,.12);
       color: var(--g); font-size: 13.5px; font-weight: 600; }
     .empty { margin: 20px 6px; color: var(--t2); font-size: 14px; line-height: 1.5; }
@@ -108,7 +113,6 @@
   let snapshot = null; // frozen copies of the cards shown while the tab is open
   let expanded = null; // card id
   let more = false;
-  let warningClosed = false;
   const opening = new Set(); // card ids whose spoken line is being written
   const openErrors = new Map(); // card id -> error code
   const spoken = new Map(); // card id -> { say, ask } (kept even if the card leaves the list)
@@ -143,7 +147,7 @@
     if (!meeting) return;
     const p = connect();
     if (!p || watching === meeting.sessionId) return;
-    if (watching) { snapshot = null; expanded = null; spoken.clear(); gone.clear(); seenSent.clear(); warningClosed = false; } // another meeting
+    if (watching) { snapshot = null; expanded = null; spoken.clear(); gone.clear(); seenSent.clear(); } // another meeting
     state = null;
     watching = meeting.sessionId;
     try { p.postMessage({ type: 'watch', meeting }); } catch { port = null; watching = null; }
@@ -263,21 +267,19 @@
       wrap.replaceChildren(el('p', 'empty', 'Sign in to MeetMemo to get cards during the call.'), b);
       return [];
     }
-    if (state.warning && !warningClosed) {
-      const w = el('div', 'warn');
-      w.setAttribute('role', 'alert');
-      const x = btn('x', '×', 'Hide this warning');
-      x.addEventListener('click', () => { warningClosed = true; render(); });
-      w.append(el('span', '', state.warning), x);
-      parts.push(w);
-    }
     if (!state.on) {
       parts.push(el('p', 'empty', 'Claude is off for this meeting. Turn it on with the switch in the Claude tab to get cards.'));
       wrap.replaceChildren(...parts);
       return [];
     }
-    if (state.enabled === false) parts.push(el('p', 'error', ERRORS.ai_unavailable));
-    else if (state.error) parts.push(el('p', 'error', ERRORS[state.error] || 'Cards could not update. They will catch up on the next turn.'));
+    const problem = state.enabled === false ? ERRORS.ai_unavailable
+      : state.error ? ERRORS[state.error] || 'Cards could not update. They will catch up on the next turn.' : null;
+    if (problem) {
+      const p = el('p', 'error', problem);
+      p.setAttribute('role', 'alert');
+      if (state.error) p.setAttribute('data-status', 'error');
+      parts.push(p);
+    }
 
     if (!snapshot) snapshot = fresh().map(copy); // the tab was just opened
     const latest = new Map(fresh().map((c) => [c.id, c]));
@@ -288,7 +290,7 @@
       m.addEventListener('click', refreshSnapshot);
       parts.push(m);
     }
-    if (!shown.length && !nNew) parts.push(el('p', 'empty', 'Cards appear once the call is underway.'));
+    if (!shown.length && !nNew) parts.push(...emptyStatus(!!problem));
     const visible = more ? shown : shown.slice(0, SHOWN);
     for (const c of visible) parts.push(renderCard(c, latest.has(c.id)));
     if (shown.length > SHOWN) {
@@ -296,9 +298,24 @@
       m.addEventListener('click', () => { more = !more; render(); });
       parts.push(m);
     }
-    if (state.running && !shown.length) parts.push(el('p', 'note', 'Reading the conversation…'));
     wrap.replaceChildren(...parts);
     return visible.map((c) => c.id).filter((id) => latest.has(id));
+  }
+
+  // Why the list is empty. With a failed pass the error line above is the status.
+  function emptyStatus(failed) {
+    const status = (cls, kind, text) => { const p = el('p', cls, text); p.setAttribute('data-status', kind); return p; };
+    const needed = state.needed || 3;
+    const last = state.lastPass || null;
+    if (failed) return state.running ? [el('p', 'note', 'Trying again…')] : [];
+    if (state.gateOpen && last?.outcome === 'complete' && !state.running) {
+      return [status('empty', 'none', 'No cards right now. Claude read the conversation and found nothing to answer or ask yet. New cards appear as the client talks.')];
+    }
+    if (state.gateOpen) return [status('empty', 'processing', 'Reading the conversation…')];
+    const out = [status('empty', 'waiting', `Waiting for the conversation to get going. Cards start once the client has said ${needed} things of substance; greetings and audio checks don't count.`)];
+    if (last?.outcome === 'waiting') out.push(el('p', 'note', `So far: ${Math.min(last.substance || 0, needed)} of ${needed}.`));
+    if (state.running) out.push(el('p', 'note', 'Reading the latest turn…'));
+    return out;
   }
 
   function renderCount(root) {

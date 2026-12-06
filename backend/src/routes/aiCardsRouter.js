@@ -12,10 +12,10 @@ import { AI_MESSAGES, mapAiError } from '../ai/errors.js';
 import { modelField, applyModelChoice, slowness, costOf } from '../ai/models.js';
 import { buildDocsBlock } from '../ai/assist.js';
 import {
-  MIN_SUBSTANCE, ANSWER_PASS_OUTPUT, ASK_PASS_OUTPUT, OPEN_OUTPUT, PERSON_OUTPUT,
-  transcriptBlock, currentCardsBlock, askedBlock, buildPassRequest, buildOpenRequest, buildPersonRequest,
-  substantiveClientLines, mergeAnswerPass, mergeAskPass, rankCards, trimCards, personWarning, followUpAsk,
-  isPriceQuestion, publicCard,
+  MIN_SUBSTANCE, ANSWER_PASS_OUTPUT, ASK_PASS_OUTPUT, OPEN_OUTPUT,
+  transcriptBlock, currentCardsBlock, askedBlock, buildPassRequest, buildOpenRequest,
+  substantiveClientLines, mergeAnswerPass, mergeAskPass, rankCards, trimCards, followUpAsk,
+  isPriceQuestion, publicCard, passOutcome, withoutRetired,
 } from '../ai/cards.js';
 
 // Version 3: the Cards tab. Mounted at /v1/meetings/:id/ai/cards behind requireAuth; every route
@@ -30,9 +30,14 @@ import {
 //
 // Storage (deleted with the meeting: DELETE /v1/meetings/:id is recursive):
 //   meetings/{id}/aiCards/{cardId}      one card (see ai/cards.js publicCard for the fields)
-//   meetings/{id}/aiCardsMeta/state     { gateOpen, substance, person, personFor, warning,
-//                                         priceAsked, lastAnswerAt, lastAskAt, passes }
+//   meetings/{id}/aiCardsMeta/state     { gateOpen, substance, lastPass, priceAsked, lastAnswerAt,
+//                                         lastAskAt, passes }
 // Transcript text is never stored here; cards hold key words and segment ids only.
+//
+// Documents: every active Meeting document is context for every call, used by topic (see
+// CARDS_SYSTEM in ai/cards.js). There is no check of who the documents were written for: an older
+// version stored a wrong-person `warning` in the state; it is never returned and is dropped when the
+// state is next written.
 
 const MAX_LINES = 5000; // the whole call; Haiku 5.5 reads about an hour of captions easily
 const SEGMENT_PAGE = 1000;
@@ -157,13 +162,15 @@ export function createCardsRouter({
     return keep;
   }
 
-  // What the panel needs: the ranked open cards (with points and rank), and the meeting's notes.
+  // What the panel needs: the ranked open cards (with points and rank), and why the list is what it
+  // is (`lastPass`: waiting for substance, or a completed pass; see passOutcome in ai/cards.js).
   function view(cards, state, latestTs) {
     const ranked = rankCards(cards, latestTs || now());
     return {
       enabled: !!anthropic,
       gateOpen: !!state.gateOpen,
-      warning: state.warning || null,
+      needed: MIN_SUBSTANCE,
+      lastPass: state.lastPass || null,
       cards: ranked.map(publicCard),
       closed: cards.filter((c) => c.status !== 'open' || c.dismissed).length,
     };
@@ -190,29 +197,22 @@ export function createCardsRouter({
     const latest = lines[lines.length - 1];
     const latestTs = latest?.ts || now();
     const tsOf = new Map(lines.map((l) => [l.id, l.ts]));
-    const next = { ...state };
-    const ran = { answer: false, ask: false, person: false };
+    const next = withoutRetired(state);
+    const ran = { answer: false, ask: false };
     const chosen = body.model ? { model: body.model, effort: 'high' } : { effort: 'high' };
     const thinkParams = (p) => applyModelChoice(p, chosen, { fallback: model, minTokens: 16_000 });
 
-    // Who the documents are for: asked once per document set, then compared with the call.
-    const docsKey = docs.map((d) => `${d.name}|${String(d.text || '').length}`).join(';');
-    if (docsBlock.used && next.personFor !== docsKey) {
-      try {
-        const out = await callModel(withFormat(applyModelChoice(buildPersonRequest({ model, docsBlock }), { effort: 'low' }, { fallback: model, thinkingOff: true }), PERSON_OUTPUT), openTimeoutMs, 'person');
-        next.person = out.person ? String(out.person).trim().slice(0, 120) : null;
-        ran.person = true;
-      } catch { next.person = null; }
-      next.personFor = docsKey;
-    }
-    if (!docsBlock.used) { next.person = null; next.personFor = ''; }
-    next.warning = personWarning(next.person, transcript.others);
-
-    // No cards until the client has said three things of substance (cheap local check first).
+    // No cards until the client has said three things of substance. The cheap local check runs
+    // first (client lines of at least five words that are not greetings or audio checks); only then
+    // does the answer pass run, and its own count opens the gate. Once open, the gate stays open.
     const localSubstance = substantiveClientLines(lines, transcript.self).length;
     const lastIsUser = latest && transcript.self.has(String(latest.speaker ?? '').trim());
     let after = cards;
-    if (localSubstance >= MIN_SUBSTANCE && (!lastIsUser || !next.gateOpen)) {
+    if (localSubstance < MIN_SUBSTANCE && !next.gateOpen) {
+      next.lastPass = passOutcome({ gateOpen: false, substance: localSubstance, by: 'local', at: now() });
+    } else if (lastIsUser && next.gateOpen) {
+      // The user is talking: nothing new from the client to act on. The last outcome stands.
+    } else {
       const askDue = next.gateOpen && (body.force === 'ask' || !next.lastAskAt || now() - next.lastAskAt >= askEveryMs);
       const answerCards = currentCardsBlock(cards, transcript.segmentToLabel, { kinds: ['answer'] });
       const askCards = currentCardsBlock(cards, transcript.segmentToLabel, { kinds: ['ask'] });
@@ -227,7 +227,9 @@ export function createCardsRouter({
       next.passes = (next.passes || 0) + 1;
       next.substance = answerOut.substantive_client_lines;
       next.priceAsked = !!answerOut.price_question;
-      if (answerOut.substantive_client_lines >= MIN_SUBSTANCE) {
+      // A later pass that counts fewer lines (the model's count can wobble) never closes the gate
+      // again or throws its cards away.
+      if (next.gateOpen || answerOut.substantive_client_lines >= MIN_SUBSTANCE) {
         const opening = !next.gateOpen;
         next.gateOpen = true;
         const ctx = { labelToSegment: transcript.labelToSegment, tsOf, now: now(), newId };
@@ -242,6 +244,9 @@ export function createCardsRouter({
           if (out) { after = mergeAskPass(after, out, { ...ctx, refToId: askCards.refToId }); ran.ask = true; next.lastAskAt = now(); }
         }
       }
+      next.lastPass = next.gateOpen
+        ? passOutcome({ gateOpen: true, substance: Math.max(answerOut.substantive_client_lines, localSubstance), at: now() })
+        : passOutcome({ gateOpen: false, substance: Math.min(answerOut.substantive_client_lines, localSubstance), by: 'model', at: now() });
     }
     // Remember the points and rank each open card had at this ranking (saved and exported).
     const ranked = new Map(rankCards(after, latestTs).map((c) => [c.id, c]));
@@ -260,7 +265,7 @@ export function createCardsRouter({
       // A pass is already running for this meeting: report the cards as they are (the caller runs
       // again once it finishes).
       const [cards, state] = await Promise.all([loadCards(ref), loadState(ref)]);
-      res.json({ ...view(cards, state), busy: true, ran: { answer: false, ask: false, person: false } });
+      res.json({ ...view(cards, state), busy: true, ran: { answer: false, ask: false } });
       return;
     }
     const job = runPass(req, body, ref, snap);

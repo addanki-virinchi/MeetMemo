@@ -12,8 +12,11 @@
 // sync/claude-dock.js) turns Cards on or off for one meeting. No entry = on.
 //
 // Storage:
-//   session meetmemo_cards:<uid>:<meetingId>  { uid, meetingId, cards: [ranked], warning, gateOpen,
-//                                              error, running, updatedAt, restored }
+//   session meetmemo_cards:<uid>:<meetingId>  { uid, meetingId, cards: [ranked], gateOpen, needed,
+//                                              lastPass, error, running, updatedAt, restored }
+// lastPass is the backend's outcome of the latest pass ({ outcome: 'waiting' | 'complete',
+// substance, by, at }); with `running` and `error` it tells the tab why the list is empty.
+// No wrong-person warning: an older version stored one; it is no longer read or passed on.
 (() => {
   const CARDS_PREFIX = 'meetmemo_cards:';
   const AA_PREFIX = 'meetmemo_autoanswer:';
@@ -59,7 +62,7 @@
     }
     async function patchState(uid, meetingId, patch) {
       const k = cardsKey(uid, meetingId);
-      const prev = (await sessionStorage.get(k))[k] || { uid, meetingId, cards: [], warning: null, gateOpen: false };
+      const { warning, ...prev } = (await sessionStorage.get(k))[k] || { uid, meetingId, cards: [], gateOpen: false };
       const next = { ...prev, ...patch, uid, meetingId, updatedAt: now() };
       await sessionStorage.set({ [k]: next });
       return next;
@@ -139,7 +142,8 @@
         if ((await authority.getUser())?.uid !== job.uid) return;
         if (data.busy) { lane.again = true; await patchState(job.uid, job.meetingId, { running: false }); return; }
         await patchState(job.uid, job.meetingId, {
-          cards: data.cards || [], warning: data.warning || null, gateOpen: !!data.gateOpen, enabled: data.enabled !== false, error: null, running: false,
+          cards: data.cards || [], gateOpen: !!data.gateOpen, needed: data.needed || null, lastPass: data.lastPass || null,
+          enabled: data.enabled !== false, error: null, running: false,
         });
       } catch (err) {
         const code = err?.name === 'TimeoutError' ? 'timeout' : err instanceof TypeError ? 'network' : err?.code || 'failed';
@@ -176,13 +180,16 @@
         st = await patchState(user.uid, mapping.meetingId, { restored: true });
         call(user.uid, `/v1/meetings/${encodeURIComponent(mapping.meetingId)}/ai/cards`).then(async (data) => {
           const cur = await getState(user.uid, mapping.meetingId);
-          if (!cur?.cards?.length && data.cards?.length) await patchState(user.uid, mapping.meetingId, { cards: data.cards, warning: data.warning || null, gateOpen: !!data.gateOpen });
-          else if (data.enabled === false) await patchState(user.uid, mapping.meetingId, { enabled: false });
+          const patch = {};
+          if (!cur?.cards?.length && data.cards?.length) Object.assign(patch, { cards: data.cards, gateOpen: !!data.gateOpen });
+          if (!cur?.lastPass && data.lastPass) Object.assign(patch, { lastPass: data.lastPass, gateOpen: !!(cur?.gateOpen || data.gateOpen), needed: data.needed || null });
+          if (data.enabled === false) patch.enabled = false;
+          if (Object.keys(patch).length) await patchState(user.uid, mapping.meetingId, patch);
         }).catch((err) => { if (err?.code === 'route_not_found') patchState(user.uid, mapping.meetingId, { error: 'route_not_found' }).catch(() => {}); });
       }
       return {
         signedIn: true, on, meetingId: mapping.meetingId,
-        cards: st.cards || [], warning: st.warning || null, gateOpen: !!st.gateOpen,
+        cards: st.cards || [], gateOpen: !!st.gateOpen, needed: st.needed || null, lastPass: st.lastPass || null,
         enabled: st.enabled !== false, error: st.error || null, running: !!st.running,
       };
     }

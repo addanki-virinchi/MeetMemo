@@ -70,9 +70,10 @@ function backend() {
     if (tail === '/segments') return json(200, { written: body.segments.length, stale: 0 });
     if (tail === '/ai/cards/pass') {
       if (st.passGate) await st.passGate;
+      if (st.passFail) return json(502, { error: st.passFail, message: 'Claude could not answer.' });
       return json(200, st.pass ? st.pass(body) : { enabled: true, gateOpen: true, warning: null, cards: [{ id: 'kw1', kind: 'answer', type: 'worry', text: 'Still optimistic?', mentions: 1, status: 'open', rank: 1, points: 70 }] });
     }
-    if (tail === '/ai/cards' && !opts.method) return json(200, { enabled: true, gateOpen: false, warning: null, cards: [], all: [] });
+    if (tail === '/ai/cards' && !opts.method) return json(200, st.list || { enabled: true, gateOpen: false, cards: [], all: [] });
     const open = tail.match(/^\/ai\/cards\/([^/]+)\/open$/);
     if (open) return json(200, { card: { id: open[1], kind: 'answer', type: 'worry', text: 'Still optimistic?', opened: true, spoken: { say: "Yes, I'm still optimistic.", ask: 'How did the 36 ratings come in?' } } });
     if (/\/ai\/cards\/[^/]+\/dismiss$/.test(tail)) return json(200, { card: { dismissed: true } });
@@ -203,6 +204,44 @@ test('CARDS-E2E-03: the Cards tab port: watch, open (spoken line), dismiss, seen
   assert.ok(await waitFor(() => got.some((m) => m.reqId === 3)));
   assert.ok(await waitFor(() => s.state().cards.length === 0), 'a dismissed card leaves the list');
   assert.ok(s.be.st.requests.some((r) => r.path === `/v1/meetings/${s.meetingId}/ai/cards/kw1/dismiss`));
+});
+
+test('CARDS-E2E-04: the worker keeps the pass outcome, reports a failed pass as an error, and never passes on an old warning', async () => {
+  const s = await setup();
+  s.be.st.pass = () => ({ enabled: true, gateOpen: false, needed: 3, lastPass: { outcome: 'waiting', substance: 0, by: 'local', at: 1 }, cards: [] });
+  s.tab.speak('cap/1', 'Hello, can you hear me okay?', 1, 'Munirah');
+  assert.ok(await waitFor(() => s.state()?.lastPass?.outcome === 'waiting'), 'greetings: waiting');
+  assert.equal(s.state().needed, 3);
+  assert.equal(s.state().error, null);
+
+  s.be.st.pass = () => ({ enabled: true, gateOpen: true, needed: 3, lastPass: { outcome: 'complete', substance: 3, at: 2 }, cards: [] });
+  s.tab.speak('cap/2', 'We want to understand how the rollout to the second warehouse will work.', 1, 'Munirah');
+  assert.ok(await waitFor(() => s.state()?.lastPass?.outcome === 'complete'), 'a completed pass with no cards');
+  assert.deepEqual(s.state().cards, []);
+
+  s.be.st.passFail = 'ai_failed';
+  s.tab.speak('cap/3', 'Our main worry is downtime during the switch over weekend.', 1, 'Munirah');
+  assert.ok(await waitFor(() => s.state()?.error === 'ai_failed'), 'a failed pass is an error');
+  assert.equal(s.state().running, false);
+  assert.equal(s.state().lastPass.outcome, 'complete', 'the last good outcome is kept');
+
+  // A session state saved by the older version, and an older server that still sends a warning.
+  const key = `meetmemo_cards:A:${s.meetingId}`;
+  await s.browser.session.set({ [key]: { ...s.state(), warning: 'The documents are prepared for Sarah Lee, but Munirah is on this call.', restored: false } });
+  s.be.st.list = { enabled: true, gateOpen: true, warning: 'The documents are prepared for Sarah Lee, but Munirah is on this call.', cards: [], all: [] };
+  const port = s.browser.chromeFor({ url: 'https://meet.google.com/abc-defg-hij', tab: { id: 7 } }).runtime.connect({ name: 'meetmemo-cards' });
+  const got = [];
+  port.onMessage.addListener((m) => got.push(m));
+  port.postMessage({ type: 'watch', meeting: { sessionId: 'tab-1', platform: 'googlemeet', meetingCode: 'abc-defg-hij' } });
+  assert.ok(await waitFor(() => got.some((m) => m.type === 'state')));
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(got.filter((m) => m.type === 'state').every((m) => !('warning' in m)), 'the tab never gets a warning');
+  assert.equal(got.at(-1).error, 'ai_failed');
+  assert.equal(got.at(-1).lastPass.outcome, 'complete');
+  s.be.st.passFail = null;
+  s.tab.speak('cap/4', 'So what does the timeline for the rollout look like from here?', 1, 'Munirah');
+  assert.ok(await waitFor(() => s.state()?.error === null && s.state()?.cards?.length === 0 && s.state()?.lastPass?.outcome === 'complete'));
+  assert.ok(!('warning' in s.state()), 'the old warning is dropped from the session state');
 });
 
 // ---------------------------------------------------------------- bundle anchors, manifest, export
@@ -363,4 +402,57 @@ test('CARDS-UI-03: count while closed; the open list does not move; "N new"; fiv
   dom.removeHost(list);
   await wait();
   assert.equal(badge.hidden, false);
+});
+
+test('CARDS-UI-04: an empty tab says why: waiting for substance, reading the conversation, nothing to act on, or the error; no old warning', async () => {
+  const browser = createBrowser();
+  const dom = fakeDom();
+  let workerPort = null;
+  browser.connectListeners.add((p) => { if (p.name === 'meetmemo-cards') workerPort = p; });
+  runClassic(['sync/cards-dock.js'], {
+    chrome: browser.chromeFor({ url: 'https://meet.google.com/abc-defg-hij' }),
+    document: dom.document,
+    MutationObserver: dom.MutationObserver,
+    navigator: { clipboard: { writeText: async () => {} } },
+    MEETMEMO_SYNC: { currentMeeting: () => ({ sessionId: 'tab-1' }), recentLines: () => [], userName: () => null },
+  });
+  const wait = (ms = 200) => new Promise((r) => setTimeout(r, ms));
+  const list = dom.addHost('[data-meetmemo-cards]');
+  await wait();
+  const base = { signedIn: true, on: true, enabled: true, cards: [], needed: 3, error: null, running: false };
+  const push = async (st) => { workerPort.postMessage({ type: 'state', ...base, ...st }); await wait(50); };
+  const statuses = () => list.shadowRoot.all().map((e) => e.getAttribute?.('data-status')).filter(Boolean);
+  const text = () => list.shadowRoot.querySelector('.wrap').textContent;
+
+  // Greetings and audio checks only (an older session also kept a warning: never shown).
+  await push({ gateOpen: false, lastPass: { outcome: 'waiting', substance: 0, by: 'local' }, warning: 'The documents are prepared for Sarah Lee, but Munirah is on this call.' });
+  assert.deepEqual(statuses(), ['waiting']);
+  assert.match(text(), /Waiting for the conversation to get going\. Cards start once the client has said 3 things of substance; greetings and audio checks don't count\./);
+  assert.match(text(), /So far: 0 of 3\./);
+  assert.doesNotMatch(text(), /prepared for/);
+
+  // The gate opened and a pass is reading the conversation.
+  await push({ gateOpen: true, running: true, lastPass: { outcome: 'waiting', substance: 2, by: 'local' } });
+  assert.deepEqual(statuses(), ['processing']);
+  assert.match(text(), /Reading the conversation…/);
+
+  // The pass completed with nothing to act on.
+  await push({ gateOpen: true, running: false, lastPass: { outcome: 'complete', substance: 3 } });
+  assert.deepEqual(statuses(), ['none']);
+  const none = text();
+  assert.match(none, /No cards right now\. Claude read the conversation and found nothing to answer or ask yet/);
+
+  // The pass failed: the error line, not the "nothing to act on" status.
+  await push({ gateOpen: true, running: false, lastPass: { outcome: 'complete', substance: 3 }, error: 'ai_failed' });
+  assert.deepEqual(statuses(), ['error']);
+  assert.match(text(), /Claude couldn't read the conversation this time/);
+  assert.doesNotMatch(text(), /No cards right now/);
+  assert.notEqual(text(), none);
+
+  // Cards hide every status line.
+  await push({ gateOpen: true, lastPass: { outcome: 'complete', substance: 4 }, cards: [{ id: 'k1', kind: 'answer', type: 'worry', text: 'Downtime during the switch', mentions: 1, status: 'open' }] });
+  assert.deepEqual(statuses(), [], 'a new card waits behind its marker, with no status line');
+  list.shadowRoot.querySelector('.marker').click();
+  assert.deepEqual(statuses(), []);
+  assert.match(text(), /Downtime during the switch/);
 });
