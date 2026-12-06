@@ -29,7 +29,7 @@ export function createApp() {
   app.use(rateLimit({ windowMs: config.rateLimit.windowMs, limit: config.rateLimit.max, standardHeaders: true, legacyHeaders: false }));
 
   // features lets the extension tell an outdated deployment from a missing meeting.
-  app.get('/healthz', (req, res) => res.json({ ok: true, features: ['ai-ask', 'ai-live', 'ai-assist', 'context-docs', 'ai-behaviour'] }));
+  app.get('/healthz', (req, res) => res.json({ ok: true, features: ['ai-ask', 'ai-live', 'ai-assist', 'context-docs', 'ai-behaviour', 'ai-cards'] }));
   // Readiness: also proves Firestore is reachable with the configured credentials.
   app.get('/readyz', async (req, res) => {
     const r = await checkFirestore();

@@ -12,7 +12,8 @@
     "migrate": "node migrations/run.js",
     "check:secrets": "node scripts/check-secrets.js",
     "test": "node --test",
-    "eval:behaviour": "node scripts/eval-behaviour.mjs"
+    "eval:behaviour": "node scripts/eval-behaviour.mjs",
+    "replay:cards": "node scripts/replay-cards.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.14.0",

@@ -125,7 +125,8 @@
     "sync/content.js",
     "sync/claude-dock.js",
     "ui/markdown.js",
-    "sync/assist-dock.js"
+    "sync/assist-dock.js",
+    "sync/cards-dock.js"
    ],
    "run_at": "document_start"
   },

@@ -8,4 +8,7 @@ self.MEETMEMO_CONFIG = {
   // Internal bug tracker for V1 testing (debug/bug-tracker.js, page: debug/bugs.html). Records the
   // extension's own errors locally in this browser only; set to false for a build without it.
   internalBugTracker: true,
+  // Version 3: the Cards tab (sync/cards-worker.js) replaced live auto-answer (sync/live-worker.js).
+  // true turns the old per-question answers back on alongside the cards.
+  liveAutoAnswer: false,
 };

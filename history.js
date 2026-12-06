@@ -255,7 +255,10 @@ function exportStatus(msg, kind = '') {
 async function meetingText(m, uid) {
   const { items, complete } = await api.listAllSegments(m.id, { expectUid: uid });
   const note = complete ? '' : 'Incomplete: this transcript is too long to export completely; only the first part is included.';
-  return { text: F.transcriptText(m, items, { note }), complete };
+  // Version 3 cards saved with the meeting; a meeting without cards (or an older server) has none.
+  let cards = [];
+  try { cards = (await api.listCards?.(m.id, { expectUid: uid }))?.all || []; } catch { cards = []; }
+  return { text: F.transcriptText(m, items, { note }) + F.cardsText(cards, items), complete };
 }
 
 async function downloadMeeting(item, button) {

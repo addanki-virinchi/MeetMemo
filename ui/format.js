@@ -107,6 +107,31 @@
     return `${head.join('\n')}\n\n${body}\n`;
   }
 
+  // Version 3 Cards saved with the meeting (GET /ai/cards → all), as a section after the
+  // transcript: each card's text, kind, source lines, rank, timestamps, and whether it was opened,
+  // dismissed or never seen. `items` (the transcript) gives the source lines their times.
+  const CARD_TYPES = { client_question: 'client question', worry: 'worry', number: 'number', unanswered: 'unanswered question', promise: 'promise', ask: 'question to ask' };
+  function cardsText(cards, items = []) {
+    if (!Array.isArray(cards) || !cards.length) return '';
+    const at = (ms) => (ms ? new Date(ms).toLocaleTimeString() : '');
+    const tsOf = new Map(items.map((s) => [s.id, s.ts]));
+    const rows = cards.map((c, i) => {
+      const state = c.opened ? 'opened' : c.dismissed ? 'dismissed' : c.seen ? 'seen, not opened' : 'never seen';
+      const kind = c.kind === 'ask' ? `Ask${c.best ? ' (best)' : ''}` : `Answer · ${CARD_TYPES[c.type] || c.type}`;
+      const head = `${i + 1}. [${kind}${(c.mentions || 1) >= 2 ? ` ×${c.mentions}` : ''}] ${c.text}`;
+      const detail = [
+        `   ${state} · status ${c.status}${c.rank ? ` · last rank ${c.rank} (${c.points} points)` : ''}`,
+        c.question && c.question !== c.text ? `   Question: ${c.question}` : null,
+        c.spoken?.say ? `   Said: ${c.spoken.say}` : null,
+        c.spoken?.ask ? `   Then ask: ${c.spoken.ask}` : null,
+        c.sources?.length ? `   Source lines: ${c.sources.map((id) => at(tsOf.get(id)) || id).join(', ')}` : null,
+        `   Created ${at(c.createdAt)}${c.closedAt ? ` · closed ${at(c.closedAt)}` : ''}${c.reopenedAt ? ` · reopened ${at(c.reopenedAt)}` : ''}${c.openedAt ? ` · opened ${at(c.openedAt)}` : ''}${c.dismissedAt ? ` · dismissed ${at(c.dismissedAt)}` : ''}${c.seenAt ? ` · seen ${at(c.seenAt)}` : ''}`,
+      ].filter(Boolean);
+      return [head, ...detail].join('\n');
+    });
+    return `\nCards (${cards.length})\n\n${rows.join('\n')}\n`;
+  }
+
   // Several meetings' texts in one file, separated by a rule; footer once at the end.
   const exportFile = (parts) => `${parts.join(`\n${'='.repeat(60)}\n\n`)}\nExported from MeetMemo\n`;
 
@@ -128,6 +153,6 @@
 
   self.MeetMemoFormat = {
     PLATFORMS, LANGUAGES, languageName, PREFS_KEY, getPrefs, setPrefs, toDate, meetingHeading, dayLabel, longDate, time, clock, duration, initials, speakerSlot,
-    transcriptLine, transcriptText, exportFile, exportFileName, downloadText,
+    transcriptLine, transcriptText, cardsText, exportFile, exportFileName, downloadText,
   };
 })();

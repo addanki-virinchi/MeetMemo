@@ -156,7 +156,7 @@
   .mm-widget .mm-widget-col > .mm-main, .mm-widget .mm-widget-col > .select-text { transition: none !important; }
 }
 
-/* ---------------- tabs: Transcript | Claude ---------------- */
+/* ---------------- tabs: Transcript | Claude | Cards ---------------- */
 .mm-tabs-wrap { height: var(--mm-tabs-h) !important; box-sizing: border-box !important; padding: 8px 14px !important; flex: none !important; }
 .mm-tabs {
   display: flex !important;
@@ -195,6 +195,12 @@
 .mm-tab:focus-visible { outline: 2px solid var(--mm-green) !important; outline-offset: 1px !important; }
 .mm-tab-icon { width: 18px !important; height: 18px !important; flex: none !important; color: currentColor !important; }
 .mm-tab-label { white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; }
+/* Three tabs share the row (version 3): a little tighter, and the Cards count sits after its label. */
+.mm-tabs .mm-tab { gap: 6px !important; padding: 0 6px !important; }
+.mm-tab-count { display: inline-flex !important; flex: none !important; }
+
+/* ---------------- Cards tab (sync/cards-dock.js fills it) ---------------- */
+.mm-cards-host { display: block !important; box-sizing: border-box !important; padding: 4px 12px 12px !important; background: var(--mm-bg) !important; }
 
 /* ---------------- toolbar ---------------- */
 .mm-toolbar {

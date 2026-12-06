@@ -1,4 +1,4 @@
-// Live question detection for auto-answer (classic script; loaded before sync/content.js in
+// Live question and turn detection (auto-answer candidates; version 3 Cards turns) (classic script; loaded before sync/content.js in
 // the Meet tab, and by tests).
 //
 // Live caption revisions go in through observe(); settled, plausible questions come out through
@@ -77,7 +77,7 @@
   }
 
   function createDetector({
-    onCandidate, now = () => Date.now(), setTimer = (f, ms) => setTimeout(f, ms), clearTimer = (t) => clearTimeout(t),
+    onCandidate, onTurn = null, now = () => Date.now(), setTimer = (f, ms) => setTimeout(f, ms), clearTimer = (t) => clearTimeout(t),
     quietMs = QUIET_MS, incompleteExtraMs = INCOMPLETE_EXTRA_MS, isPaused = () => false,
   }) {
     const recent = new Map(); // sourceId -> { sourceId, speaker, text, ts }, first-seen order
@@ -95,6 +95,8 @@
       if (!frags.length) return;
       const last = frags[frags.length - 1];
       const text = tail(frags.map((f) => f.text).join(' '));
+      // Every finished turn, question or not (version 3 Cards: the answer pass runs after each one).
+      try { onTurn?.({ sourceId: last.sourceId, speaker: last.speaker, ts: last.ts, text, settledAt: now() }); } catch { /* never blocks detection */ }
       // Fragment boundaries count as clause breaks ("so given all that" + "how would…"), and the
       // newest fragment must not be small talk on its own.
       if (classify(tail(frags.map((f) => f.text).join('. '))) !== 'question' || classify(tail(last.text)) === 'small-talk') return;

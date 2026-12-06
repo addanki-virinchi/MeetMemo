@@ -1,0 +1,366 @@
+// CARDS-* (version 3 Cards tab, MeetMemo-v3-Cards-spec.md): turn detection in the meeting tab,
+// the tab -> worker -> backend pass pipeline, the Cards tab port (open / dismiss / seen), the
+// bundle anchors that add the third tab, and the export. Real extension files, fake backend; no
+// network, browser or account data. The backend's own rules are in backend/test/cards.test.js.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createBrowser, runClassic, json, read } from './harness.mjs';
+
+// ---------------------------------------------------------------- detector: every finished turn
+
+test('CARDS-DET-01: every settled turn is reported (statements too); history and paused captions are not', () => {
+  let t = 1_000_000;
+  const timers = new Map();
+  let n = 0;
+  const turns = [];
+  let paused = false;
+  const ctx = runClassic(['sync/live-detect.js'], {});
+  const d = ctx.MeetMemoLiveDetect.createDetector({
+    onCandidate() {},
+    onTurn: (x) => turns.push(x),
+    isPaused: () => paused,
+    now: () => t,
+    setTimer: (f, ms) => { const id = ++n; timers.set(id, { f, at: t + ms }); return id; },
+    clearTimer: (id) => timers.delete(id),
+  });
+  const advance = (ms) => {
+    const end = t + ms;
+    for (;;) {
+      const next = [...timers.entries()].filter(([, x]) => x.at <= end).sort((a, b) => a[1].at - b[1].at)[0];
+      if (!next) break;
+      timers.delete(next[0]);
+      t = next[1].at;
+      next[1].f();
+    }
+    t = end;
+  };
+  d.observe({ sourceId: 'h1', speaker: 'Munirah', text: 'an old line replayed on reconnect', ts: t, history: true });
+  d.observe({ sourceId: 'a', speaker: 'Munirah', text: "We're kind of starting to get disheartened with the listing.", ts: t });
+  advance(800);
+  assert.equal(turns.length, 1, 'a statement is a turn');
+  assert.equal(turns[0].sourceId, 'a');
+  assert.equal(turns[0].speaker, 'Munirah');
+  d.observe({ sourceId: 'b', speaker: 'Radu', text: 'I hear you.', ts: t });
+  d.observe({ sourceId: 'c', speaker: 'Munirah', text: 'So are you still optimistic', ts: t }); // speaker change settles b
+  assert.equal(turns.length, 2);
+  paused = true;
+  advance(800);
+  assert.equal(turns.length, 2, 'nothing while paused');
+});
+
+// ---------------------------------------------------------------- tab -> worker -> backend
+
+function backend() {
+  const meetings = new Map();
+  const st = { n: 0, requests: [], passGate: null, pass: null };
+  const fetchImpl = async (url, opts = {}) => {
+    const u = new URL(url);
+    const body = opts.body ? JSON.parse(opts.body) : null;
+    const uid = (opts.headers?.Authorization || '').replace('Bearer tok-', '');
+    st.requests.push({ method: opts.method || 'GET', path: u.pathname, body, uid });
+    if (u.pathname === '/healthz') return json(200, { ok: true, features: ['ai-live', 'ai-cards'] });
+    if (!uid) return json(401, { error: 'unauthenticated' });
+    if (u.pathname === '/v1/meetings' && opts.method === 'POST') {
+      const id = `meeting-${++st.n}`;
+      meetings.set(id, { ownerId: uid });
+      return json(201, { id });
+    }
+    const m = u.pathname.match(/^\/v1\/meetings\/([^/]+)(\/.*)?$/);
+    const tail = m?.[2] || '';
+    if (tail === '/segments') return json(200, { written: body.segments.length, stale: 0 });
+    if (tail === '/ai/cards/pass') {
+      if (st.passGate) await st.passGate;
+      return json(200, st.pass ? st.pass(body) : { enabled: true, gateOpen: true, warning: null, cards: [{ id: 'kw1', kind: 'answer', type: 'worry', text: 'Still optimistic?', mentions: 1, status: 'open', rank: 1, points: 70 }] });
+    }
+    if (tail === '/ai/cards' && !opts.method) return json(200, { enabled: true, gateOpen: false, warning: null, cards: [], all: [] });
+    const open = tail.match(/^\/ai\/cards\/([^/]+)\/open$/);
+    if (open) return json(200, { card: { id: open[1], kind: 'answer', type: 'worry', text: 'Still optimistic?', opened: true, spoken: { say: "Yes, I'm still optimistic.", ask: 'How did the 36 ratings come in?' } } });
+    if (/\/ai\/cards\/[^/]+\/dismiss$/.test(tail)) return json(200, { card: { dismissed: true } });
+    if (tail === '/ai/cards/seen') return json(200, { updated: body.ids.length });
+    if (tail === '/ai/live/answer') return json(500, { error: 'should_not_be_called' });
+    if (tail === '/ai/live') return json(200, { enabled: true, cards: [] });
+    if (!tail) return json(200, { id: m[1] });
+    throw new Error(`unexpected ${opts.method} ${u.pathname}`);
+  };
+  return { meetings, st, fetchImpl, passes: () => st.requests.filter((r) => r.path.endsWith('/ai/cards/pass')) };
+}
+
+const WORKER_FILES = ['meetmemo.config.js', 'extension-auth/session.js', 'extension-auth/sessionAuthority.js', 'sync/segment-id.js', 'sync/worker.js', 'sync/live-worker.js', 'sync/cards-worker.js'];
+const WEB = { AbortController, TextDecoder, ReadableStream, Response, Headers, Intl };
+const signIn = (w, uid) => w.MeetMemoSync.authority.commitLogin({ uid, email: `${uid.toLowerCase()}@x.test`, idToken: `tok-${uid}`, refreshToken: `r-${uid}`, expiresIn: 3600, displayName: 'Radu Pop' });
+
+function meetTab(browser, { code = 'abc-defg-hij', sessionId = 'tab-1' } = {}) {
+  const handlers = {};
+  let interval;
+  const ss = new Map();
+  const ctx = runClassic(['extension-auth/session.js', 'extension-auth/localBridge.js', 'extension-auth/links.js', 'sync/live-detect.js', 'sync/platforms.js', 'sync/content.js'], {
+    chrome: browser.chromeFor({ url: `https://meet.google.com/${code}`, tab: { id: 7, index: 2, windowId: 1 } }),
+    location: { host: 'meet.google.com', pathname: `/${code}` },
+    sessionStorage: { getItem: (k) => ss.get(k) ?? null, setItem: (k, v) => ss.set(k, v) },
+    crypto: { randomUUID: () => sessionId, subtle: globalThis.crypto.subtle },
+    document: { documentElement: { addEventListener: (n, f) => { handlers[n] = f; } } },
+    addEventListener: (n, f) => { handlers[n] = f; },
+    setInterval: (f) => { interval = f; return 1; },
+    clearInterval() {},
+  });
+  return {
+    ctx,
+    speak: (id, text, version = 1, deviceName = 'Munirah') => handlers['MeetMemo-message']({ detail: { type: 'speech', messages: [{ messageId: id, text, messageVersion: version, deviceName }] } }),
+    flush: () => interval(),
+  };
+}
+
+async function waitFor(cond, ms = 5000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) { if (await cond()) return true; await new Promise((r) => setTimeout(r, 15)); }
+  return false;
+}
+
+async function setup() {
+  const browser = createBrowser();
+  const be = backend();
+  const worker = runClassic(WORKER_FILES, { chrome: browser.chromeFor({ url: 'chrome-extension://ext/service-worker.js' }), fetch: be.fetchImpl, ...WEB });
+  await signIn(worker, 'A');
+  await new Promise((r) => setTimeout(r, 3100)); // past content.js's start-up replay window
+  const tab = meetTab(browser);
+  tab.speak('cap/0', 'Can you hear me now?', 1, 'Munirah');
+  tab.flush();
+  await waitFor(() => be.meetings.size === 1);
+  const meetingId = [...be.meetings.keys()][0];
+  const state = () => browser.session.data.get(`meetmemo_cards:A:${meetingId}`);
+  return { browser, be, worker, tab, meetingId, state };
+}
+
+test('CARDS-E2E-01: a finished turn runs a pass with segment ids and the account name; cards land in session storage', async () => {
+  const s = await setup();
+  s.tab.speak('cap/1', "We're kind of starting to get disheartened with the whole listing.", 1, 'Munirah');
+  assert.ok(await waitFor(() => s.be.passes().length >= 1), 'a pass ran');
+  const req = s.be.passes()[0];
+  assert.equal(req.path, `/v1/meetings/${s.meetingId}/ai/cards/pass`);
+  assert.equal(req.body.accountName, 'Radu Pop');
+  assert.ok(req.body.lines.length >= 1);
+  assert.ok(req.body.lines.every((l) => /^m2_[0-9a-f]{32}$/.test(l.id)), 'caption ids become segment ids');
+  assert.ok(req.body.lines.some((l) => /disheartened/.test(l.text)));
+  assert.ok(await waitFor(() => s.state()?.cards?.length === 1));
+  assert.equal(s.state().cards[0].text, 'Still optimistic?');
+  assert.equal(s.state().running, false);
+  // Version 3 retired live auto-answer: the question never reaches the old route.
+  s.tab.speak('cap/2', 'So are you still optimistic about helping us?', 1, 'Munirah');
+  await waitFor(() => s.be.passes().length >= 2);
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(s.be.st.requests.filter((r) => r.path.endsWith('/ai/live/answer')).length, 0);
+});
+
+test('CARDS-E2E-02: turns during a running pass coalesce into exactly one more pass; the Claude switch off stops them', async () => {
+  const s = await setup();
+  let release;
+  s.be.st.passGate = new Promise((r) => { release = r; });
+  s.tab.speak('cap/1', "We're kind of starting to get disheartened with the whole listing.", 1, 'Munirah');
+  assert.ok(await waitFor(() => s.be.passes().length === 1));
+  s.tab.speak('cap/2', 'I feel like we have done all the optimization.', 1, 'Radu Pop');
+  s.tab.speak('cap/3', 'The requester review campaign has brought in no reviews.', 1, 'Munirah');
+  s.tab.speak('cap/4', 'So I do not know if you are still optimistic.', 1, 'Radu Pop');
+  await new Promise((r) => setTimeout(r, 1200));
+  assert.equal(s.be.passes().length, 1, 'one pass at a time per meeting');
+  s.be.st.passGate = null;
+  release();
+  assert.ok(await waitFor(() => s.be.passes().length === 2, 6000), 'one more pass with the newest lines');
+  assert.ok(s.be.passes()[1].body.lines.some((l) => /requester review/.test(l.text)));
+  await new Promise((r) => setTimeout(r, 3500));
+  assert.equal(s.be.passes().length, 2, 'not one per queued turn');
+
+  await s.browser.local.set({ [`meetmemo_autoanswer:A:${s.meetingId}`]: { on: false, at: Date.now() } });
+  s.tab.speak('cap/5', 'We are really on the low end of orders right now.', 1, 'Munirah');
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.equal(s.be.passes().length, 2, 'Claude off for this meeting: no passes');
+});
+
+test('CARDS-E2E-03: the Cards tab port: watch, open (spoken line), dismiss, seen', async () => {
+  const s = await setup();
+  s.tab.speak('cap/1', "We're kind of starting to get disheartened with the whole listing.", 1, 'Munirah');
+  assert.ok(await waitFor(() => s.state()?.cards?.length === 1));
+  const port = s.browser.chromeFor({ url: 'https://meet.google.com/abc-defg-hij', tab: { id: 7 } }).runtime.connect({ name: 'meetmemo-cards' });
+  const got = [];
+  port.onMessage.addListener((m) => got.push(m));
+  port.postMessage({ type: 'watch', meeting: { sessionId: 'tab-1', platform: 'googlemeet', meetingCode: 'abc-defg-hij' } });
+  assert.ok(await waitFor(() => got.some((m) => m.type === 'state' && m.cards?.length === 1)));
+  const st = got.find((m) => m.type === 'state');
+  assert.equal(st.signedIn, true);
+  assert.equal(st.on, true);
+
+  port.postMessage({ type: 'open', reqId: 1, cardId: 'kw1', lines: [] });
+  assert.ok(await waitFor(() => got.some((m) => m.type === 'result' && m.reqId === 1)));
+  const opened = got.find((m) => m.reqId === 1);
+  assert.equal(opened.ok, true);
+  assert.equal(opened.data.spoken.ask, 'How did the 36 ratings come in?');
+  assert.ok(await waitFor(() => s.state().cards[0].spoken?.say === "Yes, I'm still optimistic."), 'the stored list keeps the spoken line');
+
+  port.postMessage({ type: 'seen', reqId: 2, ids: ['kw1'] });
+  assert.ok(await waitFor(() => got.some((m) => m.reqId === 2)));
+  assert.deepEqual(s.be.st.requests.find((r) => r.path.endsWith('/ai/cards/seen')).body, { ids: ['kw1'] });
+
+  port.postMessage({ type: 'dismiss', reqId: 3, cardId: 'kw1' });
+  assert.ok(await waitFor(() => got.some((m) => m.reqId === 3)));
+  assert.ok(await waitFor(() => s.state().cards.length === 0), 'a dismissed card leaves the list');
+  assert.ok(s.be.st.requests.some((r) => r.path === `/v1/meetings/${s.meetingId}/ai/cards/kw1/dismiss`));
+});
+
+// ---------------------------------------------------------------- bundle anchors, manifest, export
+
+test('CARDS-UI-01: the panel bundle has the Cards tab and its body placeholder exactly once; scripts are loaded', () => {
+  const bundle = read('content.js');
+  const count = (s) => bundle.split(s).length - 1;
+  assert.equal(count('"data-meetmemo-cards-count":""'), 1, 'count placeholder in the tab button');
+  assert.equal(count('if(i==="Cards"){'), 1, 'the tab body');
+  assert.equal(count('"data-meetmemo-cards":""'), 1);
+  assert.equal(count('m({},"Cards")'), 1, 'the tab switches the view');
+  const manifest = JSON.parse(read('manifest.json'));
+  const sync = manifest.content_scripts.find((c) => c.js.includes('sync/content.js'));
+  assert.ok(sync.js.indexOf('sync/cards-dock.js') > sync.js.indexOf('sync/content.js'));
+  assert.match(read('service-worker.js'), /'sync\/cards-worker\.js'/);
+  assert.match(read('meetmemo.config.js'), /liveAutoAnswer: false/);
+});
+
+test('CARDS-UI-02: the export lists every card with its text, source lines, rank, times and state', () => {
+  const F = runClassic(['ui/format.js'], { chrome: createBrowser().chromeFor() }).MeetMemoFormat;
+  const items = [{ id: 's4', ts: Date.UTC(2026, 11, 4, 15, 1) }];
+  const text = F.cardsText([
+    { id: 'k1', kind: 'answer', type: 'worry', text: 'Still optimistic?', mentions: 3, status: 'open', rank: 1, points: 110, sources: ['s4'], createdAt: 1, opened: true, openedAt: 2, spoken: { say: "Yes, I'm still optimistic.", ask: 'How did the 36 ratings come in?' } },
+    { id: 'k2', kind: 'ask', type: 'ask', best: true, text: '36 ratings: how?', question: 'How did the 36 ratings come in?', status: 'open', sources: [], seen: true, seenAt: 3 },
+    { id: 'k3', kind: 'answer', type: 'number', text: '354 impressions', status: 'closed', sources: [], dismissed: true, dismissedAt: 4 },
+    { id: 'k4', kind: 'answer', type: 'promise', text: 'Send the audit offer', status: 'open', sources: [] },
+  ], items);
+  assert.match(text, /Cards \(4\)/);
+  assert.match(text, /1\. \[Answer · worry ×3\] Still optimistic\?\n {3}opened · status open · last rank 1 \(110 points\)/);
+  assert.match(text, /Said: Yes, I'm still optimistic\.\n {3}Then ask: How did the 36 ratings come in\?/);
+  assert.match(text, /Source lines: \S/);
+  assert.match(text, /\[Ask \(best\)\] 36 ratings: how\?\n {3}seen, not opened/);
+  assert.match(text, /\[Answer · number\] 354 impressions\n {3}dismissed · status closed/);
+  assert.match(text, /\[Answer · promise\] Send the audit offer\n {3}never seen/);
+  assert.equal(F.cardsText([], items), '');
+});
+
+// ---------------------------------------------------------------- the Cards tab UI (fake DOM)
+
+function fakeDom() {
+  const hosts = [];
+  let observer = null;
+  const make = (tag) => {
+    const e = {
+      tagName: tag.toUpperCase(), className: '', children: [], parent: null, attrs: {}, dataset: {}, style: {}, hidden: false, title: '', type: '',
+      listeners: {}, _text: '', removed: false, shadowRoot: null,
+      get textContent() { return this._text + this.children.map((c) => c.textContent).join(''); },
+      set textContent(v) { this._text = String(v); this.children = []; },
+      get isConnected() { let n = this; while (n) { if (n.removed) return false; if (n.isRoot) return true; n = n.parent || n.host; } return false; },
+      append(...cs) { for (const c of cs) { const node = typeof c === 'string' ? { textContent: c } : c; node.parent = this; this.children.push(node); } },
+      replaceChildren(...cs) { this._text = ''; this.children = []; this.append(...cs); },
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      getAttribute(k) { return this.attrs[k] ?? null; },
+      addEventListener(n, f) { this.listeners[n] = f; },
+      click() { this.listeners.click?.(); },
+      attachShadow() { const r = make('#shadow'); r.host = this; this.shadowRoot = r; return r; },
+      all() { return this.children.flatMap((c) => (c.children ? [c, ...c.all()] : [])); },
+      querySelector(sel) { return this.all().find((c) => String(c.className).split(' ').includes(sel.slice(1))) || null; },
+      querySelectorAllByClass(cls) { return this.all().filter((c) => String(c.className).split(' ').includes(cls)); },
+    };
+    return e;
+  };
+  const documentElement = make('html');
+  documentElement.isRoot = true;
+  const document = {
+    documentElement,
+    createElement: make,
+    querySelectorAll: (sel) => hosts.filter((h) => h.sel === sel && h.isConnected),
+    addEventListener() {},
+  };
+  return {
+    document,
+    MutationObserver: class { constructor(f) { observer = f; } observe() {} },
+    addHost(sel) { const h = make('span'); h.sel = sel; documentElement.append(h); hosts.push(h); observer?.(); return h; },
+    removeHost(h) { h.removed = true; observer?.(); },
+  };
+}
+
+test('CARDS-UI-03: count while closed; the open list does not move; "N new"; five then "N more"; tap opens once; dismiss', async () => {
+  const browser = createBrowser();
+  const dom = fakeDom();
+  const sent = [];
+  let workerPort = null;
+  browser.connectListeners.add((p) => {
+    if (p.name !== 'meetmemo-cards') return;
+    workerPort = p;
+    p.onMessage.addListener((m) => {
+      sent.push(m);
+      if (m.type === 'open') p.postMessage({ type: 'result', reqId: m.reqId, ok: true, data: { id: m.cardId, spoken: { say: "Yes, I'm still optimistic.", ask: 'How did the 36 ratings come in?' } } });
+      else if (m.reqId) p.postMessage({ type: 'result', reqId: m.reqId, ok: true, data: true });
+    });
+  });
+  runClassic(['sync/cards-dock.js'], {
+    chrome: browser.chromeFor({ url: 'https://meet.google.com/abc-defg-hij' }),
+    document: dom.document,
+    MutationObserver: dom.MutationObserver,
+    navigator: { clipboard: { writeText: async () => {} } },
+    MEETMEMO_SYNC: { currentMeeting: () => ({ sessionId: 'tab-1' }), recentLines: () => [], userName: () => null },
+  });
+  const wait = (ms = 200) => new Promise((r) => setTimeout(r, ms));
+  const card = (id, text, extra = {}) => ({ id, kind: 'answer', type: 'worry', text, mentions: 1, status: 'open', ...extra });
+  const push = async (cards) => { workerPort.postMessage({ type: 'state', signedIn: true, on: true, enabled: true, cards, warning: null }); await wait(50); };
+
+  const count = dom.addHost('[data-meetmemo-cards-count]');
+  await wait();
+  assert.ok(workerPort, 'connected to the worker');
+  assert.equal(sent[0].type, 'watch');
+  await push([card('k1', 'Still optimistic?'), card('k2', '354 impressions', { type: 'number' })]);
+  const badge = count.shadowRoot.querySelector('.badge');
+  assert.equal(badge.hidden, false);
+  assert.equal(badge.textContent, '2', 'tab closed: only a count');
+
+  const list = dom.addHost('[data-meetmemo-cards]');
+  await wait();
+  const rows = () => list.shadowRoot.querySelectorAllByClass('row');
+  const keys = () => rows().map((r) => r.querySelector('.key').textContent);
+  assert.deepEqual(keys(), ['Still optimistic?', '354 impressions']);
+  assert.equal(rows()[0].querySelector('.mark').textContent, 'Answer');
+  assert.equal(badge.hidden, true, 'no count while the tab is open');
+  assert.ok(sent.some((m) => m.type === 'seen' && m.ids.includes('k1') && m.ids.includes('k2')), 'shown cards are marked seen');
+
+  // New and changed cards wait behind the marker; the list does not move.
+  await push([card('k3', 'Is it price, or reviews?', { type: 'client_question' }), card('k1', 'Still optimistic?', { mentions: 2 }), card('k2', '354 impressions', { type: 'number' })]);
+  assert.deepEqual(keys(), ['Still optimistic?', '354 impressions']);
+  const marker = list.shadowRoot.querySelector('.marker');
+  assert.equal(marker.textContent, '2 new');
+  marker.click();
+  assert.deepEqual(keys(), ['Is it price, or reviews?', 'Still optimistic?', '354 impressions']);
+  assert.equal(rows()[1].querySelector('.count').textContent, '×2');
+
+  // About five show; "N more" for the rest.
+  await push(Array.from({ length: 7 }, (_, i) => card(`k${i + 10}`, `Card ${i + 1}`, { kind: i % 2 ? 'ask' : 'answer' })));
+  list.shadowRoot.querySelector('.marker').click();
+  assert.equal(rows().length, 5);
+  const more = list.shadowRoot.querySelector('.more');
+  assert.equal(more.textContent, '2 more');
+  more.click();
+  assert.equal(rows().length, 7);
+  assert.equal(rows()[1].querySelector('.mark').textContent, 'Ask');
+
+  // Tap: the spoken line is written once, then shown with "Then ask".
+  rows()[0].click();
+  await wait();
+  const body = () => list.shadowRoot.querySelector('.body');
+  assert.match(body().textContent, /Yes, I'm still optimistic\.Then ask How did the 36 ratings come in\?/);
+  rows()[0].click(); // collapse
+  rows()[0].click(); // open again: no second request
+  await wait();
+  assert.equal(sent.filter((m) => m.type === 'open').length, 1);
+
+  // Dismiss removes it.
+  body().querySelectorAllByClass('act').find((b) => b.textContent === 'Dismiss').click();
+  await wait();
+  assert.ok(!keys().includes('Card 1'));
+  assert.ok(sent.some((m) => m.type === 'dismiss' && m.cardId === 'k10'));
+
+  // Closing the tab brings the count back.
+  dom.removeHost(list);
+  await wait();
+  assert.equal(badge.hidden, false);
+});

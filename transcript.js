@@ -222,10 +222,14 @@ function currentTexts() {
   return shown.items.map((s) => (cache?.has(s.text) ? cache.get(s.text) : s.text));
 }
 
-function exportText() {
+// The transcript, then the meeting's version 3 cards (none, or an older server: transcript only).
+function exportText(cards = []) {
   const { meeting, items } = shown;
   const note = viewLang ? `Translated to ${F.languageName(viewLang)} on this device from the saved transcript.` : '';
-  return F.exportFile([F.transcriptText(meeting, items, { texts: currentTexts(), note })]);
+  return F.exportFile([F.transcriptText(meeting, items, { texts: currentTexts(), note }) + F.cardsText(cards, items)]);
+}
+async function savedCards() {
+  try { return (await api.listCards(meetingId, { expectUid: currentUser?.uid })).all || []; } catch { return []; }
 }
 
 $('copy').addEventListener('click', async () => {
@@ -237,10 +241,12 @@ $('copy').addEventListener('click', async () => {
   setTimeout(() => { $('copy').textContent = 'Copy text'; }, 2000);
 });
 
-$('download')?.addEventListener('click', () => {
+$('download')?.addEventListener('click', async () => {
   if (!shown?.complete) return;
   const heading = F.meetingHeading(shown.meeting);
-  F.downloadText(F.exportFileName(heading.title, F.toDate(shown.meeting.createdAt), viewLang ? `(${viewLang})` : ''), exportText());
+  const cards = await savedCards();
+  if (!shown) return;
+  F.downloadText(F.exportFileName(heading.title, F.toDate(shown.meeting.createdAt), viewLang ? `(${viewLang})` : ''), exportText(cards));
 });
 
 $('print')?.addEventListener('click', () => window.print());

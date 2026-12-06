@@ -14,4 +14,5 @@ export default createAiRouter({
   questionsPerWindow: config.ai.questionsPerWindow,
   liveModel: config.ai.liveModel,
   livePerWindow: config.ai.livePerWindow,
+  cardsModel: config.ai.cardsModel,
 });

@@ -190,7 +190,9 @@ const WORKER_FILES = ['meetmemo.config.js', 'extension-auth/session.js', 'extens
 const WEB = { AbortController, TextDecoder, ReadableStream, Response, Headers, Intl };
 
 function startWorker(browser, be) {
-  return runClassic(WORKER_FILES, { chrome: browser.chromeFor({ url: 'chrome-extension://ext/service-worker.js' }), fetch: be.fetchImpl, ...WEB });
+  const w = runClassic(WORKER_FILES, { chrome: browser.chromeFor({ url: 'chrome-extension://ext/service-worker.js' }), fetch: be.fetchImpl, ...WEB });
+  w.MEETMEMO_CONFIG.liveAutoAnswer = true; // version 3 turned it off by default; these tests cover the engine itself
+  return w;
 }
 const signIn = (w, uid) => w.MeetMemoSync.authority.commitLogin({ uid, email: `${uid.toLowerCase()}@x.test`, idToken: `tok-${uid}`, refreshToken: `r-${uid}`, expiresIn: 3600 });
 

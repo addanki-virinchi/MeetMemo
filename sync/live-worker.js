@@ -75,6 +75,9 @@
     storage, sessionStorage, authority, sync, baseUrl, segmentDocId,
     fetchImpl = (...a) => fetch(...a), now = () => Date.now(), log = console,
     setTimer = (f, ms) => setTimeout(f, ms), clearTimer = (t) => clearTimeout(t),
+    // Version 3: the Cards tab replaced live auto-answer. Candidates are dropped unless this says
+    // otherwise (meetmemo.config.js liveAutoAnswer: true brings the old behaviour back).
+    autoAnswer = () => true,
   }) {
     const states = new Map(); // liveKey -> state (cache of session storage; this worker is the only writer)
     const loading = new Map();
@@ -368,6 +371,7 @@
 
     // ---- entry points ----
     async function handleCandidate({ tab, meeting, candidate }) {
+      if (!autoAnswer()) return;
       if (!candidate?.sourceId || !String(candidate.text || '').trim()) return;
       const user = await authority.getUser();
       if (!user) return;
@@ -546,6 +550,7 @@
     sync,
     baseUrl: self.MEETMEMO_CONFIG.apiBaseUrl,
     segmentDocId: self.MeetMemoSegmentId.segmentDocId,
+    autoAnswer: () => self.MEETMEMO_CONFIG?.liveAutoAnswer === true,
   });
   self.MeetMemoSync.live = live;
 

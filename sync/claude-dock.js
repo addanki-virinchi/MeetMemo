@@ -177,7 +177,7 @@
     sw.disabled = !state || !!off;
     const label = !state ? 'Claude is on. Connecting…'
       : !state.signedIn ? 'Sign in to use Claude'
-        : off || (on ? 'Claude is answering questions in this meeting. Click to turn off.' : 'Turn on Claude to answer questions as they are asked.');
+        : off || (on ? 'Claude is making cards for this meeting (Cards tab). Click to turn off.' : 'Turn on Claude to get cards for this meeting (Cards tab).');
     sw.title = label;
     sw.setAttribute('aria-label', on ? 'Claude answers on' : 'Claude answers off');
   }

@@ -357,7 +357,7 @@ export function nameTokens(name) {
 
 const SELF_WORDS = new Set(['you', 'me', 'myself', 'yourself']);
 // Labels caption sources use when they do not know who spoke.
-const isPlaceholder = (speaker) => /^(unknown( speaker)?|speaker( \d+)?|participant|guest)$/.test(nameTokens(speaker).join(' '));
+export const isPlaceholder = (speaker) => /^(unknown( speaker)?|speaker( \d+)?|participant|guest)$/.test(nameTokens(speaker).join(' '));
 const isSelfWord = (speaker) => {
   const t = nameTokens(speaker);
   return t.length === 1 && SELF_WORDS.has(t[0]);
@@ -366,7 +366,7 @@ const isSelfWord = (speaker) => {
 // How well a caption speaker matches one known name for the user: 2 = the same words (any
 // order), 1 = one is the other plus extra words, starting with the same first name or sharing
 // two or more words ("Alex" ~ "Alex Morgan"), 0 = no match.
-function matchScore(speaker, name) {
+export function matchScore(speaker, name) {
   const a = nameTokens(speaker);
   const b = nameTokens(name);
   if (!a.length || !b.length) return 0;

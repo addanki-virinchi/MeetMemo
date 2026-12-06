@@ -63,6 +63,8 @@ export const config = {
     // Live auto-answer. Defaults to AI_MODEL (Claude Haiku) so one variable switches both.
     liveModel: process.env.AI_LIVE_MODEL?.trim() || process.env.AI_MODEL?.trim() || 'claude-haiku-5-5',
     livePerWindow: Number(process.env.AI_LIVE_RATE_LIMIT_PER_10MIN || 60),
+    // Version 3 Cards tab: both background passes run on this model at high effort (spec: Haiku 5.5).
+    cardsModel: process.env.AI_CARDS_MODEL?.trim() || 'claude-haiku-5-5',
   },
 };
 

@@ -117,7 +117,23 @@
       if (!p) return;
       try { p.postMessage({ type: 'candidate', meeting: meetingInfo(code), candidate }); } catch { /* worker restarting; the question is dropped */ }
     },
+    // Version 3 Cards: every finished turn, with this tab's newest lines (some not saved yet).
+    // The worker (sync/cards-worker.js) decides whether Claude is on and runs the passes.
+    onTurn(turn) {
+      const code = meetingCode();
+      if (stopped || !code || code !== detectCode) return;
+      const p = getPort();
+      if (!p) return;
+      try { p.postMessage({ type: 'turn', meeting: meetingInfo(code), turn, lines: recentLines(TURN_LINES), userName: selfName || undefined }); } catch { /* worker restarting; the next turn catches up */ }
+    },
   }) || null;
+  const TURN_LINES = 120;
+  function recentLines(max = 600) {
+    return [...accepted.entries()]
+      .map(([sourceId, a]) => ({ sourceId, speaker: a.speaker, text: a.text, ts: a.ts }))
+      .sort((a, b) => a.ts - b.ts)
+      .slice(-max);
+  }
 
   function queue(m, { history = false } = {}) {
     if (!m || m.type === 'chat' || m.messageId == null) return; // in-meeting chat is not transcript
@@ -286,12 +302,7 @@
     },
     // The newest caption lines of this tab (oldest first), including ones not uploaded yet; used
     // as live context by the Claude tab's assistant actions (sync/assist-dock.js).
-    recentLines(max = 600) {
-      return [...accepted.entries()]
-        .map(([sourceId, a]) => ({ sourceId, speaker: a.speaker, text: a.text, ts: a.ts }))
-        .sort((a, b) => a.ts - b.ts)
-        .slice(-max);
-    },
+    recentLines,
     userName: () => selfName,
     // Hand every captured line to the durable queue (bounded wait); the Claude tab's
     // "Ask me anything" (sync/assist-dock.js) calls this so the answer sees the latest lines.

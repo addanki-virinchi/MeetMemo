@@ -1,0 +1,307 @@
+// Version 3 Cards tab — service-worker side (classic; loaded after sync/live-worker.js).
+//
+// Meeting tabs (sync/content.js + sync/live-detect.js) report every finished turn over the
+// "meetmemo-sync" port: { type: 'turn', meeting, turn, lines, userName }. For each meeting this
+// engine runs one background pass at a time on the backend (POST /v1/meetings/:id/ai/cards/pass:
+// the answer pass, plus the ask pass when it is due). A turn that arrives while a pass is running
+// is not lost: one more pass runs right after, with the newest lines. Results go to
+// chrome.storage.session, which the Cards tab (sync/cards-dock.js) watches over the
+// "meetmemo-cards" port; the tab also asks this worker to open, dismiss or mark cards seen.
+//
+// On/off: the existing Claude switch (local meetmemo_autoanswer:<uid>:<meetingId>, written by
+// sync/claude-dock.js) turns Cards on or off for one meeting. No entry = on.
+//
+// Storage:
+//   session meetmemo_cards:<uid>:<meetingId>  { uid, meetingId, cards: [ranked], warning, gateOpen,
+//                                              error, running, updatedAt, restored }
+(() => {
+  const CARDS_PREFIX = 'meetmemo_cards:';
+  const AA_PREFIX = 'meetmemo_autoanswer:';
+  const MAP_PREFIX = 'meetmemo_map:';
+  const PREFS_KEY = 'meetmemo_prefs';
+  const MIN_GAP_MS = 3000; // between two passes of one meeting
+  const TIMEOUT_MS = 240_000; // a sleeping host wakes in ~50 s; high effort thinks first
+  const MAX_LINES = 120;
+
+  const cardsKey = (uid, meetingId) => `${CARDS_PREFIX}${uid}:${meetingId}`;
+  const aaKey = (uid, meetingId) => `${AA_PREFIX}${uid}:${meetingId}`;
+  const fail = (code, message) => Object.assign(new Error(message || code), { code });
+
+  function createCardsEngine({
+    storage, sessionStorage, authority, sync, baseUrl, segmentDocId,
+    fetchImpl = (...a) => fetch(...a), now = () => Date.now(),
+    setTimer = (f, ms) => setTimeout(f, ms), log = console, minGapMs = MIN_GAP_MS,
+  }) {
+    const lanes = new Map(); // cardsKey -> { running, again, timer, lastRunAt, job }
+
+    async function call(uid, path, body, retried = false) {
+      const auth = await authority.getAuth(retried ? { forceRefresh: true } : undefined);
+      if (!auth) throw fail('signed_out');
+      if (auth.user.uid !== uid) throw fail('account_changed');
+      const res = await fetchImpl(`${baseUrl}${path}`, {
+        method: body ? 'POST' : 'GET',
+        headers: { Authorization: `Bearer ${auth.idToken}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+      if (res.status === 401 && !retried) return call(uid, path, body, true);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const code = res.status === 404 && (data.error === 'route_not_found' || (data.error === 'not_found' && !data.message)) ? 'route_not_found' : data.error || `http_${res.status}`;
+        throw fail(code, data.message);
+      }
+      return data;
+    }
+
+    async function getState(uid, meetingId) {
+      const k = cardsKey(uid, meetingId);
+      return (await sessionStorage.get(k))[k] || null;
+    }
+    async function patchState(uid, meetingId, patch) {
+      const k = cardsKey(uid, meetingId);
+      const prev = (await sessionStorage.get(k))[k] || { uid, meetingId, cards: [], warning: null, gateOpen: false };
+      const next = { ...prev, ...patch, uid, meetingId, updatedAt: now() };
+      await sessionStorage.set({ [k]: next });
+      return next;
+    }
+
+    async function isOn(uid, meetingId) {
+      const k = aaKey(uid, meetingId);
+      const aa = (await storage.get(k))[k];
+      return !aa || aa.on !== false;
+    }
+
+    async function toLines(lines, scheme) {
+      const out = [];
+      for (const l of (Array.isArray(lines) ? lines : []).slice(-MAX_LINES)) {
+        const text = String(l?.text || '').trim().slice(0, 4000);
+        if (!text || l.sourceId == null) continue;
+        out.push({ id: await segmentDocId(String(l.sourceId), scheme), ...(l.speaker ? { speaker: String(l.speaker).slice(0, 200) } : {}), ts: Math.max(0, Math.floor(Number(l.ts) || 0)), text });
+      }
+      return out;
+    }
+
+    async function commonBody(user, msg) {
+      const prefs = (await storage.get(PREFS_KEY))[PREFS_KEY] || {};
+      let timeZone;
+      try { timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { timeZone = undefined; }
+      return {
+        ...(msg.userName ? { userName: String(msg.userName).slice(0, 200) } : {}),
+        ...(user.displayName ? { accountName: String(user.displayName).slice(0, 200) } : {}),
+        ...(prefs.aiLanguage ? { answerLanguage: prefs.aiLanguage } : {}),
+        ...(timeZone ? { timeZone } : {}),
+      };
+    }
+
+    // ---- passes ----
+    async function onTurn({ tab, meeting, lines, userName }) {
+      const user = await authority.getUser();
+      if (!user || !tab) return null;
+      let mapping;
+      try { mapping = await sync.ensureMeeting(user.uid, tab, meeting); } catch { return null; }
+      if (!(await isOn(user.uid, mapping.meetingId))) return null;
+      const key = cardsKey(user.uid, mapping.meetingId);
+      let lane = lanes.get(key);
+      if (!lane) { lane = { running: false, again: false, timer: null, lastRunAt: 0, job: null }; lanes.set(key, lane); }
+      lane.job = { uid: user.uid, user, meetingId: mapping.meetingId, scheme: mapping.scheme, lines, userName, platform: meeting?.platform || null };
+      if (lane.running) { lane.again = true; return { key }; }
+      schedule(key, lane);
+      return { key };
+    }
+
+    function schedule(key, lane) {
+      if (lane.timer || lane.running) return;
+      const wait = Math.max(0, lane.lastRunAt + minGapMs - now());
+      lane.timer = setTimer(() => { lane.timer = null; run(key, lane); }, wait);
+    }
+
+    async function run(key, lane) {
+      const job = lane.job;
+      if (!job || lane.running) return;
+      lane.running = true;
+      lane.again = false;
+      lane.lastRunAt = now();
+      try {
+        if ((await authority.getUser())?.uid !== job.uid) return;
+        if (!(await isOn(job.uid, job.meetingId))) return;
+        await patchState(job.uid, job.meetingId, { running: true });
+        const body = { lines: await toLines(job.lines, job.scheme), ...(await commonBody(job.user, job)) };
+        const path = `/v1/meetings/${encodeURIComponent(job.meetingId)}/ai/cards/pass`;
+        let data;
+        try {
+          data = await call(job.uid, path, body);
+        } catch (err) {
+          // A server from before accountName/userName existed rejects unknown fields: ask again without.
+          if (err?.code !== 'invalid_request') throw err;
+          const { accountName, userName, ...older } = body;
+          data = await call(job.uid, path, older);
+        }
+        if ((await authority.getUser())?.uid !== job.uid) return;
+        if (data.busy) { lane.again = true; await patchState(job.uid, job.meetingId, { running: false }); return; }
+        await patchState(job.uid, job.meetingId, {
+          cards: data.cards || [], warning: data.warning || null, gateOpen: !!data.gateOpen, enabled: data.enabled !== false, error: null, running: false,
+        });
+      } catch (err) {
+        const code = err?.name === 'TimeoutError' ? 'timeout' : err instanceof TypeError ? 'network' : err?.code || 'failed';
+        if (code !== 'signed_out' && code !== 'account_changed') {
+          log.warn?.('[MeetMemo cards] pass failed:', code);
+          self.MeetMemoBugs?.report({ feature: 'ai', platform: job.platform || undefined, error: `${code}: ${err?.message || ''}`, description: `Claude cards pass failed (${code})` });
+          await patchState(job.uid, job.meetingId, { error: code, running: false }).catch(() => {});
+        }
+      } finally {
+        lane.running = false;
+        if (lane.again) schedule(key, lane);
+      }
+    }
+
+    // ---- tab requests ----
+    async function mappingFor(uid, tab, meeting) {
+      const k = `${MAP_PREFIX}${uid}:${tab}`;
+      const m = (await storage.get(k))[k];
+      if (m?.meetingId) return m;
+      return meeting?.sessionId ? sync.ensureMeeting(uid, tab, meeting) : null;
+    }
+
+    // What the Cards tab shows. Restores saved cards from the backend once per meeting (a new
+    // browser session, or the panel opened after cards were made elsewhere).
+    async function view(tab, meeting) {
+      const user = await authority.getUser();
+      if (!user) return { signedIn: false };
+      const k = `${MAP_PREFIX}${user.uid}:${tab}`;
+      const mapping = (await storage.get(k))[k];
+      if (!mapping?.meetingId) return { signedIn: true, on: true, cards: [], meetingId: null };
+      const on = await isOn(user.uid, mapping.meetingId);
+      let st = await getState(user.uid, mapping.meetingId);
+      if (!st?.restored) {
+        st = await patchState(user.uid, mapping.meetingId, { restored: true });
+        call(user.uid, `/v1/meetings/${encodeURIComponent(mapping.meetingId)}/ai/cards`).then(async (data) => {
+          const cur = await getState(user.uid, mapping.meetingId);
+          if (!cur?.cards?.length && data.cards?.length) await patchState(user.uid, mapping.meetingId, { cards: data.cards, warning: data.warning || null, gateOpen: !!data.gateOpen });
+          else if (data.enabled === false) await patchState(user.uid, mapping.meetingId, { enabled: false });
+        }).catch((err) => { if (err?.code === 'route_not_found') patchState(user.uid, mapping.meetingId, { error: 'route_not_found' }).catch(() => {}); });
+      }
+      return {
+        signedIn: true, on, meetingId: mapping.meetingId,
+        cards: st.cards || [], warning: st.warning || null, gateOpen: !!st.gateOpen,
+        enabled: st.enabled !== false, error: st.error || null, running: !!st.running,
+      };
+    }
+
+    // Writes (or returns) the card's spoken line, and keeps the stored list in step.
+    async function open({ tab, meeting, cardId, lines, userName }) {
+      const user = await authority.getUser();
+      if (!user) throw fail('signed_out');
+      const mapping = await mappingFor(user.uid, tab, meeting);
+      if (!mapping?.meetingId) throw fail('no_meeting');
+      const body = { lines: await toLines(lines, mapping.scheme), ...(await commonBody(user, { userName })) };
+      const data = await call(user.uid, `/v1/meetings/${encodeURIComponent(mapping.meetingId)}/ai/cards/${encodeURIComponent(cardId)}/open`, body);
+      const st = await getState(user.uid, mapping.meetingId);
+      if (st?.cards) await patchState(user.uid, mapping.meetingId, { cards: st.cards.map((c) => (c.id === cardId ? { ...c, ...data.card, rank: c.rank, points: c.points } : c)) });
+      return data.card;
+    }
+
+    async function dismiss({ tab, meeting, cardId }) {
+      const user = await authority.getUser();
+      if (!user) throw fail('signed_out');
+      const mapping = await mappingFor(user.uid, tab, meeting);
+      if (!mapping?.meetingId) throw fail('no_meeting');
+      const st = await getState(user.uid, mapping.meetingId);
+      if (st?.cards) await patchState(user.uid, mapping.meetingId, { cards: st.cards.filter((c) => c.id !== cardId) });
+      await call(user.uid, `/v1/meetings/${encodeURIComponent(mapping.meetingId)}/ai/cards/${encodeURIComponent(cardId)}/dismiss`, {});
+      return true;
+    }
+
+    async function seen({ tab, meeting, ids }) {
+      const user = await authority.getUser();
+      const list = (Array.isArray(ids) ? ids : []).filter((x) => typeof x === 'string').slice(0, 200);
+      if (!user || !list.length) return false;
+      const mapping = await mappingFor(user.uid, tab, meeting);
+      if (!mapping?.meetingId) return false;
+      const st = await getState(user.uid, mapping.meetingId);
+      if (st?.cards) await patchState(user.uid, mapping.meetingId, { cards: st.cards.map((c) => (list.includes(c.id) ? { ...c, seen: true } : c)) });
+      await call(user.uid, `/v1/meetings/${encodeURIComponent(mapping.meetingId)}/ai/cards/seen`, { ids: list });
+      return true;
+    }
+
+    function onAccount(user) {
+      for (const key of [...lanes.keys()]) if (!user || !key.startsWith(`${CARDS_PREFIX}${user.uid}:`)) lanes.delete(key);
+    }
+
+    return { onTurn, view, open, dismiss, seen, onAccount, _lanes: lanes };
+  }
+
+  self.MeetMemoCards = { createCardsEngine, cardsKey, CARDS_PREFIX };
+
+  // ---- wiring (skipped by tests that load this file with MEETMEMO_SYNC_NO_AUTOSTART) ----
+  if (self.MEETMEMO_SYNC_NO_AUTOSTART || !self.chrome?.runtime?.onConnect || !self.MeetMemoSync) return;
+  const { authority, engine: sync } = self.MeetMemoSync;
+  const cards = createCardsEngine({
+    storage: chrome.storage.local,
+    sessionStorage: chrome.storage.session,
+    authority,
+    sync,
+    baseUrl: self.MEETMEMO_CONFIG.apiBaseUrl,
+    segmentDocId: self.MeetMemoSegmentId.segmentDocId,
+  });
+  self.MeetMemoSync.cards = cards;
+
+  // Turns from meeting tabs (the same port transcript lines use).
+  chrome.runtime.onConnect.addListener((port) => {
+    if (port.name !== 'meetmemo-sync' || port.sender?.id !== chrome.runtime.id) return;
+    port.onMessage.addListener((msg) => {
+      if (msg?.type !== 'turn' || !msg.meeting?.sessionId) return;
+      cards.onTurn({ tab: String(msg.meeting.sessionId), meeting: msg.meeting, lines: msg.lines, userName: msg.userName })
+        .catch((err) => console.warn('[MeetMemo cards] turn dropped:', err?.message));
+    });
+  });
+
+  // The Cards tab: watches its meeting and sends open / dismiss / seen.
+  const docks = new Set(); // { port, tab, meeting }
+  let pushTimer = null;
+  async function push(d) {
+    if (!d.tab) return;
+    try {
+      const state = await cards.view(d.tab, d.meeting);
+      if (docks.has(d)) d.port.postMessage({ type: 'state', ...state });
+    } catch (err) {
+      if (docks.has(d)) console.warn('[MeetMemo cards] panel update failed:', err?.message);
+    }
+  }
+  const pushAll = () => {
+    if (pushTimer || !docks.size) return;
+    pushTimer = setTimeout(() => { pushTimer = null; docks.forEach(push); }, 120);
+  };
+  chrome.runtime.onConnect.addListener((port) => {
+    if (port.name !== 'meetmemo-cards' || port.sender?.id !== chrome.runtime.id) return;
+    const d = { port, tab: null, meeting: null };
+    docks.add(d);
+    port.onDisconnect.addListener(() => docks.delete(d));
+    port.onMessage.addListener(async (msg) => {
+      if (msg?.type === 'watch' && msg.meeting?.sessionId) {
+        d.tab = String(msg.meeting.sessionId);
+        d.meeting = msg.meeting;
+        await push(d);
+        return;
+      }
+      if (!d.tab || !['open', 'dismiss', 'seen'].includes(msg?.type)) return;
+      let reply;
+      try {
+        const args = { tab: d.tab, meeting: d.meeting, cardId: String(msg.cardId || ''), lines: msg.lines, userName: msg.userName, ids: msg.ids };
+        const data = msg.type === 'open' ? await cards.open(args) : msg.type === 'dismiss' ? await cards.dismiss(args) : await cards.seen(args);
+        reply = { type: 'result', reqId: msg.reqId, ok: true, data };
+      } catch (err) {
+        const code = err?.name === 'TimeoutError' ? 'timeout' : err instanceof TypeError ? 'network' : err?.code || 'failed';
+        reply = { type: 'result', reqId: msg.reqId, ok: false, error: { code, message: err?.message || '' } };
+        if (msg.type === 'open' && code !== 'signed_out') {
+          self.MeetMemoBugs?.report({ feature: 'ai', platform: d.meeting?.platform || undefined, error: `${code}: ${err?.message || ''}`, description: `Claude card open failed (${code})` });
+        }
+      }
+      if (msg.reqId && docks.has(d)) { try { port.postMessage(reply); } catch { /* the tab went away */ } }
+    });
+  });
+  const WATCH = [CARDS_PREFIX, AA_PREFIX, MAP_PREFIX];
+  chrome.storage.onChanged.addListener((changes) => {
+    if (Object.keys(changes).some((k) => WATCH.some((p) => k.startsWith(p)))) pushAll();
+  });
+  authority.onChange((user) => { cards.onAccount(user); pushAll(); });
+})();

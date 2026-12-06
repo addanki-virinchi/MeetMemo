@@ -16,6 +16,7 @@ import {
 } from '../ai/recap.js';
 import { createLiveRouter } from './aiLiveRouter.js';
 import { createAssistRouter } from './aiAssistRouter.js';
+import { createCardsRouter } from './aiCardsRouter.js';
 
 // Ask Meet Memo: questions about one meeting (and writing requests such as "a summary I can
 // share with my team"), answered by Claude from that meeting's saved transcript, with a
@@ -62,12 +63,15 @@ export function createAiRouter({
   questionsPerWindow = 20, windowMs = 10 * 60_000, now = () => Date.now(),
   liveModel = model, livePerWindow = 60, liveOptions = {},
   assistModel = model, assistPerWindow = 40, assistOptions = {},
+  cardsModel = model, cardsPerWindow = 240, cardsOptions = {},
 }) {
   const router = Router({ mergeParams: true });
   // Live auto-answer (aiLiveRouter.js): /v1/meetings/:id/ai/live
   router.use('/live', createLiveRouter({ db, FieldValue, anthropic, model: liveModel, perWindow: livePerWindow, windowMs, now, ...liveOptions }));
   // In-meeting assistant actions (aiAssistRouter.js): /v1/meetings/:id/ai/assist
   router.use('/assist', createAssistRouter({ db, anthropic, model: assistModel, perWindow: assistPerWindow, windowMs, ...assistOptions }));
+  // Version 3 Cards tab (aiCardsRouter.js): /v1/meetings/:id/ai/cards
+  router.use('/cards', createCardsRouter({ db, FieldPath, anthropic, model: cardsModel, perWindow: cardsPerWindow, windowMs, now, ...cardsOptions }));
   const meetings = db.collection('meetings');
   const feature = FEATURES.qa;
 

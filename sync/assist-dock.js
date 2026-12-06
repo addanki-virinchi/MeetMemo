@@ -602,10 +602,10 @@
 
     // Auto: Claude answers questions as they are asked (the switch is sync/claude-dock.js's).
     const auto = el('span', 'auto');
-    auto.title = 'Auto-answer: Claude answers questions as they are asked in this meeting';
+    auto.title = 'Cards: Claude keeps track of what the client said and what is still open (Cards tab). This switch turns it on or off for this meeting.';
     const toggleHost = el('span');
     toggleHost.setAttribute('data-compact', '');
-    auto.append(toggleHost, el('span', '', 'Auto'));
+    auto.append(toggleHost, el('span', '', 'Cards'));
 
     bar.append(scope.wrap, el('span', 'divider'), docsBtn, behBtn, picker.wrap, auto);
 
