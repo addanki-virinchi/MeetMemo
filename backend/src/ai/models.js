@@ -8,9 +8,10 @@ import { z } from 'zod';
 //   Haiku 5.5   effort low/medium/high; thinking can be disabled (at effort high or below)
 //   Sonnet 5.5  effort low/medium/high; { type: 'disabled' } is a 400,
 //               { type: 'between_tools' } turns it off (high or below)
-//   Opus 5.5    no longer offered (see RETIRED_MODELS); the rules stay in applyModelChoice
-//               so AI_MODEL / AI_LIVE_MODEL on the server can still name it.
-export const MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5'];
+//   Opus 5.5    effort low/medium/high (its API default is medium: always sent explicitly);
+//               thinking can't be turned off at any effort ({ type: 'disabled' } is a 400),
+//               so `thinking` is left out and it thinks adaptively
+export const MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'];
 export const EFFORTS = ['low', 'medium', 'high'];
 
 // Defaults when the user has not picked anything: Haiku 5.5 at low effort (fastest and cheapest)
@@ -20,8 +21,9 @@ export const DEFAULT_MODEL = 'claude-haiku-5-5';
 export const DEFAULT_EFFORT = 'low';
 
 // Models an older extension build may still send. They are accepted and replaced by the server's
-// default, so a user who once picked Opus keeps getting answers instead of a 400.
-export const RETIRED_MODELS = ['claude-opus-5-5'];
+// default, so a user who once picked one keeps getting answers instead of a 400. (Opus 5.5 was
+// retired here once and is offered again since 2026-12-08.)
+export const RETIRED_MODELS = [];
 
 export const modelField = z.enum([...MODELS, ...RETIRED_MODELS]).optional()
   .transform((m) => (RETIRED_MODELS.includes(m) ? undefined : m));

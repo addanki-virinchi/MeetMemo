@@ -37,17 +37,19 @@ test('V2-EXT-01: Ask in the meeting panel returns the calculations with the answ
   assert.deepEqual(JSON.parse(JSON.stringify(r.calcs)), [calc]); // the worker runs in another VM realm
 });
 
-test('V2-EXT-02: only Haiku and Sonnet are sent; an old Opus choice falls back to the server default', async () => {
-  const bodies = [];
-  const e = engine({ aiModel: 'claude-opus-5-5', aiEffort: 'high' }, async (url, opts) => {
-    bodies.push(JSON.parse(opts.body));
-    return sseResponse(['event: delta\ndata: {"text":"ok"}\n\nevent: done\ndata: {"status":"complete"}\n\n']);
-  });
-  await e.ask({ meeting: { sessionId: 's1' }, question: 'q' });
-  assert.equal(bodies[0].model, undefined);
-  assert.equal(bodies[0].effort, 'high');
-  for (const f of ['sync/assist-worker.js', 'sync/live-worker.js', 'ai/askPanel.js', 'sync/assist-dock.js', 'settings.js', 'settings.html']) {
-    assert.doesNotMatch(read(f), /claude-opus/, `${f} no longer offers Opus`);
+test('V2-EXT-02: Haiku, Sonnet and Opus 5.5 are sent; an unknown model falls back to the server default', async () => {
+  for (const [model, sent] of [['claude-opus-5-5', 'claude-opus-5-5'], ['claude-made-up-9', undefined]]) {
+    const bodies = [];
+    const e = engine({ aiModel: model, aiEffort: 'high' }, async (url, opts) => {
+      bodies.push(JSON.parse(opts.body));
+      return sseResponse(['event: delta\ndata: {"text":"ok"}\n\nevent: done\ndata: {"status":"complete"}\n\n']);
+    });
+    await e.ask({ meeting: { sessionId: 's1' }, question: 'q' });
+    assert.equal(bodies[0].model, sent, model);
+    assert.equal(bodies[0].effort, 'high');
+  }
+  for (const f of ['sync/assist-worker.js', 'sync/live-worker.js', 'ai/askPanel.js', 'ai/recapPanel.js', 'sync/assist-dock.js', 'settings.js', 'settings.html']) {
+    assert.match(read(f), /claude-opus-5-5/, `${f} offers Opus 5.5`);
   }
 });
 
@@ -58,7 +60,9 @@ test('V2-EXT-03: the model picker stays in the Claude tab and Settings has plain
   assert.match(html, /id="ai-effort"[\s\S]*low[\s\S]*medium[\s\S]*high/);
   const dock = read('sync/assist-dock.js');
   assert.match(dock, /'chip pick'/);
-  assert.match(dock, /docsBtn, behBtn, picker\.wrap, auto/);
+  assert.match(dock, /tools\.append\(behBtn, picker\.wrap\)/, 'My instructions and the model picker sit together');
+  assert.match(dock, /docsBtn, tools, auto/);
+  assert.match(dock, /flex-wrap: nowrap/, 'the controls row never wraps');
 });
 
 test('V2-EXT-04: recap client calls and plain-text copy', async () => {

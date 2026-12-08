@@ -71,7 +71,7 @@
         // account name is how the backend tells the user's lines from the client's.
         ...(user.displayName ? { accountName: String(user.displayName).slice(0, 200) } : {}),
         ...(prefs.aiLanguage ? { answerLanguage: prefs.aiLanguage } : {}),
-        ...(['claude-haiku-5-5', 'claude-sonnet-5-5'].includes(prefs.aiModel) ? { model: prefs.aiModel } : {}),
+        ...(['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'].includes(prefs.aiModel) ? { model: prefs.aiModel } : {}),
         ...(['low', 'medium', 'high'].includes(prefs.aiEffort) ? { effort: prefs.aiEffort } : {}),
         ...(timeZone ? { timeZone } : {}),
       };
@@ -109,7 +109,7 @@
         question,
         ...(typeof msg.threadId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(msg.threadId) ? { threadId: msg.threadId } : {}),
         ...(prefs.aiLanguage ? { answerLanguage: prefs.aiLanguage } : {}),
-        ...(['claude-haiku-5-5', 'claude-sonnet-5-5'].includes(prefs.aiModel) ? { model: prefs.aiModel } : {}),
+        ...(['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'].includes(prefs.aiModel) ? { model: prefs.aiModel } : {}),
         ...(['low', 'medium', 'high'].includes(prefs.aiEffort) ? { effort: prefs.aiEffort } : {}),
         ...(timeZone ? { timeZone } : {}),
       };

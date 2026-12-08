@@ -23,7 +23,9 @@
 //                   short lines don't count); "So far: N of 3" once a pass has counted
 //       processing  a pass is reading the conversation (gate open, no outcome yet)
 //       none        a pass completed and found nothing to answer or ask
-//       error       the last pass failed (the existing error line, with the reason)
+//   A failed pass or a failed tap never shows an error: the list keeps the cards that were made,
+//   and the next client turn catches up. Only a setup problem (no Claude on the server, an old
+//   server without the cards route) shows, as a plain grey note (data-status "setup").
 //   There is no check of who the documents were prepared for: a warning saved by an older version
 //   is ignored.
 (() => {
@@ -35,19 +37,10 @@
     answer: { label: 'Answer', bg: 'rgba(138,180,255,.16)', fg: '#8ab4ff' },
     ask: { label: 'Ask', bg: 'rgba(102,221,149,.14)', fg: '#66dd95' },
   };
+  // Setup problems: the only messages the tab shows (as a grey note, never as an error).
   const ERRORS = {
     route_not_found: 'This MeetMemo server is out of date. Deploy the latest backend to get cards.',
     ai_unavailable: "Claude isn't set up on the MeetMemo server.",
-    ai_rate_limited: 'Many requests in a short time, so cards paused for a few minutes.',
-    ai_busy: 'Claude is busy. Cards will catch up on the next turn.',
-    ai_timeout: 'Claude took too long. Cards will catch up on the next turn.',
-    ai_failed: "Claude couldn't read the conversation this time. Cards will catch up on the next turn.",
-    ai_declined: "Claude declined to make cards from this part of the call.",
-    empty_answer: "Claude returned nothing usable this time. Cards will catch up on the next turn.",
-    network: "Can't reach the MeetMemo server. If it was idle it can take up to a minute to wake up.",
-    timeout: 'The MeetMemo server took too long. Cards will catch up on the next turn.',
-    not_found: 'This meeting is no longer in your account.',
-    card_not_found: 'This card is gone. It may have been replaced.',
   };
 
   const CSS = `
@@ -66,7 +59,6 @@
     .wrap { display: flex; flex-direction: column; gap: 8px; padding: 6px 0 8px; }
     .empty { margin: 16px 4px; color: var(--t2); font-size: 14px; line-height: 1.5; }
     .note { margin: 0 4px; color: var(--t3); font-size: 12px; }
-    .error { margin: 0 4px; color: var(--danger); font-size: 12.5px; }
     .card { background: var(--s1); border: 1px solid var(--b2); border-radius: 14px; overflow: hidden;
       transition: border-color .12s; }
     .card.open { border-color: rgba(102,221,149,.45); }
@@ -118,7 +110,6 @@
   let order = []; // card ids in the order last shown
   const nodes = new Map(); // card id -> { sig, node }: reused so the list does not jump
   const opening = new Set(); // card ids whose spoken line is being written
-  const openErrors = new Map(); // card id -> error code
   const spoken = new Map(); // card id -> { say, ask } (kept even if the card leaves the list)
   const gone = new Set(); // dismissed here
   const seenSent = new Set();
@@ -176,7 +167,6 @@
     if (expanded === card.id) { expanded = null; expandedCard = null; render(); return; }
     expanded = card.id;
     expandedCard = copy(card);
-    openErrors.delete(card.id);
     render();
     if (spoken.has(card.id) || opening.has(card.id)) return;
     opening.add(card.id);
@@ -187,8 +177,17 @@
       userName: self.MEETMEMO_SYNC?.userName?.() || undefined,
     });
     opening.delete(card.id);
-    if (r.ok && r.data?.spoken) spoken.set(card.id, words(r.data.spoken));
-    else openErrors.set(card.id, r.error?.code || 'failed');
+    let ok = r.ok && r.data?.spoken;
+    if (!ok && r.error?.code !== 'reload' && expanded === card.id) {
+      // One quiet retry; a second failure just folds the card again, with no error shown.
+      opening.add(card.id);
+      render();
+      const again = await request({ type: 'open', cardId: card.id, lines: self.MEETMEMO_SYNC?.recentLines?.(120) || [], userName: self.MEETMEMO_SYNC?.userName?.() || undefined });
+      opening.delete(card.id);
+      ok = again.ok && again.data?.spoken;
+      if (ok) spoken.set(card.id, words(again.data.spoken));
+    } else if (ok) spoken.set(card.id, words(r.data.spoken));
+    if (!ok && expanded === card.id) { expanded = null; expandedCard = null; }
     render();
   }
 
@@ -211,7 +210,7 @@
   // A card element is rebuilt only when what it shows changed.
   function cardNode(c, latest) {
     const sig = JSON.stringify([c.kind, c.text, c.question || '', c.mentions || 1, latest, expanded === c.id,
-      opening.has(c.id), spoken.get(c.id) || null, openErrors.get(c.id) || null]);
+      opening.has(c.id), spoken.get(c.id) || null]);
     const had = nodes.get(c.id);
     if (had && had.sig === sig) return had.node;
     const node = renderCard(c, latest);
@@ -249,9 +248,6 @@
         if (said.ask) note('then', 'Then ask ', said.ask);
         if (said.why) note('why', 'Why ask ', said.why);
         if (said.listenFor) note('why', 'Listen for ', said.listenFor);
-      } else if (openErrors.has(c.id)) {
-        const code = openErrors.get(c.id);
-        body.append(el('div', 'error', code === 'reload' ? 'MeetMemo was updated. Refresh this page to use cards.' : ERRORS[code] || "Couldn't write this one. Tap the card again."));
       }
       const acts = el('div', 'acts');
       if (said) {
@@ -286,14 +282,10 @@
       wrap.replaceChildren(...parts);
       return [];
     }
-    const problem = state.enabled === false ? ERRORS.ai_unavailable
-      : state.error ? ERRORS[state.error] || 'Cards could not update. They will catch up on the next turn.' : null;
-    if (problem) {
-      const p = el('p', 'error', problem);
-      p.setAttribute('role', 'alert');
-      if (state.error) p.setAttribute('data-status', 'error');
-      parts.push(p);
-    }
+    // Only a setup problem is mentioned, quietly. A pass that failed is not: the list stays as it was.
+    const setup = state.enabled === false || state.error === 'ai_unavailable' ? ERRORS.ai_unavailable
+      : state.error === 'route_not_found' ? ERRORS.route_not_found : null;
+    if (setup) { const p = el('p', 'note', setup); p.setAttribute('data-status', 'setup'); parts.push(p); }
 
     const live = fresh();
     const latest = new Map(live.map((c) => [c.id, c]));
@@ -304,18 +296,17 @@
     } else if (expanded && latest.has(expanded)) expandedCard = copy(latest.get(expanded));
     order = shown.map((c) => c.id);
     for (const id of [...nodes.keys()]) if (!order.includes(id)) nodes.delete(id);
-    if (!shown.length) parts.push(...emptyStatus(!!problem));
+    if (!shown.length && !setup) parts.push(...emptyStatus());
     for (const c of shown) parts.push(cardNode(c, latest.has(c.id)));
     reconcile(wrap, parts);
     return shown.map((c) => c.id).filter((id) => latest.has(id));
   }
 
-  // Why the list is empty. With a failed pass the error line above is the status.
-  function emptyStatus(failed) {
+  // Why the list is empty (a failed pass changes nothing here: the last good outcome stands).
+  function emptyStatus() {
     const status = (cls, kind, text) => { const p = el('p', cls, text); p.setAttribute('data-status', kind); return p; };
     const needed = state.needed || 3;
     const last = state.lastPass || null;
-    if (failed) return state.running ? [el('p', 'note', 'Trying again…')] : [];
     if (state.gateOpen && last?.outcome === 'complete' && !state.running) {
       return [status('empty', 'none', 'No cards right now. Claude read the conversation and found nothing to answer or ask yet. New cards appear as the client talks.')];
     }

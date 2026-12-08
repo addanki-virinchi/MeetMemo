@@ -11,7 +11,7 @@
 const F = globalThis.MeetMemoFormat; // ui/format.js (classic script on the page)
 const $ = (id) => document.getElementById(id);
 
-const MODEL_NAMES = { 'claude-haiku-5-5': 'Haiku 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5' };
+const MODEL_NAMES = { 'claude-haiku-5-5': 'Haiku 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-opus-5-5': 'Opus 5.5' };
 const ERRORS = {
   ai_unavailable: "Claude isn't set up on the MeetMemo server right now.",
   ai_busy: 'Claude is busy right now. Try again in a minute.',
@@ -150,7 +150,7 @@ export function createRecapPanel({ api, meetingId, lookup, onCite }) {
       const prefs = await F.getPrefs();
       const r = await api.generateRecap(meetingId, {
         ...(prefs.aiLanguage ? { answerLanguage: prefs.aiLanguage } : {}),
-        ...(['claude-haiku-5-5', 'claude-sonnet-5-5'].includes(prefs.aiModel) ? { model: prefs.aiModel } : {}),
+        ...(['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'].includes(prefs.aiModel) ? { model: prefs.aiModel } : {}),
         ...(['low', 'medium', 'high'].includes(prefs.aiEffort) ? { effort: prefs.aiEffort } : {}),
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       }, { expectUid: user.uid });

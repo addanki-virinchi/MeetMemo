@@ -423,11 +423,19 @@ test('CARDS-UI-03: count while closed; new cards appear in the open list with no
   assert.equal(badge.hidden, false);
 });
 
-test('CARDS-UI-04: an empty tab says why: waiting for substance, reading the conversation, nothing to act on, or the error; no old warning', async () => {
+test('CARDS-UI-04: an empty tab says why (waiting, reading, nothing to act on); failed passes and taps show no error; setup problems are a grey note; no old warning', async () => {
   const browser = createBrowser();
   const dom = fakeDom();
   let workerPort = null;
-  browser.connectListeners.add((p) => { if (p.name === 'meetmemo-cards') workerPort = p; });
+  const opens = [];
+  browser.connectListeners.add((p) => {
+    if (p.name !== 'meetmemo-cards') return;
+    workerPort = p;
+    p.onMessage.addListener((m) => {
+      if (m.type === 'open') { opens.push(m); p.postMessage({ type: 'result', reqId: m.reqId, ok: false, error: { code: 'ai_failed' } }); }
+      else if (m.reqId) p.postMessage({ type: 'result', reqId: m.reqId, ok: true, data: true });
+    });
+  });
   runClassic(['sync/cards-dock.js'], {
     chrome: browser.chromeFor({ url: 'https://meet.google.com/abc-defg-hij' }),
     document: dom.document,
@@ -461,15 +469,31 @@ test('CARDS-UI-04: an empty tab says why: waiting for substance, reading the con
   const none = text();
   assert.match(none, /No cards right now\. Claude read the conversation and found nothing to answer or ask yet/);
 
-  // The pass failed: the error line, not the "nothing to act on" status.
+  // The pass failed: no error is shown; the last good outcome stands.
   await push({ gateOpen: true, running: false, lastPass: { outcome: 'complete', substance: 3 }, error: 'ai_failed' });
-  assert.deepEqual(statuses(), ['error']);
-  assert.match(text(), /Claude couldn't read the conversation this time/);
-  assert.doesNotMatch(text(), /No cards right now/);
-  assert.notEqual(text(), none);
+  assert.deepEqual(statuses(), ['none']);
+  assert.equal(text(), none);
+  assert.equal(list.shadowRoot.querySelector('.error'), null, 'no red error line');
+
+  // A setup problem is a plain grey note.
+  await push({ gateOpen: true, running: false, lastPass: { outcome: 'complete', substance: 3 }, error: 'route_not_found' });
+  assert.deepEqual(statuses(), ['setup']);
+  assert.equal(list.shadowRoot.querySelector('.note').getAttribute('data-status'), 'setup');
 
   // Cards hide every status line.
   await push({ gateOpen: true, lastPass: { outcome: 'complete', substance: 4 }, cards: [{ id: 'k1', kind: 'answer', type: 'worry', text: 'Downtime during the switch', mentions: 1, status: 'open' }] });
   assert.deepEqual(statuses(), [], 'a new card shows at once, with no status line');
   assert.match(text(), /Downtime during the switch/);
+
+  // Cards stay when a later pass fails, with no error.
+  await push({ gateOpen: true, error: 'ai_timeout', cards: [{ id: 'k1', kind: 'answer', type: 'worry', text: 'Downtime during the switch', mentions: 1, status: 'open' }] });
+  assert.match(text(), /Downtime during the switch/);
+  assert.equal(list.shadowRoot.querySelector('.error'), null);
+
+  // A tap that fails is retried once, then the card folds again: no error message.
+  list.shadowRoot.querySelectorAllByClass('row')[0].click();
+  await wait();
+  assert.equal(opens.length, 2, 'one quiet retry');
+  assert.equal(list.shadowRoot.querySelector('.body'), null, 'the card folded again');
+  assert.equal(list.shadowRoot.querySelector('.error'), null);
 });

@@ -57,6 +57,7 @@
   const MODELS = [
     { id: 'claude-haiku-5-5', name: 'Haiku 5.5', hint: 'Fastest answers, lowest cost' },
     { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5', hint: 'Balanced speed and depth' },
+    { id: 'claude-opus-5-5', name: 'Opus 5.5', hint: 'Most capable, slowest' },
   ];
   const EFFORTS = [
     { id: 'low', name: 'Low' },
@@ -108,11 +109,17 @@
     svg { display: block; flex: none; }
 
     /* ---- controls row (stays visible while the area scrolls) ---- */
-    .bar { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+    /* One row that never wraps: only the meeting label and the documents chip give up width, so the
+       AI behaviour chip and the model picker always sit side by side in the same place. */
+    :host { container-type: inline-size; }
+    .bar { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: nowrap; align-items: center; gap: 6px;
       min-height: 44px; margin: 0 -2px; padding: 6px 2px; background: var(--bg); }
     .menuwrap { position: relative; display: flex; min-width: 0; }
-    .scope { display: flex; align-items: center; gap: 4px; height: 32px; padding: 0 6px; border: 0; border-radius: 8px;
+    .scopewrap { flex: 0 1 auto; }
+    .scope { display: flex; align-items: center; gap: 4px; min-width: 0; height: 32px; padding: 0 6px; border: 0; border-radius: 8px;
       background: none; color: var(--t1); font-weight: 600; font-size: 14px; white-space: nowrap; cursor: pointer; }
+    .scope span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .tools { display: flex; flex: none; align-items: center; gap: 6px; }
     .scope:hover { background: var(--s2); }
     .scope .chev { color: var(--t2); }
     .divider { width: 1px; height: 20px; background: var(--b2); flex: none; margin: 0; }
@@ -120,21 +127,24 @@
       border: 1px solid var(--b2); border-radius: 10px; background: var(--s2); color: var(--t1);
       font-size: 12px; white-space: nowrap; cursor: pointer; transition: background .12s, border-color .12s; }
     .chip:hover { background: var(--s3); }
-    .chip span { overflow: visible; }
+    .chip span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
     .chip svg { width: 14px; height: 14px; color: var(--t2); }
-    .docs { flex: 0 1 auto; }
+    .docs { flex: 0 1 auto; min-width: 34px; }
+    @container (max-width: 400px) { .docs { padding: 0 9px; } .docs span { display: none; } }
     /* AI behaviour instructions: icon-only chip, green while the user's instructions are on. */
     .beh { justify-content: center; width: 32px; padding: 0; }
     .beh.on { border-color: var(--g); background: color-mix(in srgb, var(--g) 12%, var(--s2)); }
     .beh.on svg { color: var(--g); }
-    .pick b { font-weight: 600; }
+    .pick { flex: none; }
+    /* Fixed width for the model name, so switching Haiku / Sonnet / Opus never moves anything. */
+    .pick b { display: inline-block; width: 9.5ch; font-weight: 600; text-align: left; overflow: hidden; text-overflow: ellipsis; }
     .pick .spark { color: var(--claude); font-size: 15px; line-height: 1; }
     .chev { width: 12px; height: 12px; color: var(--t3); transition: transform .12s; }
     [aria-expanded="true"] > .chev { transform: rotate(180deg); }
-    .auto { display: flex; align-items: center; gap: 6px; height: 32px; margin-inline-start: auto; padding: 0 2px;
+    .auto { display: flex; flex: none; align-items: center; gap: 6px; height: 32px; margin-inline-start: auto; padding: 0 2px;
       color: var(--t2); font-size: 12px; white-space: nowrap; }
     /* Menus open to the right of their trigger; placeMenu() keeps them whole inside the panel. */
-    .menu { position: absolute; z-index: 4; top: calc(100% + 6px); left: 0; width: max-content; min-width: 230px; max-width: 300px;
+    .menu { position: fixed; z-index: 2147483000; top: 0; left: 0; width: max-content; min-width: 230px; max-width: 300px;
       padding: 6px; background: #2a2c31; border: 1px solid var(--b2); border-radius: 12px; box-shadow: 0 14px 32px rgba(0,0,0,.55); }
     .menu h3 { margin: 4px 8px; color: var(--t3); font-size: 11.5px; font-weight: 500; }
     .opt { display: grid; grid-template-columns: 1fr 16px; align-items: center; width: 100%; padding: 7px 8px;
@@ -517,22 +527,31 @@
     return { ...box, left: Math.max(box.left, h.left), right: Math.min(box.right, h.right) };
   }
 
-  // Opens a menu to the right of its trigger, then nudges it left only as far as needed to keep it
-  // whole inside the panel, and caps its height to the visible area (it scrolls inside).
+  // Menus are placed with position: fixed just under their trigger, opening to the right, so no
+  // scrolling or clipping box inside the panel can cut them off or push them down. If an ancestor
+  // has a transform, `fixed` is measured from it instead of the viewport: the first measurement
+  // finds that offset and the placement corrects for it. Horizontally the menu stays inside the
+  // assistant (moved left only as far as needed); a short window makes it scroll inside.
   const EDGE = 6;
-  function placeMenu(menu) {
-    Object.assign(menu.style, { left: '0px', right: 'auto', maxWidth: '', minWidth: '', maxHeight: '', overflowY: '' });
+  function placeMenu(menu, trigger) {
+    Object.assign(menu.style, { position: 'fixed', left: '0px', top: '0px', right: 'auto', maxWidth: '', minWidth: '', maxHeight: '', overflowY: '' });
     const host = menu.getRootNode?.()?.host;
-    if (!host?.getBoundingClientRect) return;
-    const box = clipBox(host);
-    const room = box.right - box.left - EDGE * 2;
+    if (!host?.getBoundingClientRect || !trigger?.getBoundingClientRect) return;
+    const origin = menu.getBoundingClientRect(); // where (0, 0) really is
+    const transformed = Math.abs(origin.left) > 0.5 || Math.abs(origin.top) > 0.5;
+    const panel = host.getBoundingClientRect();
+    const left = Math.max(0, panel.left) + EDGE;
+    const right = Math.min(innerWidth, panel.right) - EDGE;
+    const room = right - left;
     if (room > 0) { menu.style.maxWidth = `${Math.min(300, room)}px`; menu.style.minWidth = `${Math.min(230, room)}px`; }
+    const t = trigger.getBoundingClientRect();
     const r = menu.getBoundingClientRect();
-    let shift = Math.min(0, box.right - EDGE - r.right); // past the right edge: move left
-    shift = Math.max(shift, box.left + EDGE - r.left); // never past the left edge
-    menu.style.left = `${Math.round(shift)}px`;
-    const tall = box.bottom - EDGE - r.top;
-    if (tall > 120 && r.height > tall) { menu.style.maxHeight = `${Math.floor(tall)}px`; menu.style.overflowY = 'auto'; }
+    const x = Math.max(left, Math.min(t.left, right - r.width));
+    const y = t.bottom + 6;
+    const bottom = (transformed ? clipBox(host).bottom : innerHeight) - EDGE;
+    if (r.height > bottom - y) { menu.style.maxHeight = `${Math.max(140, Math.floor(bottom - y))}px`; menu.style.overflowY = 'auto'; }
+    menu.style.left = `${Math.round(x - origin.left)}px`;
+    menu.style.top = `${Math.round(y - origin.top)}px`;
   }
 
   // A small drop-down anchored to a trigger button; closes on Escape or any click outside.
@@ -545,8 +564,12 @@
     const setOpen = (open) => {
       menu.hidden = !open;
       trigger.setAttribute('aria-expanded', String(open));
-      if (open) { placeMenu(menu); onOpen?.(); }
+      if (open) { placeMenu(menu, trigger); onOpen?.(); }
     };
+    // Follow the trigger while the page or the panel scrolls or resizes.
+    const follow = () => { if (!menu.hidden && trigger.isConnected) placeMenu(menu, trigger); };
+    addEventListener('resize', follow);
+    document.addEventListener('scroll', follow, true);
     trigger.addEventListener('click', () => setOpen(menu.hidden));
     wrap.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && !menu.hidden) { e.stopPropagation(); setOpen(false); trigger.focus(); }
@@ -642,7 +665,11 @@
     toggleHost.setAttribute('data-compact', '');
     auto.append(toggleHost, el('span', '', 'Cards'));
 
-    bar.append(scope.wrap, el('span', 'divider'), docsBtn, behBtn, picker.wrap, auto);
+    // The AI behaviour chip ("My instructions") and the model picker are one fixed group.
+    scope.wrap.classList.add('scopewrap');
+    const tools = el('span', 'tools');
+    tools.append(behBtn, picker.wrap);
+    bar.append(scope.wrap, el('span', 'divider'), docsBtn, tools, auto);
 
     // ---- actions, with the answer under the selected one ----
     const cards = el('div', 'cards');
