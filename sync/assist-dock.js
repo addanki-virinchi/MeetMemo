@@ -108,15 +108,15 @@
     svg { display: block; flex: none; }
 
     /* ---- controls row (stays visible while the area scrolls) ---- */
-    .bar { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 5px;
+    .bar { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
       min-height: 44px; margin: 0 -2px; padding: 6px 2px; background: var(--bg); }
     .menuwrap { position: relative; display: flex; min-width: 0; }
-    .scope { display: flex; align-items: center; gap: 3px; padding: 6px 3px; border: 0; border-radius: 8px;
+    .scope { display: flex; align-items: center; gap: 4px; height: 32px; padding: 0 6px; border: 0; border-radius: 8px;
       background: none; color: var(--t1); font-weight: 600; font-size: 14px; white-space: nowrap; cursor: pointer; }
     .scope:hover { background: var(--s2); }
     .scope .chev { color: var(--t2); }
-    .divider { width: 1px; height: 20px; background: var(--b2); flex: none; margin: 0 1px; }
-    .chip { display: flex; align-items: center; gap: 6px; min-width: 0; height: 32px; padding: 0 9px;
+    .divider { width: 1px; height: 20px; background: var(--b2); flex: none; margin: 0; }
+    .chip { display: flex; align-items: center; gap: 6px; min-width: 0; height: 32px; padding: 0 10px;
       border: 1px solid var(--b2); border-radius: 10px; background: var(--s2); color: var(--t1);
       font-size: 12px; white-space: nowrap; cursor: pointer; transition: background .12s, border-color .12s; }
     .chip:hover { background: var(--s3); }
@@ -124,18 +124,18 @@
     .chip svg { width: 14px; height: 14px; color: var(--t2); }
     .docs { flex: 0 1 auto; }
     /* AI behaviour instructions: icon-only chip, green while the user's instructions are on. */
-    .beh { padding: 0 8px; }
+    .beh { justify-content: center; width: 32px; padding: 0; }
     .beh.on { border-color: var(--g); background: color-mix(in srgb, var(--g) 12%, var(--s2)); }
     .beh.on svg { color: var(--g); }
     .pick b { font-weight: 600; }
     .pick .spark { color: var(--claude); font-size: 15px; line-height: 1; }
     .chev { width: 12px; height: 12px; color: var(--t3); transition: transform .12s; }
     [aria-expanded="true"] > .chev { transform: rotate(180deg); }
-    .auto { display: flex; align-items: center; gap: 4px; margin-inline-start: auto; padding-inline-start: 1px;
+    .auto { display: flex; align-items: center; gap: 6px; height: 32px; margin-inline-start: auto; padding: 0 2px;
       color: var(--t2); font-size: 12px; white-space: nowrap; }
-    .menu { position: absolute; z-index: 4; top: calc(100% + 6px); min-width: 230px; padding: 6px;
-      background: #2a2c31; border: 1px solid var(--b2); border-radius: 12px; box-shadow: 0 14px 32px rgba(0,0,0,.55); }
-    .menu.left { left: 0; } .menu.right { right: 0; }
+    /* Menus open to the right of their trigger; placeMenu() keeps them whole inside the panel. */
+    .menu { position: absolute; z-index: 4; top: calc(100% + 6px); left: 0; width: max-content; min-width: 230px; max-width: 300px;
+      padding: 6px; background: #2a2c31; border: 1px solid var(--b2); border-radius: 12px; box-shadow: 0 14px 32px rgba(0,0,0,.55); }
     .menu h3 { margin: 4px 8px; color: var(--t3); font-size: 11.5px; font-weight: 500; }
     .opt { display: grid; grid-template-columns: 1fr 16px; align-items: center; width: 100%; padding: 7px 8px;
       border: 0; border-radius: 8px; background: transparent; text-align: left; cursor: pointer; }
@@ -500,17 +500,52 @@
 
   // ---- rendering ----
 
+  // The nearest ancestor (outside this shadow root) that clips or scrolls, so a menu can stay inside it.
+  function clipBox(host) {
+    const view = { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
+    let box = { ...view };
+    for (let n = host.parentElement; n && n !== document.documentElement; n = n.parentElement) {
+      const cs = getComputedStyle(n);
+      if (/(auto|scroll|hidden|clip)/.test(`${cs.overflowX} ${cs.overflowY}`)) {
+        const r = n.getBoundingClientRect();
+        box = { left: Math.max(view.left, r.left), top: Math.max(view.top, r.top), right: Math.min(view.right, r.right), bottom: Math.min(view.bottom, r.bottom) };
+        break;
+      }
+    }
+    // Never wider than the assistant itself.
+    const h = host.getBoundingClientRect();
+    return { ...box, left: Math.max(box.left, h.left), right: Math.min(box.right, h.right) };
+  }
+
+  // Opens a menu to the right of its trigger, then nudges it left only as far as needed to keep it
+  // whole inside the panel, and caps its height to the visible area (it scrolls inside).
+  const EDGE = 6;
+  function placeMenu(menu) {
+    Object.assign(menu.style, { left: '0px', right: 'auto', maxWidth: '', minWidth: '', maxHeight: '', overflowY: '' });
+    const host = menu.getRootNode?.()?.host;
+    if (!host?.getBoundingClientRect) return;
+    const box = clipBox(host);
+    const room = box.right - box.left - EDGE * 2;
+    if (room > 0) { menu.style.maxWidth = `${Math.min(300, room)}px`; menu.style.minWidth = `${Math.min(230, room)}px`; }
+    const r = menu.getBoundingClientRect();
+    let shift = Math.min(0, box.right - EDGE - r.right); // past the right edge: move left
+    shift = Math.max(shift, box.left + EDGE - r.left); // never past the left edge
+    menu.style.left = `${Math.round(shift)}px`;
+    const tall = box.bottom - EDGE - r.top;
+    if (tall > 120 && r.height > tall) { menu.style.maxHeight = `${Math.floor(tall)}px`; menu.style.overflowY = 'auto'; }
+  }
+
   // A small drop-down anchored to a trigger button; closes on Escape or any click outside.
-  function dropdown(trigger, menu, align, onOpen) {
+  function dropdown(trigger, menu, onOpen) {
     const wrap = el('div', 'menuwrap');
-    menu.classList.add('menu', align);
+    menu.classList.add('menu');
     menu.hidden = true;
     trigger.setAttribute('aria-haspopup', 'true');
     trigger.setAttribute('aria-expanded', 'false');
     const setOpen = (open) => {
       menu.hidden = !open;
       trigger.setAttribute('aria-expanded', String(open));
-      if (open) onOpen?.();
+      if (open) { placeMenu(menu); onOpen?.(); }
     };
     trigger.addEventListener('click', () => setOpen(menu.hidden));
     wrap.addEventListener('keydown', (e) => {
@@ -549,7 +584,7 @@
       scopeItem('Meeting documents', 'Upload or manage what Claude reads', () => self.MEETMEMO_LINKS?.openPage('history')),
       scopeItem('AI behaviour', 'Set how Claude speaks and responds for you', () => self.MEETMEMO_LINKS?.openPage('behaviour')),
     );
-    const scope = dropdown(scopeBtn, scopeMenu, 'left');
+    const scope = dropdown(scopeBtn, scopeMenu);
 
     const docsBtn = button('chip docs');
     docsBtn.title = 'Upload or manage the documents Claude uses as context (Meetings page)';
@@ -597,7 +632,7 @@
       el('h3', '', 'Effort'), seg,
       el('p', '', 'Higher effort thinks longer before answering: slower, often more accurate. Also used for live answers and Ask Meet Memo.'),
     );
-    const picker = dropdown(pick, menu, 'right',
+    const picker = dropdown(pick, menu,
       () => (modelOpts.find((b) => b.dataset.model === choice.model) || modelOpts[0]).focus());
 
     // Auto: Claude answers questions as they are asked (the switch is sync/claude-dock.js's).

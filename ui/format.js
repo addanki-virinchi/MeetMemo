@@ -124,6 +124,8 @@
         c.question && c.question !== c.text ? `   Question: ${c.question}` : null,
         c.spoken?.say ? `   Said: ${c.spoken.say}` : null,
         c.spoken?.ask ? `   Then ask: ${c.spoken.ask}` : null,
+        c.spoken?.why ? `   Why ask: ${c.spoken.why}` : null,
+        c.spoken?.listenFor ? `   Listen for: ${c.spoken.listenFor}` : null,
         c.sources?.length ? `   Source lines: ${c.sources.map((id) => at(tsOf.get(id)) || id).join(', ')}` : null,
         `   Created ${at(c.createdAt)}${c.closedAt ? ` · closed ${at(c.closedAt)}` : ''}${c.reopenedAt ? ` · reopened ${at(c.reopenedAt)}` : ''}${c.openedAt ? ` · opened ${at(c.openedAt)}` : ''}${c.dismissedAt ? ` · dismissed ${at(c.dismissedAt)}` : ''}${c.seenAt ? ` · seen ${at(c.seenAt)}` : ''}`,
       ].filter(Boolean);

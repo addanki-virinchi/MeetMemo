@@ -292,7 +292,15 @@ function fakeDom() {
       set textContent(v) { this._text = String(v); this.children = []; },
       get isConnected() { let n = this; while (n) { if (n.removed) return false; if (n.isRoot) return true; n = n.parent || n.host; } return false; },
       append(...cs) { for (const c of cs) { const node = typeof c === 'string' ? { textContent: c } : c; node.parent = this; this.children.push(node); } },
-      replaceChildren(...cs) { this._text = ''; this.children = []; this.append(...cs); },
+      replaceChildren(...cs) { this._text = ''; for (const c of this.children) if (c.parent === this) c.parent = null; this.children = []; this.append(...cs); },
+      insertBefore(node, ref) {
+        node.remove?.();
+        const i = ref ? this.children.indexOf(ref) : -1;
+        node.parent = this;
+        if (i < 0) this.children.push(node); else this.children.splice(i, 0, node);
+        return node;
+      },
+      remove() { if (this.parent) { this.parent.children = this.parent.children.filter((c) => c !== this); this.parent = null; } },
       setAttribute(k, v) { this.attrs[k] = String(v); },
       getAttribute(k) { return this.attrs[k] ?? null; },
       addEventListener(n, f) { this.listeners[n] = f; },
@@ -320,7 +328,7 @@ function fakeDom() {
   };
 }
 
-test('CARDS-UI-03: count while closed; the open list does not move; "N new"; five then "N more"; tap opens once; dismiss', async () => {
+test('CARDS-UI-03: count while closed; new cards appear in the open list with no extra click; every card shows; the list keeps its nodes; tap opens once; Ask notes; dismiss', async () => {
   const browser = createBrowser();
   const dom = fakeDom();
   const sent = [];
@@ -330,7 +338,8 @@ test('CARDS-UI-03: count while closed; the open list does not move; "N new"; fiv
     workerPort = p;
     p.onMessage.addListener((m) => {
       sent.push(m);
-      if (m.type === 'open') p.postMessage({ type: 'result', reqId: m.reqId, ok: true, data: { id: m.cardId, spoken: { say: "Yes, I'm still optimistic.", ask: 'How did the 36 ratings come in?' } } });
+      if (m.type === 'open' && m.cardId === 'k11') p.postMessage({ type: 'result', reqId: m.reqId, ok: true, data: { id: m.cardId, spoken: { say: 'You said 36 ratings. How did they come in?', ask: null, why: 'Organic or a review program changes the diagnosis.', listenFor: 'Organic: the listing converts.' } } });
+      else if (m.type === 'open') p.postMessage({ type: 'result', reqId: m.reqId, ok: true, data: { id: m.cardId, spoken: { say: "Yes, I'm still optimistic.", ask: 'How did the 36 ratings come in?' } } });
       else if (m.reqId) p.postMessage({ type: 'result', reqId: m.reqId, ok: true, data: true });
     });
   });
@@ -363,40 +372,50 @@ test('CARDS-UI-03: count while closed; the open list does not move; "N new"; fiv
   assert.equal(badge.hidden, true, 'no count while the tab is open');
   assert.ok(sent.some((m) => m.type === 'seen' && m.ids.includes('k1') && m.ids.includes('k2')), 'shown cards are marked seen');
 
-  // New and changed cards wait behind the marker; the list does not move.
+  // New and changed cards appear at once, in rank order: no "N new" marker to click.
+  const k2Node = list.shadowRoot.querySelectorAllByClass('card')[1];
   await push([card('k3', 'Is it price, or reviews?', { type: 'client_question' }), card('k1', 'Still optimistic?', { mentions: 2 }), card('k2', '354 impressions', { type: 'number' })]);
-  assert.deepEqual(keys(), ['Still optimistic?', '354 impressions']);
-  const marker = list.shadowRoot.querySelector('.marker');
-  assert.equal(marker.textContent, '2 new');
-  marker.click();
   assert.deepEqual(keys(), ['Is it price, or reviews?', 'Still optimistic?', '354 impressions']);
+  assert.equal(list.shadowRoot.querySelector('.marker'), null, 'no marker');
   assert.equal(rows()[1].querySelector('.count').textContent, '×2');
+  assert.equal(list.shadowRoot.querySelectorAllByClass('card')[2], k2Node, 'an unchanged card keeps its element, so the scroll position holds');
+  assert.ok(sent.some((m) => m.type === 'seen' && m.ids.includes('k3')), 'the new card is seen');
 
-  // About five show; "N more" for the rest.
-  await push(Array.from({ length: 7 }, (_, i) => card(`k${i + 10}`, `Card ${i + 1}`, { kind: i % 2 ? 'ask' : 'answer' })));
-  list.shadowRoot.querySelector('.marker').click();
-  assert.equal(rows().length, 5);
-  const more = list.shadowRoot.querySelector('.more');
-  assert.equal(more.textContent, '2 more');
-  more.click();
+  // Every card shows (the panel scrolls): no "N more" button.
+  await push(Array.from({ length: 7 }, (_, i) => card(`k${i + 10}`, `Card ${i + 1}`, i % 2 ? { kind: 'ask', type: 'ask', question: `Question ${i + 1}?` } : {})));
   assert.equal(rows().length, 7);
+  assert.equal(list.shadowRoot.querySelector('.more'), null, 'no "N more"');
   assert.equal(rows()[1].querySelector('.mark').textContent, 'Ask');
 
   // Tap: the spoken line is written once, then shown with "Then ask".
   rows()[0].click();
   await wait();
-  const body = () => list.shadowRoot.querySelector('.body');
-  assert.match(body().textContent, /Yes, I'm still optimistic\.Then ask How did the 36 ratings come in\?/);
+  const bodyOf = (i) => list.shadowRoot.querySelectorAllByClass('card')[i].querySelector('.body');
+  assert.match(bodyOf(0).textContent, /Yes, I'm still optimistic\.Then ask How did the 36 ratings come in\?/);
   rows()[0].click(); // collapse
   rows()[0].click(); // open again: no second request
   await wait();
   assert.equal(sent.filter((m) => m.type === 'open').length, 1);
 
-  // Dismiss removes it.
-  body().querySelectorAllByClass('act').find((b) => b.textContent === 'Dismiss').click();
+  // The open card stays on screen when a pass no longer lists it.
+  await push(Array.from({ length: 7 }, (_, i) => card(`k${i + 10}`, `Card ${i + 1}`, i % 2 ? { kind: 'ask', type: 'ask', question: `Question ${i + 1}?` } : {})).slice(1));
+  assert.equal(keys()[0], 'Card 1', 'the open card is kept where it was');
+  assert.ok(list.shadowRoot.querySelectorAllByClass('card')[0].className.includes('closed'));
+
+  // An Ask card: the question to say, then why to ask it and what to listen for.
+  rows()[1].click();
   await wait();
-  assert.ok(!keys().includes('Card 1'));
-  assert.ok(sent.some((m) => m.type === 'dismiss' && m.cardId === 'k10'));
+  assert.equal(keys()[0], 'Card 2', 'opening another card lets the closed one go');
+  const ask = bodyOf(0).textContent;
+  assert.match(ask, /You said 36 ratings\. How did they come in\?/);
+  assert.match(ask, /Why ask Organic or a review program changes the diagnosis\./);
+  assert.match(ask, /Listen for Organic: the listing converts\./);
+
+  // Dismiss removes it.
+  bodyOf(0).querySelectorAllByClass('act').find((b) => b.textContent === 'Dismiss').click();
+  await wait();
+  assert.ok(!keys().includes('Card 2'));
+  assert.ok(sent.some((m) => m.type === 'dismiss' && m.cardId === 'k11'));
 
   // Closing the tab brings the count back.
   dom.removeHost(list);
@@ -451,8 +470,6 @@ test('CARDS-UI-04: an empty tab says why: waiting for substance, reading the con
 
   // Cards hide every status line.
   await push({ gateOpen: true, lastPass: { outcome: 'complete', substance: 4 }, cards: [{ id: 'k1', kind: 'answer', type: 'worry', text: 'Downtime during the switch', mentions: 1, status: 'open' }] });
-  assert.deepEqual(statuses(), [], 'a new card waits behind its marker, with no status line');
-  list.shadowRoot.querySelector('.marker').click();
-  assert.deepEqual(statuses(), []);
+  assert.deepEqual(statuses(), [], 'a new card shows at once, with no status line');
   assert.match(text(), /Downtime during the switch/);
 });

@@ -9,7 +9,8 @@ import { createAiRouter } from '../src/routes/aiRouter.js';
 import { createContextDocsRouter } from '../src/routes/contextDocsRouter.js';
 import { errorHandler, notFound } from '../src/middleware/error.js';
 import { createFakeFirestore, FieldValue, FieldPath } from './fakeFirestore.js';
-import { POINTS, pointsFor, rankCards, followUpAsk, isPriceQuestion, substantiveClientLines, passOutcome, withoutRetired, CARDS_SYSTEM, OPEN_INSTRUCTION } from '../src/ai/cards.js';
+import { POINTS, pointsFor, rankCards, followUpAsk, isPriceQuestion, substantiveClientLines, passOutcome, withoutRetired, CARDS_SYSTEM, OPEN_INSTRUCTION, ASK_PASS_INSTRUCTION, ASK_OPEN_INSTRUCTION, mergeAskPass } from '../src/ai/cards.js';
+import { createCardsRouter } from '../src/routes/aiCardsRouter.js';
 
 // ---- scripted provider: one handler per request kind ----
 const calls = [];
@@ -240,7 +241,7 @@ test('CARDS-05: an addressed card closes; raised again it reopens with a higher 
   assert.equal(calls.filter((c) => c.kind === 'ask').length, 2, 'the ask pass is due again after a minute');
 });
 
-test('CARDS-06: tapping writes the spoken line once: bridge + substance, then the top Ask question; never for a price question', async () => {
+test('CARDS-06: tapping writes the spoken line once: bridge + substance, then the top Ask question; never for a price question; an Ask card gets why and listen for', async () => {
   const id = await meeting('U1');
   script.answer = (p) => ({
     substantive_client_lines: 3, price_question: false,
@@ -257,7 +258,8 @@ test('CARDS-06: tapping writes the spoken line once: bridge + substance, then th
 
   calls.length = 0;
   script.open = (p) => {
-    assert.equal(p.output_config.effort, 'low');
+    assert.equal(p.output_config.effort, 'medium', 'enough thought for a specific answer');
+    assert.match(p.messages[0].content.at(-1).text, /senior expert/);
     assert.match(p.messages[0].content.map((b) => b.text).join('\n'), /The client's latest words: \[L\d+\]/);
     return { say: "That's frustrating after all the optimization you've done. 4.7 stars tells me buyers like the product." };
   };
@@ -278,9 +280,19 @@ test('CARDS-06: tapping writes the spoken line once: bridge + substance, then th
   assert.equal(o3.body.card.spoken.ask, null, 'the question is left off when the client asked about price');
 
   calls.length = 0;
-  const o4 = await call('U1', 'POST', `/v1/meetings/${id}/ai/cards/${ask.id}/open`, {});
-  assert.equal(o4.body.card.spoken.say, 'How did the 36 ratings come in?');
-  assert.equal(calls.length, 0, 'an Ask card is the question itself: no model call');
+  script.open = (p) => {
+    const t = p.messages[0].content.at(-1).text;
+    assert.match(t, /question to ask the client/, 'the Ask-card instruction');
+    assert.match(t, /listen_for/);
+    return { say: 'You mentioned the 36 ratings. How did they come in?', why: 'Organic or from a review program changes the whole diagnosis.', listen_for: 'Organic: the listing converts. A program: the 4.7 may not hold.' };
+  };
+  const o4 = await call('U1', 'POST', `/v1/meetings/${id}/ai/cards/${ask.id}/open`, { lines: SUBSTANCE, accountName: R });
+  assert.equal(o4.status, 200, JSON.stringify(o4.body));
+  assert.equal(o4.body.card.spoken.say, 'You mentioned the 36 ratings. How did they come in?');
+  assert.match(o4.body.card.spoken.why, /review program/);
+  assert.match(o4.body.card.spoken.listenFor, /converts/);
+  assert.equal(o4.body.card.spoken.ask, null, 'an Ask card is not followed by another question');
+  assert.equal(calls.filter((c) => c.kind === 'open').length, 1);
 
   // An opened card never changes, whatever later passes return.
   script.answer = (p) => {
@@ -462,4 +474,51 @@ test('CARDS-12: a completed pass with nothing to act on, a failed pass, a skippe
   const r2 = await pass('U7', id, [...SUBSTANCE, ...MORE]);
   assert.equal(r2.body.gateOpen, true);
   assert.deepEqual(r2.body.cards.filter((c) => c.kind === 'answer').map((c) => c.text), ['354 impressions']);
+});
+
+test('CARDS-13: Ask questions go deeper: a generic question fails the specific test and is hidden; only a specific one can be best; no Claude falls back to the question', async () => {
+  // The prompts ask for expert, specific questions and detailed answers.
+  assert.match(ASK_PASS_INSTRUCTION, /one level deeper/);
+  assert.match(ASK_PASS_INSTRUCTION, /5\. specific:/);
+  assert.match(ASK_PASS_INSTRUCTION, /Never ask generic discovery questions/);
+  assert.match(ASK_OPEN_INSTRUCTION, /listen_for/);
+  assert.match(OPEN_INSTRUCTION, /never invent facts/i);
+
+  const labelToSegment = new Map([['L1', 's1'], ['L2', 's2']]);
+  const tsOf = new Map([['s1', 1000], ['s2', 2000]]);
+  let n = 0;
+  const ctx = { refToId: new Map(), labelToSegment, tsOf, now: 5000, newId: () => `kask${++n}xx` };
+  const base = { ref: null, source_ids: ['L2'], ten_seconds: true, tests_theory: true, client_words: true, not_asked: true };
+  const out = mergeAskPass([], { asks: [
+    { ...base, question: 'What are your goals?', key: 'Goals?', specific: false, best: true },
+    { ...base, question: 'Is the 36% drop on every SKU or only the repriced ones?', key: '36% drop: all SKUs or repriced?', specific: true, best: true },
+    { ...base, question: 'How many units a month?', key: 'Units a month?', best: false }, // older output without `specific`
+  ] }, ctx);
+  const generic = out.find((c) => c.question === 'What are your goals?');
+  assert.equal(generic.status, 'hidden', 'a generic discovery question is hidden');
+  assert.equal(generic.best, false);
+  assert.equal(generic.tests.specific, false);
+  const deep = out.find((c) => /36%/.test(c.question));
+  assert.equal(deep.status, 'open');
+  assert.equal(deep.best, true, 'the specific question is the best one');
+  assert.equal(out.find((c) => /units/.test(c.question)).status, 'open', 'a missing specific result counts as a pass');
+
+  // A server without Claude: tapping an Ask card still gives the question itself.
+  const db = createFakeFirestore();
+  const app = express();
+  app.use(express.json());
+  app.use((req, res, next) => { req.user = { uid: 'U9', name: null }; next(); });
+  app.use('/v1/meetings/:id/ai/cards', createCardsRouter({ db, FieldPath, anthropic: null, now: () => clock }));
+  app.use(errorHandler);
+  const srv = await new Promise((r) => { const s2 = app.listen(0, '127.0.0.1', () => r(s2)); });
+  try {
+    await db.collection('meetings').doc('m9').set({ ownerId: 'U9', title: 'x' });
+    await db.collection('meetings').doc('m9').collection('aiCards').doc('kaskone1').set({ kind: 'ask', type: 'ask', text: 'Units?', question: 'How many units a month?', status: 'open' });
+    const res = await fetch(`http://127.0.0.1:${srv.address().port}/v1/meetings/m9/ai/cards/kaskone1/open`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const body = await res.json();
+    assert.equal(res.status, 200, JSON.stringify(body));
+    assert.equal(body.card.spoken.say, 'How many units a month?');
+  } finally {
+    await new Promise((r) => srv.close(r));
+  }
 });

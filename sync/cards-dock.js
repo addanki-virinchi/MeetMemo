@@ -10,11 +10,14 @@
 //
 // What Radu sees:
 //   - one line per card: a one-word mark (Answer, Ask) with its colour, the key words, "×3" for a
-//     worry said three times; about five show, "N more" shows the rest;
+//     worry said three times; every card shows, in rank order, and the panel scrolls;
 //   - tab closed: only a count on the tab;
-//   - tab open: the list does not move. New or changed cards wait behind an "N new" marker;
+//   - tab open: new and changed cards appear in the list as they come, with no extra click. Card
+//     elements are reused between updates, so the browser's scroll anchoring keeps the part being
+//     read in place, and a card that is open stays on screen even if a pass closes it;
 //   - tapping a card writes the spoken line once (bridge, substance, then "Then ask" with the top
-//     Ask question; none after a price question). After that the card never changes;
+//     Ask question; none after a price question). An Ask card shows the question to say, "Why ask"
+//     and "Listen for". After that the card never changes;
 //   - with no cards, one status line saying why (data-status on the element):
 //       waiting     the client hasn't said 3 things of substance yet (greetings, audio checks and
 //                   short lines don't count); "So far: N of 3" once a pass has counted
@@ -27,7 +30,6 @@
   const PORT_NAME = 'meetmemo-cards';
   const LIST_SEL = '[data-meetmemo-cards]';
   const COUNT_SEL = '[data-meetmemo-cards-count]';
-  const SHOWN = 5;
 
   const MARKS = {
     answer: { label: 'Answer', bg: 'rgba(138,180,255,.16)', fg: '#8ab4ff' },
@@ -62,29 +64,30 @@
     .badge { min-width: 20px; padding: 1px 6px; border-radius: 999px; background: var(--g); color: #10241a;
       font: 700 12px/1.4 var(--mm-font, system-ui, sans-serif); text-align: center; }
     .wrap { display: flex; flex-direction: column; gap: 8px; padding: 6px 0 8px; }
-    .marker { min-height: 40px; border: 1px solid rgba(102,221,149,.6); border-radius: 10px; background: rgba(102,221,149,.12);
-      color: var(--g); font-size: 13.5px; font-weight: 600; }
-    .empty { margin: 20px 6px; color: var(--t2); font-size: 14px; line-height: 1.5; }
-    .note { margin: 0 2px; color: var(--t3); font-size: 12px; }
-    .error { margin: 0 2px; color: var(--danger); font-size: 12.5px; }
-    .card { background: var(--s1); border: 1px solid var(--b2); border-radius: 12px; }
+    .empty { margin: 16px 4px; color: var(--t2); font-size: 14px; line-height: 1.5; }
+    .note { margin: 0 4px; color: var(--t3); font-size: 12px; }
+    .error { margin: 0 4px; color: var(--danger); font-size: 12.5px; }
+    .card { background: var(--s1); border: 1px solid var(--b2); border-radius: 14px; overflow: hidden;
+      transition: border-color .12s; }
+    .card.open { border-color: rgba(102,221,149,.45); }
     .card.closed { opacity: .55; }
-    .row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 8px 12px; border: 0;
-      border-radius: 12px; background: none; color: var(--t1); text-align: left; font-size: 13.5px; line-height: 1.35; }
+    .row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 46px; padding: 8px 12px; border: 0;
+      background: none; color: var(--t1); text-align: left; font-size: 13.5px; line-height: 1.35; }
     .row:hover { background: rgba(255,255,255,.04); }
-    .mark { flex: none; width: 58px; padding: 2px 0; border-radius: 999px; text-align: center; font-size: 11.5px; font-weight: 700; }
+    .mark { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 56px; height: 22px;
+      border-radius: 999px; font-size: 11.5px; font-weight: 700; }
     .key { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-    .count { flex: none; color: var(--t2); font-size: 12.5px; }
-    .body { display: flex; flex-direction: column; gap: 8px; padding: 2px 12px 8px; font-size: 14px; line-height: 1.5; }
+    .count { flex: none; min-width: 24px; color: var(--t2); font-size: 12.5px; text-align: right; }
+    .body { display: flex; flex-direction: column; gap: 10px; padding: 2px 12px 4px 78px; font-size: 14px; line-height: 1.5; }
     .say { color: var(--t1); white-space: pre-wrap; overflow-wrap: anywhere; }
-    .then { color: var(--t1); }
-    .then b { color: var(--t2); font-size: 12.5px; font-weight: 400; }
+    .then, .why { color: var(--t1); overflow-wrap: anywhere; }
+    .then b, .why b { display: block; margin-bottom: 1px; color: var(--t3); font-size: 12px; font-weight: 500; }
+    .why { color: var(--t2); font-size: 13px; }
     .writing { color: var(--t2); font-size: 13px; }
-    .acts { display: flex; justify-content: flex-end; gap: 4px; }
-    .act { min-height: 36px; padding: 0 12px; border: 0; border-radius: 8px; background: none; color: var(--t2); font-size: 13px; }
+    .acts { display: flex; justify-content: flex-end; gap: 4px; margin: 0 -8px 0 0; padding-top: 4px; border-top: 1px solid var(--b2); }
+    .act { min-height: 34px; padding: 0 12px; border: 0; border-radius: 8px; background: none; color: var(--t2); font-size: 13px; }
     .act:hover { background: var(--s3); color: var(--t1); }
-    .more { min-height: 40px; border: 0; border-radius: 10px; background: none; color: var(--t2); font-size: 13px; }
-    .more:hover { background: rgba(255,255,255,.04); }
+    @media (max-width: 320px) { .body { padding-left: 12px; } }
     .signin { align-self: flex-start; min-height: 36px; padding: 0 14px; border: 1px solid var(--b2); border-radius: 10px; background: var(--s1); }
   `;
 
@@ -110,9 +113,10 @@
   let seq = 0;
   const waiting = new Map(); // reqId -> resolve
   const mounts = new Set(); // { host, kind, root }
-  let snapshot = null; // frozen copies of the cards shown while the tab is open
   let expanded = null; // card id
-  let more = false;
+  let expandedCard = null; // the open card as last shown, kept on screen if a pass closes it
+  let order = []; // card ids in the order last shown
+  const nodes = new Map(); // card id -> { sig, node }: reused so the list does not jump
   const opening = new Set(); // card ids whose spoken line is being written
   const openErrors = new Map(); // card id -> error code
   const spoken = new Map(); // card id -> { say, ask } (kept even if the card leaves the list)
@@ -147,7 +151,7 @@
     if (!meeting) return;
     const p = connect();
     if (!p || watching === meeting.sessionId) return;
-    if (watching) { snapshot = null; expanded = null; spoken.clear(); gone.clear(); seenSent.clear(); } // another meeting
+    if (watching) { expanded = null; expandedCard = null; order = []; nodes.clear(); spoken.clear(); gone.clear(); seenSent.clear(); } // another meeting
     state = null;
     watching = meeting.sessionId;
     try { p.postMessage({ type: 'watch', meeting }); } catch { port = null; watching = null; }
@@ -167,24 +171,11 @@
   const tabOpen = () => [...mounts].some((m) => m.kind === 'list' && m.host.isConnected);
   const fresh = () => (state?.cards || []).filter((c) => !gone.has(c.id));
   const copy = (c) => ({ id: c.id, kind: c.kind, type: c.type, text: c.text, question: c.question, mentions: c.mentions || 1, status: c.status });
-  const changed = (a, b) => a.text !== b.text || (a.mentions || 1) !== (b.mentions || 1);
-
-  // Cards that are new or changed since the list was frozen.
-  function newCards() {
-    if (!snapshot) return [];
-    const byId = new Map(snapshot.map((c) => [c.id, c]));
-    return fresh().filter((c) => !byId.has(c.id) || (changed(byId.get(c.id), c) && !c.opened));
-  }
-
-  function refreshSnapshot() {
-    snapshot = fresh().map(copy);
-    more = false;
-    render();
-  }
 
   async function toggle(card) {
-    if (expanded === card.id) { expanded = null; render(); return; }
+    if (expanded === card.id) { expanded = null; expandedCard = null; render(); return; }
     expanded = card.id;
+    expandedCard = copy(card);
     openErrors.delete(card.id);
     render();
     if (spoken.has(card.id) || opening.has(card.id)) return;
@@ -196,14 +187,14 @@
       userName: self.MEETMEMO_SYNC?.userName?.() || undefined,
     });
     opening.delete(card.id);
-    if (r.ok && r.data?.spoken) spoken.set(card.id, { say: r.data.spoken.say, ask: r.data.spoken.ask || null });
+    if (r.ok && r.data?.spoken) spoken.set(card.id, words(r.data.spoken));
     else openErrors.set(card.id, r.error?.code || 'failed');
     render();
   }
 
   async function dismiss(card) {
     gone.add(card.id);
-    if (expanded === card.id) expanded = null;
+    if (expanded === card.id) { expanded = null; expandedCard = null; }
     render();
     await request({ type: 'dismiss', cardId: card.id });
   }
@@ -215,9 +206,29 @@
     request({ type: 'seen', ids: list });
   }
 
+  const words = (s) => ({ say: s.say, ask: s.ask || null, why: s.why || null, listenFor: s.listenFor || null });
+
+  // A card element is rebuilt only when what it shows changed.
+  function cardNode(c, latest) {
+    const sig = JSON.stringify([c.kind, c.text, c.question || '', c.mentions || 1, latest, expanded === c.id,
+      opening.has(c.id), spoken.get(c.id) || null, openErrors.get(c.id) || null]);
+    const had = nodes.get(c.id);
+    if (had && had.sig === sig) return had.node;
+    const node = renderCard(c, latest);
+    nodes.set(c.id, { sig, node });
+    return node;
+  }
+
+  // Puts `list` into `parent` moving as few nodes as possible (nodes that stay keep their place, so
+  // the scroll position and focus hold while cards arrive).
+  function reconcile(parent, list) {
+    list.forEach((n, i) => { const at = parent.children[i]; if (at !== n) parent.insertBefore(n, at || null); });
+    while (parent.children.length > list.length) parent.children[parent.children.length - 1].remove();
+  }
+
   function renderCard(c, latest) {
     const mark = MARKS[c.kind] || MARKS.answer;
-    const box = el('div', `card${latest ? '' : ' closed'}`);
+    const box = el('div', `card${latest ? '' : ' closed'}${expanded === c.id ? ' open' : ''}`);
     const row = btn('row');
     row.setAttribute('aria-expanded', String(expanded === c.id));
     const pill = el('span', 'mark', mark.label);
@@ -230,20 +241,23 @@
     box.append(row);
     if (expanded === c.id) {
       const body = el('div', 'body');
-      const words = spoken.get(c.id);
-      if (opening.has(c.id)) body.append(el('div', 'writing', 'Writing what to say…'));
-      else if (words) {
-        body.append(el('div', 'say', words.say));
-        if (words.ask) { const t = el('div', 'then'); t.append(el('b', '', 'Then ask '), words.ask); body.append(t); }
+      const said = spoken.get(c.id);
+      if (opening.has(c.id)) body.append(el('div', 'writing', c.kind === 'ask' ? 'Preparing the question…' : 'Writing what to say…'));
+      else if (said) {
+        body.append(el('div', 'say', said.say));
+        const note = (cls, label, text) => { const t = el('div', cls); t.append(el('b', '', label), text); body.append(t); };
+        if (said.ask) note('then', 'Then ask ', said.ask);
+        if (said.why) note('why', 'Why ask ', said.why);
+        if (said.listenFor) note('why', 'Listen for ', said.listenFor);
       } else if (openErrors.has(c.id)) {
         const code = openErrors.get(c.id);
         body.append(el('div', 'error', code === 'reload' ? 'MeetMemo was updated. Refresh this page to use cards.' : ERRORS[code] || "Couldn't write this one. Tap the card again."));
       }
       const acts = el('div', 'acts');
-      if (words) {
+      if (said) {
         const cp = btn('act', 'Copy', 'Copy what to say');
         cp.addEventListener('click', async () => {
-          try { await navigator.clipboard.writeText(words.ask ? `${words.say} ${words.ask}` : words.say); cp.textContent = 'Copied'; setTimeout(() => { cp.textContent = 'Copy'; }, 1500); } catch { /* blocked */ }
+          try { await navigator.clipboard.writeText(said.ask ? `${said.say} ${said.ask}` : said.say); cp.textContent = 'Copied'; setTimeout(() => { cp.textContent = 'Copy'; }, 1500); } catch { /* blocked */ }
         });
         acts.append(cp);
       }
@@ -281,25 +295,19 @@
       parts.push(p);
     }
 
-    if (!snapshot) snapshot = fresh().map(copy); // the tab was just opened
-    const latest = new Map(fresh().map((c) => [c.id, c]));
-    const shown = snapshot.filter((c) => !gone.has(c.id));
-    const nNew = newCards().length;
-    if (nNew) {
-      const m = btn('marker', `${nNew} new`, 'Show the new and changed cards');
-      m.addEventListener('click', refreshSnapshot);
-      parts.push(m);
-    }
-    if (!shown.length && !nNew) parts.push(...emptyStatus(!!problem));
-    const visible = more ? shown : shown.slice(0, SHOWN);
-    for (const c of visible) parts.push(renderCard(c, latest.has(c.id)));
-    if (shown.length > SHOWN) {
-      const m = btn('more', more ? 'Show fewer' : `${shown.length - SHOWN} more`);
-      m.addEventListener('click', () => { more = !more; render(); });
-      parts.push(m);
-    }
-    wrap.replaceChildren(...parts);
-    return visible.map((c) => c.id).filter((id) => latest.has(id));
+    const live = fresh();
+    const latest = new Map(live.map((c) => [c.id, c]));
+    const shown = [...live];
+    // The open card stays on screen where it was, even after a pass closed or replaced it.
+    if (expanded && !latest.has(expanded) && expandedCard && !gone.has(expanded)) {
+      shown.splice(Math.min(Math.max(order.indexOf(expanded), 0), shown.length), 0, expandedCard);
+    } else if (expanded && latest.has(expanded)) expandedCard = copy(latest.get(expanded));
+    order = shown.map((c) => c.id);
+    for (const id of [...nodes.keys()]) if (!order.includes(id)) nodes.delete(id);
+    if (!shown.length) parts.push(...emptyStatus(!!problem));
+    for (const c of shown) parts.push(cardNode(c, latest.has(c.id)));
+    reconcile(wrap, parts);
+    return shown.map((c) => c.id).filter((id) => latest.has(id));
   }
 
   // Why the list is empty. With a failed pass the error line above is the status.
@@ -329,14 +337,14 @@
 
   function render() {
     for (const m of [...mounts]) if (!m.host.isConnected) mounts.delete(m);
-    if (!tabOpen()) { snapshot = null; expanded = null; more = false; }
+    if (!tabOpen()) { expanded = null; expandedCard = null; order = []; nodes.clear(); }
+    // Spoken lines that came back with the state (another tab, or a reload) are kept.
+    for (const c of state?.cards || []) if (c.spoken?.say && !spoken.has(c.id)) spoken.set(c.id, words(c.spoken));
     const visibleIds = [];
     for (const m of mounts) {
       if (m.kind === 'list') visibleIds.push(...renderList(m.root));
       else renderCount(m.root);
     }
-    // Spoken lines that came back with the state (another tab, or a reload) are kept.
-    for (const c of state?.cards || []) if (c.spoken?.say && !spoken.has(c.id)) spoken.set(c.id, { say: c.spoken.say, ask: c.spoken.ask || null });
     if (visibleIds.length) markSeen(visibleIds);
   }
 

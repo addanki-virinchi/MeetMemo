@@ -173,26 +173,41 @@ Return every card that still exists (open or now addressed), not only new ones. 
 
 export const ASK_PASS_INSTRUCTION = `<task>Ask pass. Suggest questions the user could ask the client now (at most 6), and mark the single best one.
 
-Each question must be checked against four tests:
-1. ten_seconds: the client can answer it in about ten seconds, from memory or from a report they can name (no research, no homework, no "walk me through your whole process").
+What a good question is here. Think like a senior expert in the subject of this call (the client's industry, product, tools and numbers, and the user's offer as the documents describe it). Before writing questions, work out privately: what the client's real problem probably is, which two or three explanations are still possible, and which single fact would tell them apart. Then write questions that get those facts:
+- Go one level deeper than what the client said: ask about the mechanism, cause, sequence, constraint, owner, threshold or number behind it, not about the topic in general.
+- Be concrete and, where the subject is technical, technical: name the specific metric, tool, setting, step, time frame or figure ("Is the 36% drop on all SKUs or only the ones you repriced in March?", not "Can you tell me more about the drop?").
+- Connect facts: a question that links two things the client said, or something they said to a fact in the documents, is worth more than one that repeats a single point.
+- Prefer questions whose answer would change what the user recommends, prices or does next.
+- Never ask generic discovery questions that would fit any call ("What are your goals?", "What challenges are you facing?", "Can you tell me more?", "What does success look like?"), and never ask the client to repeat what they already said.
+
+Each question must be checked against five tests:
+1. ten_seconds: the client can answer it on the spot, from what they know or have at hand (no research, no homework, no "walk me through your whole process"). A precise or technical question passes when the client would know the answer.
 2. tests_theory: it tests a theory (from the prep documents when they are relevant, otherwise from what the client has said), or it gets a number that a diagnosis needs. A question that checks whether a person-specific detail from the documents applies to the person on this call also passes.
 3. client_words: it uses the client's own words from the transcript.
 4. not_asked: it was not already asked or answered (see <asked_questions> and the transcript).
+5. specific: it could only be asked on this call: it names a concrete detail from the transcript or documents and goes beyond what the client already said. A generic discovery question fails.
 
 For each question return:
 - ref: the ref of the existing Ask card it repeats, from <current_cards>, or null when new. Keep the same ref for the same question.
-- question: the exact question, short, in plain spoken words, ready to say.
-- key: 3 to 9 key words for the card.
+- question: the exact question, in plain spoken words, ready to say. One sentence, two at most when a short lead-in is needed to make it precise.
+- key: 3 to 9 key words for the card that carry the specific detail (the number, tool or term), not a vague topic.
 - source_ids: the labels of the client lines it follows from.
-- the four test results as booleans.
-- best: true for exactly one question: the one that passes all four tests and follows most directly from what the client just said. false for the others. If none passes all four, mark none.</task>`;
+- the five test results as booleans.
+- best: true for exactly one question: the one that passes all five tests and would most change what the user does next. false for the others. If none passes all five, mark none.</task>`;
+
+// Tapping an Ask card: the question ready to say, why it matters and what to listen for.
+export const ASK_OPEN_INSTRUCTION = `<task>The user tapped a card that is a question to ask the client (the <card> below). Prepare the user to ask it well. Return:
+- say: the exact words to say, in the first person, speaking to the client: a short bridge from what the client just said (or a natural way back to the earlier point), then the question itself, kept as precise as the card's question. One to three spoken sentences, ending with the question. No quotation marks, no labels.
+- why: one or two sentences for the user only (not to be said): what this question uncovers and why it matters for this client now, using the specific facts from the transcript and documents (numbers, names, tools).
+- listen_for: one or two sentences for the user only: what the likely answers would mean and what to do or ask next for each (for example "If it's only the repriced SKUs, it's a pricing issue: move to margin. If it's all of them, look at the listing change on the 12th.").
+Concrete, expert and specific to this call. Never generic advice that would fit any call.</task>`;
 
 export const OPEN_INSTRUCTION = `<task>The user tapped a card. Write the exact words the user will say out loud next, in the first person, speaking directly to the client. Structure:
 1. A short bridge from the client's latest words (or, if the card is about something said earlier, a natural way back to it, such as "Going back to what you said about ...").
-2. The substance: the answer, reassurance, acknowledgement or follow-up the card calls for, using facts from the transcript and documents. Use the client's numbers and words where they help.
+2. The substance: the answer, reassurance, acknowledgement or follow-up the card calls for, as a senior expert in the subject would give it. Be specific and accurate: use the facts, numbers, names, tools and steps from the transcript and documents; give the actual answer (what it is, how it works, why, and what happens next), not a promise to explain later. When the card is a number, say what the number means for the client. When it is a worry, answer the cause of the worry with a concrete fact or plan, not only empathy. Never say anything generic that would fit any call, and never invent facts, prices or commitments that are not in the transcript or documents: when a needed fact is missing, say plainly what it depends on.
 When you use a detail from the documents that belongs to the person they were written for, name that person ("Sarah mentioned ...") and, if it may not apply to the person on the call, ask them to confirm it in a short closing question. Never say the client on the call said or agreed to it.
 Do not end with a question otherwise, unless the card itself is a question the user asked that still needs an answer (then ask it again, simply). Another question may be added by the app after your words, so do not add one yourself.
-Two to four short spoken sentences. Confident and warm, no hedging, no disclaimers, no promises to follow up unless the card is a promise. No quotation marks, no labels, no preamble.</task>`;
+Three to six spoken sentences: short enough to say in about thirty seconds, full enough to actually answer. Confident and warm, no hedging, no disclaimers, no promises to follow up unless the card is a promise. No quotation marks, no labels, no preamble.</task>`;
 
 const answerCard = z.object({
   ref: z.string().nullable(),
@@ -217,10 +232,12 @@ export const ASK_PASS_OUTPUT = z.object({
     tests_theory: z.boolean(),
     client_words: z.boolean(),
     not_asked: z.boolean(),
+    specific: z.boolean(),
     best: z.boolean(),
   })),
 });
 export const OPEN_OUTPUT = z.object({ say: z.string() });
+export const ASK_OPEN_OUTPUT = z.object({ say: z.string(), why: z.string(), listen_for: z.string() });
 
 // One background pass (answer | ask). Layout keeps the documents block first and cached.
 export function buildPassRequest({ pass, model, docsBlock, transcript, cardsBlock, asked, answerLanguage }) {
@@ -243,14 +260,19 @@ export function buildPassRequest({ pass, model, docsBlock, transcript, cardsBloc
   };
 }
 
-// The spoken line for one tapped card.
+// Effort for writing a tapped card's words: enough thought for a specific, accurate answer while
+// the user waits in the call.
+export const OPEN_EFFORT = 'medium';
+
+// The spoken line for one tapped card (an Answer card: what to say; an Ask card: the question with
+// a bridge, plus why to ask it and what to listen for).
 export function buildOpenRequest({ model, docsBlock, transcript, card, segmentToLabel, latest, answerLanguage }) {
   const lang = answerLanguage ? languageName(answerLanguage) : null;
   const latestText = latest ? `The client's latest words: [${segmentToLabel.get(latest.id) || ''}] ${clean(latest.text, 600)}` : "The client hasn't spoken yet.";
   const stale = latest && card.sources?.length && !card.sources.includes(latest.id) ? 'This card is about something said earlier, not the latest turn.' : 'This card is about the latest turn.';
   return {
     model,
-    max_tokens: 1500,
+    max_tokens: 2500,
     system: [{ type: 'text', text: CARDS_SYSTEM }],
     messages: [{
       role: 'user',
@@ -258,10 +280,10 @@ export function buildOpenRequest({ model, docsBlock, transcript, card, segmentTo
         { type: 'text', text: docsBlock.text, cache_control: { type: 'ephemeral' } },
         { type: 'text', text: transcript.text },
         { type: 'text', text: `<card>\n${cardLine(card, segmentToLabel, 'C1')}\n${latestText}\n${stale}\n</card>` },
-        { type: 'text', text: `${OPEN_INSTRUCTION}${lang ? `\nWrite in ${lang}.` : ''}` },
+        { type: 'text', text: `${card.kind === 'ask' ? ASK_OPEN_INSTRUCTION : OPEN_INSTRUCTION}${lang ? `\nWrite in ${lang}.` : ''}` },
       ],
     }],
-    output_config: { effort: 'low' },
+    output_config: { effort: OPEN_EFFORT },
   };
 }
 
@@ -327,9 +349,10 @@ export function mergeAnswerPass(cards, out, { refToId, labelToSegment, tsOf, now
   return [...byId.values()];
 }
 
-// Ask pass output -> updated cards. Asks failing test 1 (ten seconds) are hidden; asks already
-// asked (test 4) are closed; the rest show. Only an ask passing all four can be the best one,
-// and there is at most one. Open asks the pass no longer returns are closed as replaced.
+// Ask pass output -> updated cards. Asks failing test 1 (ten seconds) or test 5 (specific: a
+// generic discovery question) are hidden; asks already asked (test 4) are closed; the rest show.
+// Only an ask passing all five can be the best one, and there is at most one. Open asks the pass no
+// longer returns are closed as replaced. A missing `specific` (older output) counts as a pass.
 export function mergeAskPass(cards, out, { refToId, labelToSegment, tsOf, now, newId }) {
   const byId = new Map(cards.map((c) => [c.id, { ...c }]));
   const kept = new Set();
@@ -342,8 +365,9 @@ export function mergeAskPass(cards, out, { refToId, labelToSegment, tsOf, now, n
     if (card?.opened || card?.dismissed) { kept.add(card.id); continue; }
     const question = String(r.question || '').replace(/\s+/g, ' ').trim().slice(0, 400);
     if (!question) continue;
-    const passesAll = r.ten_seconds && r.tests_theory && r.client_words && r.not_asked;
-    const status = !r.ten_seconds ? 'hidden' : !r.not_asked ? 'closed' : 'open';
+    const specific = r.specific !== false;
+    const passesAll = r.ten_seconds && r.tests_theory && r.client_words && r.not_asked && specific;
+    const status = !r.ten_seconds || !specific ? 'hidden' : !r.not_asked ? 'closed' : 'open';
     const at = lastTs(sources, tsOf) || card?.lastAt || now;
     if (!card) {
       const id = newId();
@@ -355,7 +379,7 @@ export function mergeAskPass(cards, out, { refToId, labelToSegment, tsOf, now, n
       question,
       sources: sources.length ? sources : card.sources || [],
       lastAt: at,
-      tests: { tenSeconds: !!r.ten_seconds, testsTheory: !!r.tests_theory, clientWords: !!r.client_words, notAsked: !!r.not_asked },
+      tests: { tenSeconds: !!r.ten_seconds, testsTheory: !!r.tests_theory, clientWords: !!r.client_words, notAsked: !!r.not_asked, specific },
       best: false,
       updatedAt: now,
     });

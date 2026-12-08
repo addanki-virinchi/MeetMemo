@@ -12,7 +12,7 @@ import { AI_MESSAGES, mapAiError } from '../ai/errors.js';
 import { modelField, applyModelChoice, slowness, costOf } from '../ai/models.js';
 import { buildDocsBlock } from '../ai/assist.js';
 import {
-  MIN_SUBSTANCE, ANSWER_PASS_OUTPUT, ASK_PASS_OUTPUT, OPEN_OUTPUT,
+  MIN_SUBSTANCE, ANSWER_PASS_OUTPUT, ASK_PASS_OUTPUT, OPEN_OUTPUT, ASK_OPEN_OUTPUT, OPEN_EFFORT,
   transcriptBlock, currentCardsBlock, askedBlock, buildPassRequest, buildOpenRequest,
   substantiveClientLines, mergeAnswerPass, mergeAskPass, rankCards, trimCards, followUpAsk,
   isPriceQuestion, publicCard, passOutcome, withoutRetired,
@@ -25,7 +25,8 @@ import {
 //   POST /pass             one background pass after a client turn: the answer pass, plus the ask
 //                          pass when it is due (at most once a minute). Returns the ranked list.
 //   POST /seen             { ids } cards the user has seen in the open tab
-//   POST /:cardId/open     writes the card's spoken line once (later taps return the same line)
+//   POST /:cardId/open     writes the card's spoken line once (later taps return the same line);
+//                          for an Ask card also `why` (what it uncovers) and `listenFor`
 //   POST /:cardId/dismiss  hides the card for good
 //
 // Storage (deleted with the meeting: DELETE /v1/meetings/:id is recursive):
@@ -42,7 +43,7 @@ import {
 const MAX_LINES = 5000; // the whole call; Haiku 5.5 reads about an hour of captions easily
 const SEGMENT_PAGE = 1000;
 const PASS_TIMEOUT_MS = 90_000; // high effort thinks first
-const OPEN_TIMEOUT_MS = 30_000;
+const OPEN_TIMEOUT_MS = 30_000; // scaled by slowness() for the model and effort
 export const ASK_EVERY_MS = 60_000; // "the ask pass runs less often"
 const CARD_ID = /^k[a-z0-9]{6,40}$/;
 
@@ -306,8 +307,10 @@ export function createCardsRouter({
   async function writeSpoken(req, body, ref, snap, cref, card) {
     let say;
     let follow = null;
-    if (card.kind === 'ask') {
-      say = card.question || card.text; // an Ask card is the question itself
+    let notes = {};
+    const isAsk = card.kind === 'ask';
+    if (isAsk && !anthropic) {
+      say = card.question || card.text; // no Claude on this server: the question itself
     } else {
       const [lines, cards, state, docs] = await Promise.all([loadLines(ref, body.lines), loadCards(ref), loadState(ref), activeDocs(req.user.uid)]);
       const transcript = transcriptBlock(lines, { names: [body.userName, body.accountName, req.user.name], timeZone: resolveTimeZone(body.timeZone), title: snap.data().title });
@@ -316,13 +319,19 @@ export function createCardsRouter({
       const priceAsked = (card.type === 'client_question' && isPriceQuestion(`${card.text} ${sourceText}`)) || !!state.priceAsked;
       const out = await callModel(withFormat(applyModelChoice(buildOpenRequest({
         model, docsBlock: buildDocsBlock(docs), transcript, card, segmentToLabel: transcript.segmentToLabel, latest, answerLanguage: body.answerLanguage,
-      }), { effort: 'low' }, { fallback: model, thinkingOff: true }), OPEN_OUTPUT), openTimeoutMs, 'open');
-      say = String(out.say || '').trim();
+      }), { effort: OPEN_EFFORT }, { fallback: model }), isAsk ? ASK_OPEN_OUTPUT : OPEN_OUTPUT), openTimeoutMs, 'open');
+      say = String(out.say || '').trim() || (isAsk ? card.question || card.text : '');
       if (!say) throw httpError(502, 'empty_answer', AI_MESSAGES.empty_answer);
-      follow = followUpAsk(card, rankCards(cards, lines[lines.length - 1]?.ts || now()), { priceAsked });
+      if (isAsk) {
+        const why = String(out.why || '').trim().slice(0, 1000);
+        const listenFor = String(out.listen_for || '').trim().slice(0, 1000);
+        notes = { ...(why ? { why } : {}), ...(listenFor ? { listenFor } : {}) };
+      } else {
+        follow = followUpAsk(card, rankCards(cards, lines[lines.length - 1]?.ts || now()), { priceAsked });
+      }
     }
     const at = now();
-    const spoken = { say: say.slice(0, 2000), ask: follow?.question || null, askCardId: follow?.id || null, at };
+    const spoken = { say: say.slice(0, 2000), ask: follow?.question || null, askCardId: follow?.id || null, ...notes, at };
     await cref.set({ spoken, opened: true, openedAt: at, seen: true, seenAt: card.seenAt || at }, { merge: true });
     return { ...card, spoken, opened: true, openedAt: at, seen: true, seenAt: card.seenAt || at };
   }
@@ -333,7 +342,7 @@ export function createCardsRouter({
     const { cref, card } = await cardOf(ref, req.params.cardId);
     // Written once: after that the card never changes.
     if (card.spoken) { res.json({ card: publicCard(card) }); return; }
-    if (!anthropic && card.kind !== 'ask') throw httpError(503, 'ai_unavailable', AI_MESSAGES.ai_unavailable);
+    if (!anthropic && card.kind !== 'ask') throw httpError(503, 'ai_unavailable', AI_MESSAGES.ai_unavailable); // an Ask card falls back to its question
     const key = `${ref.id}/${card.id}`;
     if (!opening.has(key)) opening.set(key, writeSpoken(req, body, ref, snap, cref, card).finally(() => opening.delete(key)));
     res.json({ card: publicCard(await opening.get(key)) });
