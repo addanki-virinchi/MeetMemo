@@ -34,6 +34,7 @@
   const MAX_STATUS_MEETINGS = 5;
   const RETRY_MIN_MS = 2_000;
   const RETRY_MAX_MS = 60_000;
+  const SWEEP_EVERY_MS = 60_000;
 
   const fail = (code, message, status) => Object.assign(new Error(message), { code, status });
   const qKey = (tab, owner) => `${Q_PREFIX}${tab}:${owner}`;
@@ -50,11 +51,23 @@
     // Serializes every read-modify-write of queue/status keys in this (only) writer context.
     const mutate = (fn) => { const run = chain.then(fn, fn); chain = run.then(() => {}, () => {}); return run; };
     const get = async (k) => (await storage.get(k))[k];
+    // Only this engine's own keys (queues + mappings). Never storage.get(null): local storage also
+    // holds the panel's full transcript copies (megabytes in a long meeting), and drain runs after
+    // every caption batch, so reading everything made the worker's cost grow with the meeting.
+    const OWN = (k) => k.startsWith(Q_PREFIX) || k.startsWith(MAP_PREFIX);
+    const hasGetKeys = typeof storage.getKeys === 'function'; // Chrome 130+
+    async function ownEntries() {
+      if (!hasGetKeys) return Object.fromEntries(Object.entries(await storage.get(null)).filter(([k]) => OWN(k)));
+      const keys = (await storage.getKeys()).filter(OWN);
+      return keys.length ? storage.get(keys) : {};
+    }
+    const ownKeys = async () => (hasGetKeys ? (await storage.getKeys()).filter(OWN) : Object.keys(await ownEntries()));
     const creating = new Map(); // `${uid}:${tab}` -> Promise<mapping>
     let draining = null;
     let rerun = false;
     let retryDelay = RETRY_MIN_MS;
     let retryPending = false;
+    let lastSweep = -Infinity;
 
     async function api(idToken, path, { method = 'GET', body } = {}) {
       const res = await fetchImpl(`${baseUrl}${path}`, {
@@ -169,9 +182,13 @@
     // Moves lines captured while signed out into the signed-in account's queue.
     function claimAnonymous(user) {
       return mutate(async () => {
-        const all = await storage.get(null);
-        for (const [k, q] of Object.entries(all)) {
-          if (!k.startsWith(Q_PREFIX) || parseQKey(k).owner !== ANON) continue;
+        // Usually there is no anonymous queue: list keys only and read nothing.
+        const anon = (await ownKeys()).filter((k) => k.startsWith(Q_PREFIX) && parseQKey(k).owner === ANON);
+        if (!anon.length) return;
+        const all = await storage.get([...anon, ...anon.map((k) => qKey(parseQKey(k).tab, user.uid))]);
+        for (const k of anon) {
+          const q = all[k];
+          if (!q) continue;
           const target = qKey(q.tab, user.uid);
           const t = all[target] || { ...q, owner: user.uid, lines: {}, dropped: 0 };
           for (const [id, l] of Object.entries(q.lines)) if (!t.lines[id] || t.lines[id].rev <= l.rev) t.lines[id] = l;
@@ -264,9 +281,11 @@
 
     async function drainOnce() {
       const user = await authority.getUser();
-      const all = await storage.get(null);
-      // Expire queues held for other accounts and stale mappings.
-      for (const [k, v] of Object.entries(all)) {
+      // Expire queues held for other accounts and stale mappings. The limits are days long, so
+      // once a minute is plenty; drain itself runs after every caption batch.
+      const sweep = now() - lastSweep >= SWEEP_EVERY_MS;
+      if (sweep) lastSweep = now();
+      for (const [k, v] of Object.entries(sweep ? await ownEntries() : {})) {
         if (k.startsWith(Q_PREFIX) && parseQKey(k).owner !== user?.uid && now() - (v.updatedAt || 0) > HELD_RETENTION_MS) {
           log.warn(`[MeetMemo sync] discarding ${Object.keys(v.lines || {}).length} line(s) held too long for another account`);
           await mutate(() => storage.remove(k));
@@ -275,7 +294,7 @@
       }
       if (!user) return;
       await claimAnonymous(user);
-      const keys = Object.keys(await storage.get(null)).filter((k) => k.startsWith(Q_PREFIX) && parseQKey(k).owner === user.uid);
+      const keys = (await ownKeys()).filter((k) => k.startsWith(Q_PREFIX) && parseQKey(k).owner === user.uid);
       let firstError = null;
       for (const key of keys) {
         try {

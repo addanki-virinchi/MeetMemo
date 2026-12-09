@@ -386,3 +386,22 @@ test('SYNC-06: a 401 from the backend forces one token refresh and the save is r
   assert.equal(refreshes, 1);
   assert.deepEqual(backend.all().map((s) => s.text), ['hello']);
 });
+
+// ---------------------------------------------------------------- SYNC-PERF-01 cost per batch
+
+test("SYNC-PERF-01: saving a caption batch never reads the panel's transcript copies (no storage.get(null))", async () => {
+  const browser = createBrowser(); const backend = meetingsBackend();
+  // The panel bundle keeps full transcript copies in local storage; a long meeting is megabytes.
+  browser.local.data.set('store_state_transcript_big-1', { blocks: Array.from({ length: 3000 }, (_, i) => ({ transcript: `line ${i}` })) });
+  browser.local.data.set('store_state_transcripts', { ids: ['big-1'] });
+  const reads = [];
+  const realGet = browser.local.get.bind(browser.local);
+  browser.local.get = (keys) => { reads.push(keys); return realGet(keys); };
+  const worker = startWorker(browser, backend); await signIn(worker, 'A');
+  const tab = meetTab(browser);
+  for (let i = 0; i < 5; i++) { tab.speak(`m${i}`, `hello ${i}`); tab.flush(); await settle(40); }
+  assert.deepEqual(texts(backend), ['hello 0', 'hello 1', 'hello 2', 'hello 3', 'hello 4']);
+  assert.equal(reads.filter((k) => k === null || k === undefined).length, 0, 'no full-storage reads');
+  const flat = reads.flatMap((k) => (Array.isArray(k) ? k : [k]));
+  assert.ok(!flat.some((k) => String(k).startsWith('store_state_transcript')), 'transcript copies are never read');
+});

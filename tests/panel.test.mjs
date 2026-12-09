@@ -67,6 +67,69 @@ test('PANEL-FOLLOW-02: scrolling up to read pauses following and shows "Back to 
   assert.equal(jump(), false);
 });
 
+// ---------------------------------------------------------------- PANEL-PERF: per-caption cost
+
+// The shipped incremental grouping (mmTLc), cut from the bundle and run over a greedy grouper with
+// per-group state (like the bundle's TL: speaker, time gap from the group's last line, length cap).
+function groupingUnderTest() {
+  const from = content.indexOf('var mmTLs=');
+  const to = content.indexOf('function sJe(e,t,n){', from);
+  assert.ok(from > 0 && to > from, 'mmTLc found in the bundle');
+  let calls = 0;
+  const TL = (e, mode = 'long') => {
+    calls += 1;
+    const cap = mode === 'short' ? 2 : 4;
+    const r = e.filter((b) => !b.isDeleted);
+    const out = [];
+    let g = null;
+    for (const b of r) {
+      const last = g?.blocks.at(-1);
+      if (g && g.speaker === b.speaker && b.ts - last.ts < 30 && g.blocks.length < cap) { g.blocks.push(b); g.text += ' ' + b.text; }
+      else { g = { speaker: b.speaker, blocks: [b], text: b.text }; out.push(g); }
+    }
+    return out;
+  };
+  const mmTLc = new Function('TL', `${content.slice(from, to)};return mmTLc;`)(TL);
+  return { mmTLc, TL, calls: () => calls };
+}
+const shape = (groups) => groups.map((g) => `${g.speaker}:${g.blocks.map((b) => `${b.id}=${b.text}`).join(',')}`);
+
+test('PANEL-PERF-01: incremental speaker grouping always equals a full regroup', () => {
+  const { mmTLc, TL } = groupingUnderTest();
+  let seed = 7;
+  const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+  for (let run = 0; run < 40; run += 1) {
+    let blocks = []; let ts = 0; let id = 0; const mode = run % 3 ? 'long' : 'short';
+    for (let step = 0; step < 150; step += 1) {
+      const op = rnd(10);
+      const next = blocks.slice(); // immutable updates, like the store (unchanged blocks keep identity)
+      if (op < 5 && next.length) { const k = next.length - 1 - rnd(Math.min(3, next.length)); next[k] = { ...next[k], text: next[k].text + ' w' }; } // revise a recent line
+      else if (op < 8 || !next.length) { ts += rnd(50); next.push({ id: ++id, speaker: 'ABC'[rnd(3)], ts, text: `l${id}` }); } // new line
+      else if (op < 9) { const k = rnd(next.length); next[k] = { ...next[k], text: next[k].text + ' edit' }; } // edit anywhere
+      else { const k = rnd(next.length); next[k] = { ...next[k], isDeleted: true }; } // delete
+      blocks = next;
+      assert.deepEqual(shape(mmTLc(blocks, mode)), shape(TL(blocks, mode)), `run ${run} step ${step}`);
+    }
+  }
+});
+
+test('PANEL-PERF-02: per-caption work no longer scales with the meeting', () => {
+  // Grouping: a revision of the newest line regroups only the tail, not 3,000 lines.
+  const { mmTLc } = groupingUnderTest();
+  let blocks = Array.from({ length: 3000 }, (_, i) => ({ id: i, speaker: i % 2 ? 'A' : 'B', ts: i * 40, text: `line ${i}` }));
+  const first = mmTLc(blocks, 'long');
+  blocks = blocks.slice(); blocks[2999] = { ...blocks[2999], text: 'line 2999 more' };
+  const second = mmTLc(blocks, 'long');
+  assert.equal(second.length, first.length);
+  assert.equal(second.filter((g, i) => g === first[i]).length, first.length - 2, 'all but the last two groups are reused as-is');
+  // Key-points badge: bounded text length instead of joining the whole transcript on every render.
+  assert.equal(content.split('(e?.blocks||[]).map(m=>m.transcript).join("").length').length - 1, 0);
+  assert.equal(content.split('s=(()=>{let n=0;for(let m of e?.blocks||[])if((n+=(m.transcript??"").length)>ZLe())break;return n})(),').length - 1, 1);
+  // Caption upsert searches from the newest line; the widget uses the incremental grouping.
+  assert.equal(content.split('o,a=(()=>{for(let k=n.length-1;k>=0;k--)if(n[k].messageId===t.messageId)return n[k]})();').length - 1, 1);
+  assert.equal(content.split('return t?.blocks?.length?mmTLc(t.blocks,s):h},[t?.blocks,f,s])').length - 1, 1);
+});
+
 test('PANEL-FOLLOW-03: an upward scroll the user did not make (no recent input) never pauses following', () => {
   const { f, scroll, jump } = followLogic();
   scroll(1000); // e.g. the list re-measured itself

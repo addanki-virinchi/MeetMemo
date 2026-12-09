@@ -35,6 +35,7 @@ export function createBrowser({ extId = 'ext' } = {}) {
     };
     return {
       data,
+      async getKeys() { await tick(); return [...data.keys()]; },
       async get(keys) {
         await tick();
         if (keys === null || keys === undefined) return Object.fromEntries([...data].map(([k, v]) => [k, clone(v)]));
