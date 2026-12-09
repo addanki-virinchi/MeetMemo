@@ -198,10 +198,14 @@ The production bundles are edited only at these anchors. Each is present exactly
 
 ### Tests
 
-* Extension: `node --test "tests/*.test.mjs"`, run from this folder. The tests run the real
+Needs Node 20 or newer; nothing else is installed for the extension tests.
+
+* Extension: `npm test`, run from this folder (any OS, any shell). The tests run the real
   files in isolated VM contexts with fake storage, ports, auth and backend. No browser or
-  account is used.
-* Backend: `cd backend && npm test`. Route tests run against an in-memory Firestore fake.
+  account is used. (`node --test "tests/*.test.mjs"` also works, but only on Node 21+.)
+* Backend: `npm run test:backend` (or `cd backend && npm install && npm test`). Route tests run
+  against an in-memory Firestore fake.
+* Both: `npm run test:all`.
 
 ### Internal bug tracker (V1 testing)
 

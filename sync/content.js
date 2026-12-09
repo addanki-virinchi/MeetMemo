@@ -60,9 +60,11 @@
     return id;
   }
 
+  // The first caption's time, kept as lines arrive: meetingInfo() runs on every flush, every turn
+  // and every dock scan, so it must not walk all (up to MAX_TRACKED) accepted lines each time.
+  let firstTs = null;
   function meetingInfo(code) {
-    let startedAt = Date.now();
-    for (const a of accepted.values()) if (a.ts < startedAt) startedAt = a.ts;
+    const startedAt = firstTs ?? Date.now();
     const name = P.NAMES[platform] || 'Meeting';
     const when = new Date(startedAt).toLocaleString();
     const upwork = platform === 'upwork' || upworkCalls.has(`${platform}:${code}`);
@@ -144,6 +146,7 @@
     const prev = accepted.get(key);
     if (prev && (rev < prev.rev || (rev === prev.rev && text === prev.text))) return; // stale or duplicate
     const ts = prev?.ts ?? Date.now(); // first-seen time keeps ordering stable across edits
+    if (firstTs === null || ts < firstTs) firstTs = ts;
     accepted.delete(key); // re-insert so the cap evicts the least recently changed
     const speaker = m.deviceName || speakers.get(m.deviceId);
     accepted.set(key, { rev, text, ts, ...(speaker ? { speaker: String(speaker).slice(0, 200) } : {}) });

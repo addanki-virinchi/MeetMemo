@@ -230,6 +230,29 @@ test('SHARE-01: viewer opened before a held save refreshes when the save lands',
   assert.equal(v.els.notice.hidden, true);
 });
 
+test('VIEW-LIVE-01: the live view keeps updating while saves arrive faster than a reload takes', async () => {
+  // A long meeting on a slow backend: one reload (meeting + segments) takes ~600 ms while a save lands
+  // every ~250 ms. Each new save used to cancel the reload in flight, so nothing showed until the
+  // room went quiet. A reload in flight must finish (and one more follows it).
+  const browser = createBrowser(); const backend = viewerBackend();
+  const fast = backend.fetchImpl;
+  backend.fetchImpl = async (url, opts) => { await new Promise((r) => setTimeout(r, 300)); return fast(url, opts); };
+  await browser.local.set({ meetmemo_session: sessionFor('A', 's1') });
+  const v = openViewer(browser, backend, '?id=m1&live=1');
+  await new Promise((r) => setTimeout(r, 800)); await settle(20);
+  const statusBase = { uid: 'A', sid: 's1' };
+  let shownWhileTalking = 0;
+  for (let i = 1; i <= 12; i += 1) {
+    backend.st.segments = Array.from({ length: i }, (_, k) => seg(k));
+    await browser.local.set({ meetmemo_sync_status: { ...statusBase, meetings: { t: { meetingId: 'm1', state: 'saving', queued: 1, savedAt: i * 10, at: i } } } });
+    await new Promise((r) => setTimeout(r, 250));
+    shownWhileTalking = Math.max(shownWhileTalking, v.rows());
+  }
+  assert.ok(shownWhileTalking >= 3, `new lines appear while people are still talking (saw ${shownWhileTalking})`);
+  await new Promise((r) => setTimeout(r, 1800)); await settle(40);
+  assert.equal(v.rows(), 12, 'the last save is shown once things go quiet');
+});
+
 test('SHARE-01: a failed save is shown, not hidden; status for another account is ignored', async () => {
   const browser = createBrowser(); const backend = viewerBackend();
   await browser.local.set({ meetmemo_session: sessionFor('A', 's1') });
@@ -404,8 +427,8 @@ test('ROUTE-01: bundle bridge anchors are present exactly once', () => {
   assert.equal(content.split('createElement(yRe,').length - 1, 0, 'no Notes sub-tab either');
   assert.match(read('sync/assist-dock.js'), /self\.MEETMEMO_CLAUDE_DOCK\?\.mountToggle\(toggleHost\)/);
   assert.match(read('sync/claude-dock.js'), /self\.MEETMEMO_CLAUDE_DOCK = \{\s*mountToggle\(host\)/);
-  // Dragging starts from the header or the toolbar's empty space, so scrollbars and transcript
-  // text stay usable; buttons and other controls never start a drag.
+  // Dragging starts from the header's empty space (there is no toolbar any more), so scrollbars and
+  // transcript text stay usable; buttons and other controls never start a drag.
   once(content, 'BNe.default,{nodeRef:p,handle:".mm-header, .mm-toolbar",cancel:"#MeetMemo-notes-container, #MeetMemo-ai-chat-input, .lang-debug-panel, button, a, input, textarea, select, [role=button], [role=menu], [role=dialog], .cursor-pointer"}');
   // The header's arrow collapses the widget to its header and expands it again; the body stays
   // mounted (CSS folds it away) so transcription keeps running.
@@ -416,16 +439,19 @@ test('ROUTE-01: bundle bridge anchors are present exactly once', () => {
   // Ask me anything: voice input fills the box; questions are answered in the widget.
   once(content, 'ie.default.createElement(mmMic,{value:r,onText:i}),ie.default.createElement(Fv,{entryMethod:"custom_user_prompt"');
   once(content, 'if(self.MEETMEMO_ASSIST){self.MEETMEMO_ASSIST.ask(r)&&i("");return}');
-  // Views fill the space between tabs and toolbar via CSS, so a window resize can't leave a gap.
+  // Views (Transcript, Claude, Cards) fill the space below the tabs via CSS, so a window resize can't leave a gap.
   once(content, 'Iv.default.createElement("div",{className:"mm-transcript",style:{position:"relative"}}');
-  // The widget keeps its 430 x 688 size: mmBodyH (content.js) and ui/widget-theme.css must agree.
-  once(content, '"mm-widget-inner box-content h-auto w-[430px]"');
-  assert.ok(read('ui/widget-theme.css').includes('.mm-widget-inner { width: 430px !important;'), 'CSS width matches');
+  // The widget is compact (360 x 540) so shared screens stay visible: mmBodyH (content.js) and
+  // ui/widget-theme.css must agree.
+  once(content, '"mm-widget-inner box-content h-auto w-[360px]"');
+  assert.ok(read('ui/widget-theme.css').includes('.mm-widget-inner { width: 360px !important;'), 'CSS width matches');
   // Share opens this meeting's saved transcript (MEETMEMO_LINKS), never the hosted share menu.
   once(content, 'ee=()=>(G("Transcript Sharing Started",{source:fv,team_id:n?.team?.id}),Za("share-button"),!1)');
-  once(content, 'var mmBodyH=()=>Math.max(200,(_n()?window.innerHeight-108:Math.min(688,window.innerHeight-24)-56)-60-52)');
+  once(content, 'var mmBodyH=()=>Math.max(160,(_n()?window.innerHeight-108:Math.min(540,window.innerHeight-24)-48)-48)');
   const theme = read('ui/widget-theme.css');
-  for (const rule of ['--mm-widget-h: min(688px, calc(100vh - 24px));', '--mm-header-h: 56px;', '--mm-tabs-h: 60px;', '--mm-toolbar-h: 52px;']) assert.ok(theme.includes(rule), rule);
+  for (const rule of ['--mm-widget-h: min(540px, calc(100vh - 24px));', '--mm-header-h: 48px;', '--mm-tabs-h: 48px;']) assert.ok(theme.includes(rule), rule);
+  assert.ok(!theme.includes('--mm-toolbar-h'), 'no toolbar row in the height budget');
+  assert.match(theme, /\.mm-main > \.mm-claude,\s*\.mm-main > \.mm-transcript,\s*\.mm-main > \.mm-cards-host \{/, 'the Cards view fills the body too');
   assert.ok(manifest.content_scripts.some((c) => c.css?.join() === 'content.css,ui/widget-theme.css'), 'theme loads after content.css');
   once(content, 'Iv.default.createElement("div",{"data-meetmemo-claude-feed":""})');
   assert.equal(content.split('defaultMessage:"Claude"').length - 1, 3, 'tab, minimised button and its tooltip say Claude');

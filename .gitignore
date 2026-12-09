@@ -11,5 +11,4 @@ serviceAccount*.json
 *.pem
 node_modules/
 firebase-debug.log
-CLAUDE.md
 

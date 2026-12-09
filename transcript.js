@@ -54,6 +54,18 @@ let gen = 0; // identity/load generation; stale loads compare against it
 let lines = []; // copy buffer for the currently rendered transcript (original text)
 let lastSavedAt = null;
 let reloadTimer = null;
+// Live refreshes never cancel a reload in flight: on a long meeting one reload can take longer
+// than the gap between saves, and cancelling it each time froze the view until the room went
+// quiet. A save that lands mid-reload asks for exactly one more reload after it.
+let liveLoading = null;
+let liveAgain = false;
+function liveReload() {
+  if (liveLoading) { liveAgain = true; return; }
+  liveLoading = load().finally(() => {
+    liveLoading = null;
+    if (liveAgain) { liveAgain = false; liveReload(); }
+  });
+}
 
 // Rendered state used by Download and translation.
 let shown = null; // { meeting, items, textEls, complete }
@@ -377,8 +389,8 @@ function onStatus(raw) {
   else setNotice(null);
   if (entry.savedAt && entry.savedAt !== lastSavedAt) {
     lastSavedAt = entry.savedAt;
-    clearTimeout(reloadTimer);
-    reloadTimer = setTimeout(load, 300); // coalesce bursts of batches
+    // Coalesce bursts of batches, but never postpone: a steady stream of saves still refreshes.
+    if (!reloadTimer) reloadTimer = setTimeout(() => { reloadTimer = null; liveReload(); }, 300);
   }
 }
 

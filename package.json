@@ -1,0 +1,13 @@
+{
+  "name": "meetmemo-extension",
+  "private": true,
+  "description": "MeetMemo Chrome extension (load this folder unpacked). Dev scripts only: the extension has no npm dependencies.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node scripts/test.mjs",
+    "test:backend": "npm --prefix backend test",
+    "test:all": "node scripts/test.mjs && npm --prefix backend test"
+  }
+}

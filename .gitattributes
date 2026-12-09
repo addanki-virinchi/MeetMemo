@@ -1,0 +1,16 @@
+# Same files on every machine, whatever each developer's core.autocrlf says.
+# Text is stored with LF in the repository (as it already is); each checkout may use its
+# platform's line endings. Binary assets are never converted.
+* text=auto
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.webp binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.pdf binary
+*.zip binary
+*.crx binary

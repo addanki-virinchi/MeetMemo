@@ -1,0 +1,259 @@
+# MeetMemo: feature registry and working rules
+
+**Read this whole file before you change anything.** It lists every feature MeetMemo has and the rules that keep them working.
+**Update it in the same change as every feature you add, change or remove.** Use the "Feature registry" section and, if needed, "Invariants" and "Tests". A feature that is missing from this file will get broken by the next change.
+
+**Never trade existing functionality for a new feature.** Live transcription comes first: a change that makes captions stop, lag or stop scrolling is a regression, whatever else it adds.
+
+Before you finish any change:
+1. Run both test suites (see "Tests"): `npm run test:all` from the repo root. Both must pass with zero failures.
+2. Go through the registry entries your change touches and confirm that each "must keep" item still holds.
+3. If the change touches the panel, capture, sync or AI features, do the manual checks in "Tests → Manual checks" on every platform it can affect.
+4. Add or update the entry for what you built, and add a line to the "Change log" at the bottom.
+
+Git: commit straight to `main` and push. No feature branches, no PRs. Commit only when the user asks.
+
+---
+
+## 1. What MeetMemo is
+
+MeetMemo is a Chrome (MV3) extension that captures live captions from Google Meet, Zoom (web), Microsoft Teams and Upwork meetings. It syncs them to the MeetMemo backend, shows them in an in-meeting panel and in a transcript and history viewer, and adds Claude features: Ask Meet Memo, Recap, the Claude tab buttons and the v3 Cards tab.
+
+| Part | Where | Notes |
+|---|---|---|
+| In-meeting panel (React bundle) | `content.js`, `content.css`, `ui/widget-theme.css` | Minified prebuilt bundle. **Edit only at exact anchors** (see Invariants). Compact 360 × 540 widget, no bottom toolbar (F15). |
+| Our UIs injected into the panel | `sync/*-dock.js`, `ui/panelMenu.js`, `ui/widget-theme.css` | Each one mounts into an empty placeholder element that `content.js` renders (`data-meetmemo-*`), using a shadow root or plain DOM. |
+| Caption capture and sync (tab side) | `sync/content.js`, `sync/platforms.js`, `sync/upwork*.js`, `sync/live-detect.js`, `sync/segment-id.js` | |
+| Service worker | `service-worker.js` imports `sync/worker.js`, `sync/live-worker.js`, `sync/assist-worker.js`, `sync/cards-worker.js`, `sync/upwork-worker.js`, `extension-auth/*` | |
+| Pages | `history.*`, `transcript.*` (Ask / Recap / live panels in `ai/`), `settings.*`, `behaviour.*`, `help.*`, `privacy.html`, `auth.*`, `popup.*`, `options.*`, `unavailable.*` | |
+| Shared UI helpers | `ui/format.js` (export text), `ui/markdown.js`, `ui/docText.js`, `ui/pages.css` | |
+| Auth and API | `extension-auth/` (`session.js`, `sessionAuthority.js`, `apiClient.js`, `links.js`, `panelPrivacy.js`) | `apiClient.js` holds no secrets, only the Firebase ID token. |
+| Config | `meetmemo.config.js` (`self.MEETMEMO_CONFIG`) | Public values only. |
+| Backend | `backend/` (Express + Firestore, Anthropic SDK) | Deployed via `render.yaml`; see `DEPLOYMENT.md`. |
+| Specs and plans | `MeetMemo-v3-Cards-spec.md`, `docs/v2-ask-ai/PLAN.md`, `MeetMemo_Live_AI_Implementation_Prompt.md` | Read these for the reasoning behind a feature. |
+
+### Developer setup (identical on every machine)
+- **Node 20 or newer** (backend `engines` and root `package.json` say so). The extension tests install nothing; the backend needs `cd backend && npm install` (versions pinned by `backend/package-lock.json`).
+- **Run tests with `npm test` / `npm run test:backend` / `npm run test:all`** from the repo root. `scripts/test.mjs` lists the test files itself, so it works in any shell on Windows, macOS and Linux. Don't document or rely on `node --test "tests/*.test.mjs"`: a quoted glob only expands on Node 21+.
+- **Load the extension unpacked from the repo root.** `manifest.json` has a `key`, so every developer gets the same id `gnolicpkknhchlmmfgamghnjcbmpndlf`, which the backend's `ALLOWED_ORIGINS` and the Google OAuth redirect expect. Never remove the `key`.
+- **API URL**: `meetmemo.config.js` (committed, public). Change it only with `node scripts/set-api-url.mjs <url>`, which also updates `manifest.json` `host_permissions`.
+- **Backend secrets** live in `backend/.env.*` (git-ignored); copy `backend/.env.example`. Never commit secrets or machine paths. No code may reference a local path (`C:\…`, `/Users/…`) or a local-only service.
+- **Line endings**: `.gitattributes` (`* text=auto`) stores text with LF in the repo; each checkout may convert. Tests must not depend on line endings.
+- **This file is committed** (it used to be git-ignored, so other developers never saw these rules).
+
+### Platforms (how captions reach MeetMemo)
+All adapters dispatch the same `MeetMemo-message` DOM events (`type: 'speech'` with `messages`), consumed by both the panel bundle and `sync/content.js`.
+| Platform | Adapter | Notes |
+|---|---|---|
+| Google Meet | `googlemeet.inline.js` (injected by `rtcinjector.js`) | Reads Meet's caption data channel; batches every 500 ms, one entry per caption id. Users must turn on Meet captions. |
+| Zoom (web client) | `zoom.inline.js` | One message per caption event; `title-updated` gives the topic. Works only in the browser client (`*.zoom.us/wc/…`). |
+| Microsoft Teams | `msteams.inline.js` | Batches every 500 ms. No meeting id in the URL: the adapter sends `meeting-id`; until then the tab uses a per-tab id. Panel is **docked** (`_n()`), not floating. |
+| Upwork | `sync/upwork-captions.js` (+ `sync/upwork.js`, `sync/upwork-worker.js`) | Scrapes Upwork's caption feed from the DOM; ids are time + speaker + ordinal so re-renders and reloads update, never duplicate. SPA navigation is followed by injection from the worker. |
+A `speech` event with more than 5 messages (or more than 1 in the first 3 s) is treated as a history replay: saved, but never a new turn for Cards or live answers. Keep adapter batches small (≤ 500 ms) so live lines are never mistaken for history.
+
+### Ports (tab ↔ service worker)
+| Port | Used by | Purpose |
+|---|---|---|
+| `meetmemo-sync` | `sync/content.js` ↔ `sync/worker.js` (+ `live-worker`, `cards-worker` listen) | Segments, meeting mapping, `turn` messages for live detection and Cards |
+| `meetmemo-claude` | `sync/claude-dock.js` | Claude switch state |
+| `meetmemo-assist` | `sync/assist-dock.js` ↔ `sync/assist-worker.js` | Three Claude-tab buttons + Ask me anything |
+| `meetmemo-cards` | `sync/cards-dock.js` ↔ `sync/cards-worker.js` | `watch` / `open` / `dismiss` / `seen` → `{type:'result', reqId, ok, data|error}` and state pushes |
+| `meetmemo-open`, `meetmemo-auth`, `meetmemo-upwork-meeting` | pages / Upwork | Open pages, auth bridge, Upwork in-app navigation |
+
+### Storage keys (`chrome.storage.session` unless noted)
+- `meetmemo_session`: the signed-in session (the source of truth for identity).
+- `meetmemo_map:<uid>:<tab>`: tab → `{meetingId, scheme}` (from `sync.ensureMeeting`).
+- `meetmemo_autoanswer:<uid>:<meetingId>`: **the Claude switch** for the meeting. A missing entry means **on**.
+- `meetmemo_live:<uid>:…`: live auto-answer cards (legacy and default off).
+- `meetmemo_claude:<uid>:…`: Claude-tab answers. `meetmemo_q:…`: queued questions.
+- `meetmemo_cards:<uid>:<meetingId>`: v3 Cards state.
+- `meetmemo_prefs` (local), `meetmemo_sync_status`, `meetmemo_sync_meetings`, `meetmemo_upwork_calls`, `meetmemo_teams_call`.
+
+### Backend routes (all behind `requireAuth` except `/v1/auth`)
+| Mount | File | Notes |
+|---|---|---|
+| `/v1/auth` | `routes/auth.js` | |
+| `/v1/users` | `routes/users.js` | |
+| `/v1/meetings` | `routes/meetingsRouter.js` | Meetings + segments (paged, `after` cursor, max 1000/page). DELETE is recursive and removes every AI subcollection. |
+| `/v1/meetings/:id/ai` | `routes/aiRouter.js` | `ask` (SSE), `threads`, `recap`, `/live` (`aiLiveRouter.js`), `/assist` (`aiAssistRouter.js`), `/cards` (`aiCardsRouter.js`). Mounted **before** the meetings router. |
+| `/v1/context-docs` | `routes/contextDocsRouter.js` | `users/{uid}/contextDocs/{docId}` |
+| `/v1/ai-behaviour` | `routes/aiBehaviourRouter.js` | Per-account behaviour document + `/check` |
+| `/healthz` | `app.js` | `features` list (includes `'ai-cards'`) |
+
+Routers are factories that take `db`, `anthropic`, `now` and limits as arguments, so tests can run them on `backend/test/fakeFirestore.js`. Model choice and prices are in `backend/src/ai/models.js` (`applyModelChoice`, `costOf`, `PRICES`). Config is in `backend/src/config.js`.
+
+---
+
+## 2. Feature registry
+
+Each entry gives what the feature does, where it lives, what must keep working, and the tests that cover it.
+
+### F1. Caption capture and transcript sync (Meet, Zoom, Teams, Upwork)
+- What: reads live captions on each platform, settles them into segments, and appends them to `/v1/meetings/:id/segments`. Retries offline and shows the sync status in the panel.
+- Where: `sync/content.js`, `sync/platforms.js`, `sync/worker.js`, `sync/segment-id.js` (ids `m2_<32 hex>`), `sync/upwork.js`, `sync/upwork-captions.js`, `sync/upwork-worker.js` (injection for Upwork SPA navigation and tabs that were already open).
+- Must keep: segment ids are stable (deduplication relies on them). `MEETMEMO_SYNC.recentLines` is exported. `ensureMeeting(uid, tab, meeting)` returns `{meetingId, scheme}`. Captions from earlier in the meeting (history) are never treated as new turns. Pause in the panel pauses capture here too (`isPaused()` reads the bundle's state).
+- Must keep (speed): the caption path does constant work per line. `meetingInfo()` (called on every flush, every turn and every dock scan) uses the tracked `firstTs`, never a loop over all accepted lines. The sync port's `received` reply never waits on Cards, Claude or any network call other than its own queue write.
+- Tests: `SYNC-*`, `PLATFORM-*`, `UPWORK-*`, `ROUTING-*`, `PANEL-PAUSE-*`.
+
+### F2. Sign-in and session authority
+- What: Google / Firebase sign-in. One session authority, in the service worker. Every view follows the signed-in identity and drops the previous account's data when the account changes.
+- Where: `extension-auth/*`, `auth.*`, `background.js`.
+- Must keep: `apiClient` `expectUid` refuses to send another account's token. Retries once after a 401. Every async view step checks its generation/uid.
+- Tests: `AUTH-*`, `GOOGLE-*`, `SHARE-*`.
+
+### F3. Pages: history, transcript viewer, settings, help, privacy, unavailable
+- What: meeting list and search, transcript reader (live view `?live=1`), settings, help, privacy. The panel "More" menu (`ui/panelMenu.js`) opens them.
+- Where: `history.*`, `transcript.*`, `settings.*`, `help.*`, `privacy.html`, `unavailable.*`, `extension-auth/links.js`, `ui/pages.css`.
+- Must keep (live view `?live=1`): each new `savedAt` asks for a reload through `liveReload()`, **throttled** to 300 ms (never postponed by later saves) and **never cancelling a reload in flight**; a save that lands mid-reload queues exactly one more. (Before 2026-12-09 every save cancelled the running reload, so on a long meeting the live view froze until the room went quiet.) Identity changes still cancel through `gen`.
+- Tests: `VIEW-*` (incl. `VIEW-LIVE-01`), `PAGES-*`, `PRIVACY-*`, `UI-*`, `ROUTE-*`.
+
+### F4. Export (transcript and history download)
+- What: plain-text export of a meeting. **Includes the v3 cards section** (`cardsText`).
+- Where: `ui/format.js` (`cardsText(cards, items)` exported), `transcript.js` (`exportText(cards)`, `savedCards()`, async download), `history.js` (`meetingText` appends cards via `api.listCards?.`; on error it uses `[]`).
+- Must keep: export works when the backend has no cards route (errors give an empty list).
+- Tests: `EXPORT-*`, `FORMAT-*`, `CARDS-UI-02`.
+
+### F5. Bug tracker / diagnostics
+- Where: `debug/`, tests `BUGS-*`.
+
+### F6. Ask Meet Memo (transcript page chat)
+- What: questions about the saved transcript, answered with Claude over SSE and with `[[cite:N]]` time chips. Threads are saved with the meeting. A calculator tool (no `eval`) checks that each number appears on the line it cites.
+- Where: `ai/askPanel.js`, `backend/src/ai/{prompts,citations,calculator,transcript}.js`, `aiRouter.js`.
+- Tests: `V2-ASK-*`, `V2-CALC-*`, `V2-PROMPT-*`, `V2-EXT-*`, `AI-*`, `VIEW-AI-*`. Plan: `docs/v2-ask-ai/PLAN.md`.
+
+### F7. Recap
+- What: summary, decisions, action items, open questions (and an Upwork follow-up draft). Every field is editable and saved with PUT. Stored at `meetings/{id}/aiRecap/current`.
+- Where: `ai/recapPanel.js`, `backend/src/ai/recap.js`.
+- Tests: `V2-RECAP-*`.
+
+### F8. Model picker
+- What: the user picks the Claude model per feature: **Haiku 5.5, Sonnet 5.5, Opus 5.5** (Opus offered again since 2026-12-08; `RETIRED_MODELS` is empty). `applyModelChoice` sets effort and `max_tokens` (effort high → at least 16000). Opus 5.5 can't turn thinking off (`thinking` is left out) and its API default effort is medium, so effort is always sent.
+- Must keep: every model list matches: `backend/src/ai/models.js` `MODELS`, `assist-dock.js` `MODELS`, the whitelists in `assist-worker.js`, `live-worker.js`, `ai/askPanel.js`, `ai/recapPanel.js`, and `settings.html` / `settings.js` (checked by `V2-EXT-02`).
+- Where: `backend/src/ai/models.js`, settings page.
+- Tests: `MOD-*`, `V2-MOD-*`.
+
+### F9. Claude tab (in-meeting): three buttons + Ask me anything
+- What: **Answer Client**, **Next Best Question**, **Close the Conversation**, and a free-text "Ask me anything". Uses the transcript, the active context documents and the AI behaviour instructions. Identifies the user's own lines on every platform so roles never get mixed up. Uses confident framing with no caveats and no unrequested follow-ups.
+- Where: `sync/assist-dock.js`, `sync/assist-worker.js`, `sync/claude-dock.js`, `backend/src/ai/assist.js` (`identifyUser`, `matchScore`, `isPlaceholder` exported), `backend/src/routes/aiAssistRouter.js`, `backend/src/ai/capabilities.js`.
+- Must keep: **v3 left the three buttons unchanged.** Do not change their behaviour as a side effect of Cards work.
+- Controls row: one row that **never wraps** (`flex-wrap: nowrap`); every control is 32px tall. The AI behaviour chip ("My instructions") and the model picker are one fixed `.tools` group, side by side. The model name has a fixed width, so switching model or effort never moves anything. Only the "This Meeting" label (ellipsis) and the documents chip (icon-only below 400px, via a container query) give up width.
+- Menus (scope, model + effort) are `position: fixed`, placed by `placeMenu(menu, trigger)` just under the trigger, opening to the **right**, moved left only as far as needed to stay inside the assistant's width, with height capped to the window (scrolls inside). This corrects for a transformed ancestor, and the menu follows its trigger on scroll and resize. Never anchor a menu with `right: 0` or `position: absolute` inside the scroll area (it was clipped and pushed down).
+- Tests: `ASSIST-*`, `ASSIST-ROLES-*`, `ASSIST-DOCS-*`, `ASSIST-TONE-*`, `ASSIST-VOICE-*`, `ASSIST-PRIORITY-*`, `ASSIST-ASK-*`.
+
+### F10. Meeting context documents
+- What: documents the user uploads (text is read in the browser; Claude reads PDFs and images on the server). Every **active** document is read by the Claude tab and by Cards.
+- Where: Meetings page UI, `backend/src/routes/contextDocsRouter.js`, `backend/src/ai/extract.js`.
+- Tests: `CTX-*`.
+
+### F11. AI behaviour instructions
+- What: one document per account, in the user's own words, that steers how Claude speaks in the three buttons. It can be switched on and off. An instruction check reports what can't be followed, using capability lists from `capabilities.js`.
+- Where: `behaviour.html/js`, `backend/src/routes/aiBehaviourRouter.js`, `backend/src/ai/behaviourCheck.js`, `npm run eval:behaviour`.
+- Tests: `BEHAVIOUR-*`, `BEHAVIOUR-EXT-*`.
+
+### F12. Live auto-answer (v2, **off by default since v3**)
+- What: detects client questions in live captions and answers them automatically.
+- Where: `sync/live-detect.js`, `sync/live-worker.js`, `ai/livePanel.js`, `backend/src/routes/aiLiveRouter.js`, `backend/src/ai/live.js`.
+- Must keep: gated by `MEETMEMO_CONFIG.liveAutoAnswer === true` (`meetmemo.config.js` sets it to `false`). **Cards replace it.** The detector still runs because it feeds `onTurn` to Cards. Tests turn it on explicitly (`startWorker` sets `liveAutoAnswer = true`).
+- Tests: `LIVE-*`, `LIVE-DET-*`, `LIVE-DOCK-*`, `LIVE-E2E-*`, `LIVE-PARSE-*`, `LIVE-CLIENT-*`.
+
+### F13. Claude switch (per meeting)
+- What: one on/off switch per meeting, stored at `meetmemo_autoanswer:<uid>:<meetingId>`; a missing entry means on. **Since v3 it turns Cards on and off.** Labelled "Cards" in `assist-dock.js`. The tooltip in `claude-dock.js` mentions the Cards tab.
+- Must keep: the cards worker reads the same key. Off means no passes and an "off" state in the Cards tab.
+
+### F14. v3 Cards tab (spec: `MeetMemo-v3-Cards-spec.md`)
+- What: a third panel tab (**Transcript | Claude | Cards**) of **Answer** cards (blue `#8ab4ff`) and **Ask** cards (green), ranked by fixed points.
+- Panel / bundle: `content.js` anchors `y()))},YF=lTt;` (tab button with `data-meetmemo-cards-count` badge) and `m=mmBodyH();if(i==="AskMeetMemoAI"){` (the Cards view, `<div data-meetmemo-cards className="mm-cards-host">`). CSS: `.mm-tab-count`, `.mm-cards-host`, tighter tab padding for three tabs.
+- Dock (`sync/cards-dock.js`, in `manifest.json` after `assist-dock.js`):
+  - **Live list, no extra clicks** (2026-12-08): new and changed cards appear in rank order as state arrives. There is no "N new" marker and no "N more" (every card shows and the panel scrolls). Card elements are cached by id + what they show (`cardNode`) and placed with `reconcile()`, so unchanged cards keep their DOM node and Chrome's scroll anchoring holds the reader's place. The open card stays on screen where it was even if a pass closes or drops it, until it is collapsed or another card is opened. "×N" appears when mentions ≥ 2.
+  - Tapping a card opens it **once**: "Writing what to say…" ("Preparing the question…" for Ask), then the spoken line, then "Then ask …". An Ask card shows "Why ask …" and "Listen for …". Copy and Dismiss buttons. The body is indented to line up with the key words.
+  - Seen ids are sent once.
+  - Off and sign-in states. **No red errors** (2026-12-08): a failed pass shows nothing (the cards and the last good status stay), and a failed tap retries once quietly, then folds the card. Only setup problems (`ai_unavailable`, `route_not_found`) show, as a grey note with `data-status="setup"`. **An empty list always says why** (`data-status`): `waiting` (gate closed; "So far: N of 3"), `processing` (gate open, no completed pass), `none` (a pass completed with nothing to act on).
+- Worker (`sync/cards-worker.js`, `createCardsEngine`):
+  - Triggered by `turn` messages from the detector's `onTurn` (on `meetmemo-sync`).
+  - One pass per meeting at a time, at least 3 s apart. Turns that arrive mid-pass are coalesced into one more run.
+  - Respects the switch. Retries without `accountName`/`userName` on `invalid_request`.
+  - Stores `lastPass`, `needed`, `error` and `running` in session state. A failed pass sets `error` and keeps the last good `lastPass`; the next good pass clears `error`.
+  - On first view, restores cards and `lastPass` from the backend with GET.
+  - Never stores or forwards `warning`; one saved by an older version is dropped.
+- Backend (`backend/src/ai/cards.js` pure logic + `routes/aiCardsRouter.js`):
+  - **Model**: `config.ai.cardsModel` (`AI_CARDS_MODEL`, default `claude-haiku-5-5`), effort high for the passes. Open: `OPEN_EFFORT` = medium, thinking on (was low with thinking off; answers were too generic).
+  - **Gate**: no cards until the client has said 3 substantive things. There are two checks:
+    1. A local check, with no model call: 3 client caption lines of ≥ 5 words that aren't small talk (`substantiveClientLines`).
+    2. The answer pass's own `substantive_client_lines` ≥ 3.
+    - **Once open, the gate stays open.** A later pass that counts fewer still merges its cards (this was a bug that emptied the tab).
+    - No pass when the last line is the user's (once the gate is open); the previous outcome stands.
+    - Every pass saves `lastPass` = `passOutcome(...)`: `{outcome:'waiting', substance, by:'local'|'model'}` or `{outcome:'complete', substance}`.
+  - **Documents (no name check)**: every active Meeting document is context for every call, **used by topic, not by name**. These rules are in `CARDS_SYSTEM` / `OPEN_INSTRUCTION`:
+    - Details personal to the person a document was written for (statements, commitments, preferences) stay attributed to that person by name.
+    - When it's unclear whether such a detail applies to the person on the call, the card asks to confirm.
+    - Who said what comes only from caption speakers.
+    - With no relevant document, Claude works from the transcript alone, and the ask test `tests_theory` can pass from the client's own words.
+    - **There is no "who are the documents for" call and no wrong-person warning** (removed 2026-12-06). `withoutRetired` drops the old `person`/`personFor`/`warning` state fields, and `GET` never returns them. Do not reintroduce a name match that blocks or warns.
+  - **Points** (`POINTS`): client_question 100, worry 40 + 20 per extra mention, best ask 70, number 50, unanswered 45, promise 30, ask 20, plus 10 if the card was raised within 2 min (inclusive) of the newest line. Sort: points, then newer `lastAt`.
+  - **Answer pass** every client turn. **Ask pass** every 60 s, or right away when the gate first opens; it runs in parallel with the answer pass.
+    - Answer-pass merge rules: opened or dismissed cards are frozen. Cards with no valid source lines are dropped. `addressed` → closed. A closed card raised again reopens with a higher count.
+    - Ask-pass quality (`ASK_PASS_INSTRUCTION`): expert-level, one level deeper than what the client said (mechanism, cause, number, tool, threshold), linking facts, never generic discovery questions. **Five tests**: `ten_seconds`, `tests_theory`, `client_words`, `not_asked`, `specific` (names a concrete detail and could only be asked on this call).
+    - Ask-pass merge rules: failing `ten_seconds` or `specific` → hidden (a missing `specific` counts as a pass), failing `not_asked` → closed. At most one `best`, and only if it passes all five tests. Open asks that aren't returned are closed as `replaced`.
+  - **Open** (`POST /:cardId/open`): writes `spoken {say, ask, askCardId, at}` once, deduplicated in flight. `say` is bridge + substance: specific, expert, 3–6 spoken sentences, no invented facts (`OPEN_INSTRUCTION`). "Then ask" is the top Ask card, except for an Ask card itself, an `unanswered` card, or after a price question (`isPriceQuestion`). **For an Ask card** there is a model call (`ASK_OPEN_INSTRUCTION`, `ASK_OPEN_OUTPUT`): `say` is a bridge plus the question, and `spoken` also gets `why` and `listenFor`. With no Claude on the server, `say` falls back to the question itself. The export prints "Why ask" and "Listen for".
+  - Routes: `GET /` → `{enabled, gateOpen, needed, lastPass, cards, closed, all}`. `POST /pass` (lock per meeting → `busy:true`). `POST /seen {ids}`. `POST /:cardId/dismiss`. `POST /:cardId/open`.
+  - Storage: `meetings/{id}/aiCards/{cardId}` (ids `/^k[a-z0-9]{6,40}$/`), `meetings/{id}/aiCardsMeta/state`. `MAX_CARDS` 80 (`trimCards`).
+  - Saved with the meeting, removed by a meeting delete, included in export (F4), listed by `apiClient.listCards`.
+- Replay test: `cd backend && npm run replay:cards -- <transcript.txt> --user "Name" [--docs f] [--model id] [--dec4]`. Uses the real API (needs `ANTHROPIC_API_KEY`) and costs money.
+- Tests: backend `CARDS-01..13` (08 document for X with Y on the call, 09 X's commitment stays X's, 10 no active documents, 11 older meeting with a saved warning, 12 statuses / failed pass / gate stays open, 13 specific test / Ask open fallback); extension `CARDS-DET-01`, `CARDS-E2E-01..04`, `CARDS-UI-01..04` (UI-03: live list, node reuse, pinned open card, Ask notes). The menu placement in `assist-dock.js` has no automated test: check it by hand in a narrow panel.
+
+### F15. In-meeting panel layout and live transcript follow (2026-12-09)
+- What: a compact floating widget, **360 × min(540px, 100vh − 24px)** (was 430 × 688, about a fifth of a laptop screen), so shared screens stay visible; it also collapses to its 48px header. Header 48 + tabs 48 + body; **there is no bottom toolbar box**. The toolbar's three controls (Open transcript `zke`, talk-ratio meter `H2`, Pause/Resume `Hke`) render unchanged in the header as `.mm-header-tools`, left of the privacy shield, and stay usable while collapsed. A paused transcript shows an orange Resume button plus the word "Paused".
+- Live follow (transcript list `iK`, Virtuoso): the list follows new captions unless the **user actually scrolled up** (a scroll event that moves `scrollTop` up within 1.5 s of wheel/touch/key/pointer input). Content growth after a click no longer counts as scrolling away (it used to freeze following for 60 s). While not following, a **"↓ Back to live"** pill (`.mm-jump-live`) shows; it, or scrolling back to the bottom, resumes following. Following also resumes by itself after 60 s.
+- Where: `content.js` anchors `saveStatus:o,mmTools:` (widget → header), `function nCt({mmTools:mmX,` and `justify-end gap-1"},mmX||null,` (header), `var mmBodyH=` (heights), `w-[360px]`, `let mmScroller=` / `scrollerRef:` / `className:"mm-jump-live"` (follow). CSS in `ui/widget-theme.css` (tokens `--mm-widget-h`, `--mm-header-h`, `--mm-tabs-h`; `.mm-header-tools`, `.mm-jump-live`; the Cards view fills the body like the other views).
+- Must keep: `mmBodyH()` and the CSS tokens agree. The brand name, not a control, gives way (ellipsis) when the header is full. Claude tab controls stay on one row at this width (F9: the documents chip goes icon-only below 400px). Teams uses the docked layout (`mm-docked`, height `100vh − 108px`).
+- Tests: `ROUTE-01` (sizes, anchors), `V2-EXT-05` (header tools, no toolbar), `PANEL-PAUSE-01`, `PANEL-FOLLOW-01..03` (runs the follow code cut from the bundle). Check the look by hand (see Manual checks).
+
+---
+
+## 3. Invariants (do not break)
+
+1. **`content.js` is a minified bundle.** Change it only by replacing an exact anchor string that occurs **exactly once**; check this before and after the edit. Never reformat the file. `BUNDLE-01` checks that every component it renders is declared. New panel UI goes into a `data-meetmemo-*` placeholder that a `sync/*-dock.js` script fills in.
+2. **Content scripts in `manifest.json`** must stay in the order `tests/viewer-routing.test.mjs` expects. Update that test's list when you add a script.
+3. **Line endings**: the repo stores LF (`.gitattributes`), but a Windows checkout with `core.autocrlf=true` has CRLF working files (e.g. `meetmemo.config.js`, `ui/format.js`, `transcript.js`). Use the Edit tool; Node/sed replacements that contain `\n` silently fail to match there. Never make code or tests depend on line endings.
+4. **Ownership**: every meeting route returns **404** (not 403) for another user's meeting.
+5. **The Claude switch key** has a single meaning: missing = on. It controls Cards (and live auto-answer when that is enabled in config).
+6. **Identity**: every view and worker step checks the uid/generation it started in. Account changes drop all state.
+7. **No secrets in the extension.** The extension never calls Anthropic directly; everything goes through the backend.
+8. **Model output uses structured output** (`messages.parse` + `zodOutputFormat`, zod/v4 in `backend/src/ai/*`). Text from the model goes into the DOM as text, never as HTML.
+9. **Older servers**: the extension must cope with a backend that doesn't have a route (`route_not_found` in `apiClient`). Never show that as "meeting not found".
+10. The three Claude-tab buttons (F9) and the Ask/Recap pages (F6/F7) are independent of Cards. A Cards change must not touch their prompts or routes.
+11. **Live transcription is never blocked or starved.** Nothing in the caption path (`sync/content.js`, the adapters, the panel list) waits on AI work, the network or a dock. Dock scans (`sync/*-dock.js` run on every page mutation, i.e. constantly in a meeting) must stay cheap. A refresh must never cancel work that is about to show new lines (F3 live view). A view that stops following must say so on screen (F15 "Back to live", F15 "Paused").
+12. **Same code, same behaviour everywhere**: no machine paths, no reliance on a shell's glob expansion or a Node version above the declared minimum (20), no un-committed files that the extension or tests need.
+
+---
+
+## 4. Tests
+
+```bash
+# from the repo root, any OS / shell, Node 20+
+npm test               # extension  (scripts/test.mjs → node --test on every tests/*.test.mjs)
+npm run test:backend   # backend    (cd backend && npm test; run `npm install` there once)
+npm run test:all       # both
+```
+
+Baseline: **extension 150 pass, backend 80 pass, 0 fail** (2026-12-09, live transcription stability and compact panel). A new feature adds tests with a new id prefix and updates the counts here.
+
+Test id prefixes: `SYNC`, `PLATFORM`, `UPWORK`, `ROUTING`, `ROUTE`, `AUTH`, `GOOGLE`, `SHARE`, `VIEW`, `VIEW-LIVE`, `VIEW-AI`, `PAGES`, `PRIVACY`, `UI`, `PANEL-PAUSE`, `PANEL-FOLLOW`, `BUNDLE`, `EXPORT`, `FORMAT`, `BUGS`, `V2-ASK`, `V2-CALC`, `V2-PROMPT`, `V2-EXT`, `V2-RECAP`, `V2-MOD`, `MOD`, `AI-CLIENT`, `AI-ROUTE`, `ASSIST*`, `CTX`, `BEHAVIOUR*`, `LIVE*`, `CARDS*`.
+
+### Manual checks (not covered by automated tests)
+The real panel in a live meeting, and replay runs against the real Claude API, can't be tested here. Before pushing a change to the panel, capture, sync or AI, reload the extension (`chrome://extensions` → Reload), refresh the meeting tab, and on **each platform the change can affect (Meet, Zoom web, Teams, Upwork)** check:
+1. Captions appear in the Transcript tab within ~2 s and keep scrolling for at least 2 minutes, including after switching to Claude/Cards and back, and after clicking in the transcript.
+2. Scrolling up shows "↓ Back to live"; clicking it returns to the newest line.
+3. Pause (header) turns orange and says "Paused"; Resume continues capturing. The popup shows "Saving…" and the line count grows.
+4. `transcript.html?live=1` (Open transcript) keeps adding lines while people talk.
+5. Cards: after the client has said 3 substantive things, cards appear without any click; tapping one writes what to say. Claude tab: the three buttons and Ask me anything answer.
+6. The widget leaves the shared screen visible (360px wide), collapses to its header, and drags from the header. Teams: docked layout fills the side.
+
+---
+
+## 5. Change log
+- 2026-12-09: Live transcription stability. The live transcript page no longer freezes on long meetings: reloads are throttled, never cancelled by the next save (F3, `VIEW-LIVE-01`). The panel's transcript keeps following after a click, and shows "↓ Back to live" when the reader has scrolled up (F15, `PANEL-FOLLOW-*`). `meetingInfo()` is constant-time (F1). Panel: the bottom toolbar box is gone, its controls moved into the header, and the widget is now 360 × 540 instead of 430 × 688; the Cards view fills the body (F15). Same setup everywhere: `npm test` / `test:all` (Node 20+, any shell), `.gitattributes`, and `CLAUDE.md` is committed (no longer git-ignored). Added developer setup, platform notes, invariants 11–12 and manual checks.
+- 2026-12-08: Claude tab: My instructions + model picker are a fixed group in a row that never wraps; menus are fixed-position and never clipped or pushed down (F9). Opus 5.5 is back in the model picker, Settings, and every worker whitelist (F8). Cards tab: no error lines or red text, failed taps retry once quietly, and setup problems show as a grey note (F14).
+- 2026-12-08: Cards: deeper, specific Ask questions (fifth test `specific`, generic ones hidden). Tapping an Ask card writes the question with a bridge plus "Why ask" / "Listen for". Spoken answers at medium effort with a stricter, more detailed prompt. The tab is a live list: no "N new" marker, no "N more", and nodes are reused so scrolling holds (F14). Claude tab: menus open to the right and stay inside the panel; the controls row is aligned to 32px (F9).
+- 2026-12-06: Cards: the document-recipient name check and its warning are removed; documents are used by topic with person-specific details attributed; the empty tab explains why (waiting / processing / none / error); the gate no longer closes again after a lower model count (F14).
+- 2026-12-06: v3 Cards tab (F14). Live auto-answer is now off by default (F12). The Claude switch now controls Cards (F13). Export includes cards (F4). Created this file.

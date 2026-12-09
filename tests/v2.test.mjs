@@ -96,7 +96,7 @@ test('V2-EXT-04: recap client calls and plain-text copy', async () => {
   ].join('\n'));
 });
 
-test('V2-EXT-05: the meeting panel has no save-status icon, a More menu, and only Transcript and Pause in the toolbar', () => {
+test('V2-EXT-05: the meeting panel has no save-status icon, a More menu, and only Transcript and Pause as header tools', () => {
   const content = read('content.js');
   const once = (s) => assert.equal(content.split(s).length - 1, 1, s.slice(0, 80));
   assert.equal(content.split('createElement(QP,').length - 1, 0, 'save-status indicator not mounted (header or minimised)');
@@ -107,6 +107,11 @@ test('V2-EXT-05: the meeting panel has no save-status icon, a More menu, and onl
   once('self.MEETMEMO_PANEL_PRIVACY?self.MEETMEMO_PANEL_PRIVACY.items(ye.default):'); // privacy shield stays
   once('Ln.default.createElement("div",{className:"mm-tool","data-label":"Transcript"},Ln.default.createElement(zke,');
   once('Ln.default.createElement("div",{className:"mm-tool","data-label":t?.isPaused?"Resume":"Pause"},Ln.default.createElement(Hke,');
+  // No separate toolbar box under the transcript: the same controls are handed to the header.
+  assert.equal(content.split('className:"mm-toolbar"').length - 1, 0, 'no bottom toolbar box');
+  once('saveStatus:o,mmTools:Ln.default.createElement("div",{className:"mm-header-tools",ref:d},Ln.default.createElement("div",{className:"mm-tool","data-label":"Transcript"}');
+  once('function nCt({mmTools:mmX,mmCollapsed:mmC,');
+  once('"mm-header-actions flex w-full flex-row justify-end gap-1"},mmX||null,');
   assert.equal(content.split('createElement(pRe,').length - 1, 0, 'no Share button (it duplicated Open transcript)');
   assert.equal(content.split('createElement(bNe,').length - 1, 0, 'no Screenshot button (not available)');
   once('let Bt=null;!1&&(C?Bt='); // minimised screenshot button off

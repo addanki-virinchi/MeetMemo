@@ -1,4 +1,5 @@
-/* MeetMemo meeting widget theme: dark surface, green accents, 430 x 688 draggable panel.
+/* MeetMemo meeting widget theme: dark surface, green accents, compact 360 x 540 draggable panel
+ * (kept small so shared screens stay visible; it also collapses to its header).
  *
  * Loaded after content.css on every meeting page (manifest content_scripts). The bundled panel
  * (content.js) tags its frame with mm-* classes; everything here keys off those classes or the
@@ -10,7 +11,9 @@
  * #MeetMemo-content-div simply come after content.css's own MeetMemo-theme tokens.
  *
  * The heights below must agree with mmBodyH() in content.js:
- *   widget = min(688px, 100vh - 24px) = header 56 + tabs 60 + body + toolbar 52
+ *   widget = min(540px, 100vh - 24px) = header 48 + tabs 48 + body
+ * There is no bottom toolbar: Open transcript, the talk-ratio meter and Pause/Resume sit in the
+ * header (.mm-header-tools), so they stay reachable even when the widget is collapsed.
  */
 
 @layer properties, MeetMemo-theme, MeetMemo-base, MeetMemo-components, MeetMemo-utilities;
@@ -42,10 +45,9 @@
   --mm-radius-lg: 16px;
   --mm-radius: 12px;
   --mm-radius-sm: 10px;
-  --mm-widget-h: min(688px, calc(100vh - 24px));
-  --mm-header-h: 56px;
-  --mm-tabs-h: 60px;
-  --mm-toolbar-h: 52px;
+  --mm-widget-h: min(540px, calc(100vh - 24px));
+  --mm-header-h: 48px;
+  --mm-tabs-h: 48px;
 
   /* ---- re-point the bundle's own tokens at the MeetMemo palette ---- */
   --color-brand: var(--mm-green-deep);
@@ -72,21 +74,23 @@
   color: var(--mm-text) !important;
 }
 .mm-widget.mm-floating { border-radius: 22px !important; }
-.mm-widget-inner { width: 430px !important; max-width: calc(100vw - 16px) !important; }
+.mm-widget-inner { width: 360px !important; max-width: calc(100vw - 16px) !important; }
 .mm-widget-col { display: flex !important; flex-direction: column !important; }
 .mm-main-float {
   height: calc(var(--mm-widget-h) - var(--mm-header-h)) !important;
   border-radius: 0 0 22px 22px !important;
 }
 .mm-main { background: var(--mm-bg) !important; display: flex !important; flex-direction: column !important; }
-/* The views fill whatever lies between the tabs and the toolbar. CSS, not the bundle's pixel
-   heights, decides: those are computed at render time and go stale when the window resizes. */
+/* The views fill whatever lies below the tabs. CSS, not the bundle's pixel heights, decides:
+   those are computed at render time and go stale when the window resizes. */
 .mm-main > .mm-claude,
-.mm-main > .mm-transcript {
+.mm-main > .mm-transcript,
+.mm-main > .mm-cards-host {
   flex: 1 1 0 !important;
   height: auto !important;
   min-height: 0 !important;
 }
+.mm-main > .mm-cards-host { overflow-y: auto !important; }
 .mm-transcript { display: flex !important; flex-direction: column !important; }
 .mm-transcript-scroll { flex: 1 1 0 !important; min-height: 0 !important; padding: 0 6px !important; }
 
@@ -94,7 +98,7 @@
 .mm-header {
   height: var(--mm-header-h) !important;
   box-sizing: border-box !important;
-  padding: 0 12px 0 18px !important;
+  padding: 0 8px 0 14px !important;
   justify-content: center !important;
   background: var(--mm-header) !important;
   border-bottom: 1px solid var(--mm-border) !important;
@@ -105,7 +109,7 @@
 .mm-header:active { cursor: grabbing !important; }
 .mm-grip {
   position: absolute !important;
-  top: 9px !important;
+  top: 4px !important;
   left: 50% !important;
   width: 30px !important;
   height: 8px !important;
@@ -114,24 +118,23 @@
   opacity: 0.9 !important;
   pointer-events: none !important;
 }
-.mm-brand-row { width: 100% !important; }
-.mm-brand { display: inline-flex !important; align-items: center !important; gap: 8px !important; flex: none !important; }
+.mm-brand-row { width: 100% !important; min-width: 0 !important; }
+/* The brand gives way (ellipsis) before any header control is pushed out of the narrow widget. */
+.mm-brand { display: inline-flex !important; align-items: center !important; gap: 7px !important; flex: 0 1 auto !important; min-width: 0 !important; }
 .mm-brand-mark { display: block !important; flex: none !important; }
-.mm-brand-name { font: 700 19px/1 var(--mm-font) !important; letter-spacing: -0.01em !important; color: var(--mm-text) !important; white-space: nowrap !important; }
-.mm-header-actions { gap: 2px !important; }
+.mm-brand-name { font: 700 16px/1 var(--mm-font) !important; letter-spacing: -0.01em !important; color: var(--mm-text) !important; white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; min-width: 0 !important; }
+.mm-header-actions { gap: 2px !important; flex: none !important; width: auto !important; margin-left: auto !important; align-items: center !important; }
 .mm-header-actions button:not(.mm-more-menu *) {
-  width: 32px !important;
-  height: 32px !important;
+  width: 30px !important;
+  height: 30px !important;
   border-radius: 9px !important;
   color: #d3d5d9 !important;
 }
 .mm-header-actions button:not(.mm-more-menu *):hover { background: var(--mm-surface-2) !important; }
-.mm-header-actions svg:not(.mm-more-menu *) { width: 19px !important; height: 19px !important; }
+.mm-header-actions svg:not(.mm-more-menu *) { width: 18px !important; height: 18px !important; }
 .mm-header-actions svg path[fill="#B9BBBE"], .mm-header-actions svg[fill="#B9BBBE"] { fill: #d3d5d9 !important; }
-/* The header and the toolbar's empty space drag the widget; their controls never do. */
-.mm-header button, .mm-header a, .mm-toolbar .cursor-pointer, .mm-toolbar button { cursor: pointer !important; }
-.mm-toolbar { cursor: grab !important; }
-.mm-toolbar:active { cursor: grabbing !important; }
+/* The header's empty space drags the widget; its controls (incl. the header tools) never do. */
+.mm-header button, .mm-header a, .mm-header .cursor-pointer { cursor: pointer !important; }
 .mm-header-actions .mm-collapse-btn svg { width: 20px !important; height: 20px !important; }
 
 /* ---------------- collapsed: only the header shows ----------------
@@ -157,11 +160,11 @@
 }
 
 /* ---------------- tabs: Transcript | Claude | Cards ---------------- */
-.mm-tabs-wrap { height: var(--mm-tabs-h) !important; box-sizing: border-box !important; padding: 8px 14px !important; flex: none !important; }
+.mm-tabs-wrap { height: var(--mm-tabs-h) !important; box-sizing: border-box !important; padding: 6px 10px !important; flex: none !important; }
 .mm-tabs {
   display: flex !important;
   gap: 4px !important;
-  height: 44px !important;
+  height: 36px !important;
   box-sizing: border-box !important;
   padding: 3px !important;
   background: var(--mm-surface) !important;
@@ -182,7 +185,7 @@
   border-radius: 11px !important;
   background: transparent !important;
   color: var(--mm-text-2) !important;
-  font: 600 14px/1 var(--mm-font) !important;
+  font: 600 13px/1 var(--mm-font) !important;
   cursor: pointer !important;
   transition: background 0.15s, color 0.15s, border-color 0.15s !important;
 }
@@ -193,44 +196,52 @@
   color: var(--mm-green) !important;
 }
 .mm-tab:focus-visible { outline: 2px solid var(--mm-green) !important; outline-offset: 1px !important; }
-.mm-tab-icon { width: 18px !important; height: 18px !important; flex: none !important; color: currentColor !important; }
+.mm-tab-icon { width: 16px !important; height: 16px !important; flex: none !important; color: currentColor !important; }
 .mm-tab-label { white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; }
 /* Three tabs share the row (version 3): a little tighter, and the Cards count sits after its label. */
-.mm-tabs .mm-tab { gap: 6px !important; padding: 0 6px !important; }
+.mm-tabs .mm-tab { gap: 5px !important; padding: 0 4px !important; }
 .mm-tab-count { display: inline-flex !important; flex: none !important; }
 
 /* ---------------- Cards tab (sync/cards-dock.js fills it) ---------------- */
 .mm-cards-host { display: block !important; box-sizing: border-box !important; padding: 4px 12px 12px !important; background: var(--mm-bg) !important; }
 
-/* ---------------- toolbar ---------------- */
-.mm-toolbar {
-  height: var(--mm-toolbar-h) !important;
-  box-sizing: border-box !important;
-  display: flex !important;
-  align-items: center !important;
-  justify-content: space-evenly !important;
-  gap: 8px !important;
-  padding: 0 12px !important;
-  flex: none !important;
-  margin-top: auto !important;
-  background: var(--mm-toolbar) !important;
-  border-top: 1px solid var(--mm-border) !important;
-}
-.mm-main-float .mm-toolbar { border-radius: 0 0 22px 22px !important; }
-.mm-toolbar .rounded-\[50\%\] {
+/* ---------------- header tools: Open transcript · talk ratio · Pause/Resume ----------------
+   These used to fill a separate toolbar box under the transcript; they now sit in the header,
+   left of the privacy shield, so the transcript gets the whole body. */
+.mm-header-tools { display: flex !important; align-items: center !important; gap: 2px !important; margin-right: 4px !important; flex: none !important; }
+.mm-header-tools .rounded-\[50\%\] {
   margin: 0 !important;
-  width: 36px !important;
-  height: 36px !important;
+  width: 28px !important;
+  height: 28px !important;
   border: 1px solid var(--mm-border) !important;
   background: #1d1e21 !important;
   box-shadow: none !important;
   transition: background 0.15s, transform 0.1s !important;
 }
-.mm-toolbar .rounded-\[50\%\]:hover { background: var(--mm-surface-3) !important; }
-.mm-toolbar .rounded-\[50\%\]:active { transform: scale(0.96) !important; }
-.mm-toolbar .size-\[50px\] { width: 36px !important; height: 36px !important; }
-/* Smaller glyphs inside the round toolbar buttons (Share, Screenshot, Pause, ...). */
-.mm-toolbar .rounded-\[50\%\] svg { width: 17px !important; height: 17px !important; }
+.mm-header-tools .rounded-\[50\%\]:hover { background: var(--mm-surface-3) !important; }
+.mm-header-tools .rounded-\[50\%\]:active { transform: scale(0.96) !important; }
+.mm-header-tools .size-\[50px\] { width: 28px !important; height: 28px !important; }
+.mm-header-tools .rounded-\[50\%\] svg { width: 15px !important; height: 15px !important; }
+/* While paused the button keeps the bundle's orange fill, so a stopped transcript is obvious. */
+
+/* "Back to live": shown when the reader scrolled up and the transcript is not following. */
+.mm-jump-live {
+  position: absolute !important;
+  left: 50% !important;
+  bottom: 12px !important;
+  transform: translateX(-50%) !important;
+  z-index: 5 !important;
+  padding: 6px 12px !important;
+  border: 1px solid rgba(102, 221, 149, 0.45) !important;
+  border-radius: 999px !important;
+  background: #1d3527 !important;
+  color: var(--mm-green) !important;
+  font: 600 12.5px/1 var(--mm-font) !important;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45) !important;
+  cursor: pointer !important;
+}
+.mm-jump-live:hover { background: #24452f !important; }
+.mm-jump-live:focus-visible { outline: 2px solid var(--mm-green) !important; outline-offset: 2px !important; }
 
 /* Nothing in the narrower panel is clipped: long labels wrap instead of running out of view. */
 .mm-widget .mm-private { flex-wrap: wrap !important; text-align: center !important; padding-inline: 10px !important; }
@@ -386,10 +397,13 @@ textarea.mm-input:focus-visible { border-color: var(--mm-green-line) !important;
 .mm-more-item.danger.is-armed { background: rgba(255, 138, 122, 0.16) !important; box-shadow: inset 0 0 0 1px rgba(255, 138, 122, 0.45) !important; }
 @media (prefers-reduced-motion: reduce) { .mm-more-menu { animation: none !important; } }
 
-/* ---------------- toolbar labels: Transcript · Pause / Resume ---------------- */
-.mm-tool { display: flex !important; align-items: center !important; gap: 6px !important; }
-.mm-tool::after {
-  content: attr(data-label) !important;
-  color: var(--mm-text-2) !important; font: 500 12.5px/1 var(--mm-font) !important; white-space: nowrap !important;
+/* ---------------- header tool labels ----------------
+   Icons only (each has a tooltip); the one exception is a paused transcript, which also says
+   "Paused" next to its orange Resume button so nobody mistakes it for a stuck transcript. */
+.mm-tool { display: flex !important; align-items: center !important; gap: 4px !important; }
+.mm-tool[data-label="Resume"]::after {
+  content: 'Paused' !important;
+  color: #ffb057 !important; font: 600 12px/1 var(--mm-font) !important; white-space: nowrap !important;
+  margin-right: 2px !important;
   pointer-events: none !important;
 }
