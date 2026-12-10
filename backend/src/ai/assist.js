@@ -15,13 +15,19 @@
 // then the transcript, the earlier suggestions and the action instruction.
 import { z } from 'zod/v4';
 import { SOURCES } from './capabilities.js';
+import { fitTranscript, condensedNote, isImageDoc } from './context.js';
 
 export const ACTIONS = ['answer', 'next', 'close'];
 
 // Bounds. Documents: the whole active set is sent on every click, so it is capped (about 100K
 // tokens) and the caller says when something did not fit. Transcript: the whole call, up to the cap.
 export const MAX_DOCS_CHARS = 400_000;
-export const MAX_TRANSCRIPT_LINES = 800; // about an hour of captions: the whole call, not only its end
+export const MAX_TRANSCRIPT_LINES = 5000; // the whole call (several hours of captions); long calls are condensed by fitTranscript
+export const MAX_CLIENT_LINES = 1600; // newest lines the extension may send per click (not saved yet)
+// Size budget for the transcript (characters): the recent part word for word, the earlier part
+// reduced to its key lines (context.js). About 50K tokens at most.
+export const TRANSCRIPT_MAX_CHARS = 200_000;
+export const TRANSCRIPT_RECENT_CHARS = 120_000;
 const MAX_LINE_CHARS = 1500;
 
 // The prompt has three layers, and says so, so the model can tell a hard limit from a habit:
@@ -72,7 +78,7 @@ By default, work through them in this order every time, and use all three togeth
 1. The transcript first. Read the whole conversation, from the first line, before writing anything: who the client is, what they asked, what they already said about their situation, numbers and goals, what the user already answered or promised, and where the discussion is now. Your reply must fit this conversation as the next turn in it, not as an answer to the latest line alone: build on earlier answers, stay consistent with them, and do not repeat what was already said.
 2. The documents second. Look up what the transcript needs in the documents. If a document is an Interview Prep with a Copilot Pack (often section 16: likely questions, answers, numbers to know), check the Copilot Pack first, then the prep's other relevant sections. Prefer the documents for facts about this client and the user's offer, prices, results and terms. Search by meaning, not by the exact words: the client's question is rarely phrased like the document (a question about the "rationale for Amazon" is answered by a section such as "Why Amazon", "Channel strategy", "Opportunity" or a prepared answer in the Copilot Pack), and the client's company, products, goals and challenges described anywhere in the documents are all usable. Only conclude that the documents do not cover something after checking the excerpts, the Copilot Pack and every section that could relate to it.
 3. General knowledge third. Fill the remaining gaps with your own professional knowledge and reasoning (how a platform or tactic works, industry norms, what you would recommend and why, simple calculations) so the reply is complete and useful, not a deferral. A "why", "how" or "what would you recommend" question is never a reason to defer: answer it confidently and concretely, building on whatever the documents and the conversation say about the client.
-When sources disagree, the transcript wins over the documents for anything the client said in this call, and both win over general knowledge.
+When sources disagree, the transcript wins over the documents for anything the client said in this call, and both win over general knowledge. Documents marked type="screenshot" (text and descriptions read from images) rank after the other documents and before general knowledge. When a document is out of date against what was said on the call, go with the call.
 If the user's instructions limit the sources (for example "only use my documents", "no general knowledge", "never give generic advice"), follow that exactly. When the permitted sources do not contain what the reply needs, do what the instructions say for that case; if they say nothing, answer only the part the permitted sources support and handle the rest as B3 describes, without filling it from a source the user excluded.
 
 B3. When a detail is missing. Answer with what is known (the figures, ranges and actions in the sources, the approach, the direction of the results) and simply leave the unknown detail out; never announce that it is missing. When the other side asks about the user's own results, clients or experience and no source states them, do not invent any (A2): speak about how the user approaches it and what that approach is built to achieve, and, where it helps, ask one short question about their situation.
@@ -318,7 +324,8 @@ export function buildDocsBlock(docs) {
     const body = text.length > budget ? text.slice(0, budget) : text;
     if (body.length < text.length) cut.push(d.name);
     budget -= body.length;
-    parts.push(`<document name="${clean(d.name, 200).replace(/"/g, "'")}">\n${guard(body)}\n</document>`);
+    const attrs = `${isImageDoc(d) ? ' type="screenshot"' : ''}${d.meetingId ? ' scope="this meeting"' : ''}`;
+    parts.push(`<document name="${clean(d.name, 200).replace(/"/g, "'")}"${attrs}>\n${guard(body)}\n</document>`);
   }
   const text = parts.length
     ? `<context_documents>\n${parts.join('\n')}\n</context_documents>`
@@ -428,12 +435,16 @@ export function buildAssistRequest({
   behaviour = null,
 }) {
   const { self, speakers, known } = identifyUser(lines, [userName, ...userNames]);
-  const rows = lines.map((l) => {
+  // The whole call; a long one keeps its recent part word for word and the key lines before it.
+  const fitted = fitTranscript(lines, { self, maxChars: TRANSCRIPT_MAX_CHARS, recentChars: TRANSCRIPT_RECENT_CHARS });
+  const rows = fitted.lines.map((l) => {
     const raw = String(l.speaker ?? '').trim();
     const who = clean(l.speaker, 200) || 'Unknown speaker';
     const mark = self.has(raw) ? ' (user)' : '';
     return `[${clock(l.ts, timeZone)}] ${who}${mark}: ${clean(l.text)}`;
   });
+  const note = condensedNote(fitted.condensed);
+  if (note) rows.unshift(note);
   const others = speakers.filter((s) => !self.has(s));
   const roles = [];
   if (self.size) {

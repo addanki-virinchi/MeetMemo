@@ -463,6 +463,9 @@ details.faq .answer p:last-child { margin-bottom: 0; }
 .doc-name { font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .doc-meta { color: var(--muted); font-size: 12.5px; display: flex; gap: 10px; flex-wrap: wrap; }
 .doc-meta .warn { color: var(--danger); }
+.doc-meta .scope { color: var(--accent, inherit); font-weight: 600; }
+.doc-scope { display: inline-flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--muted); font-size: 13px; }
+.doc-scope .input { width: auto; padding: 4px 8px; }
 .doc-preview { grid-column: 2 / -1; margin: 2px 0 0; color: var(--ink-2); font-size: 13px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .doc-actions { display: flex; align-items: center; gap: 6px; }
 .doc-toggle { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-2); cursor: pointer; user-select: none; }

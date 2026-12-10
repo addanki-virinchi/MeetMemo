@@ -16,6 +16,7 @@
 //   ask                        a question for the user to ask (one of them is the "best" one)
 import { z } from 'zod/v4';
 import { identifyUser } from './assist.js';
+import { CONTEXT_PRIORITY, fitTranscript, condensedNote } from './context.js';
 
 // ---- Ranking: fixed points (starting values; tune after the replay test) ----
 export const POINTS = {
@@ -66,6 +67,21 @@ export function substantiveClientLines(lines, self) {
   return lines.filter((l) => !self.has(String(l.speaker ?? '').trim()) && words(l.text) >= 5 && !SMALL_TALK.test(String(l.text).trim()));
 }
 
+// What the client said last, as a short mark (line id + a hash of its text, so a revised caption
+// counts as new). The pass route compares it with the mark of the last completed pass and skips
+// the model call when nothing new arrived: the same input would only produce the same cards.
+export function latestClientMark(lines, self) {
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const l = lines[i];
+    if (self.has(String(l.speaker ?? '').trim())) continue;
+    const text = String(l.text || '');
+    let h = 0;
+    for (let j = 0; j < text.length; j += 1) h = (h * 31 + text.charCodeAt(j)) | 0;
+    return `${l.id}:${text.length}:${(h >>> 0).toString(36)}`;
+  }
+  return null;
+}
+
 // ---- Price questions (the spoken line leaves the follow-up question off) ----
 const PRICE = /\b(price|prices|pricing|cost|costs|how much|rate|rates|fee|fees|budget|charge|charges|quote|invoice|pay you|paid|retainer)\b/i;
 export const isPriceQuestion = (text) => PRICE.test(String(text || ''));
@@ -83,29 +99,47 @@ function clock(ts, timeZone) {
   }
 }
 
+// Transcript size budget for the passes (characters, about 80K tokens at most): the recent part
+// word for word, and the key lines of the earlier part (ai/context.js fitTranscript).
+export const TRANSCRIPT_MAX_CHARS = 320_000;
+export const TRANSCRIPT_RECENT_CHARS = 220_000;
+// The transcript is sent in two blocks: complete chunks of this many lines (unchanged from one pass
+// to the next, so prompt caching reuses them) and the newest lines after them.
+export const STABLE_CHUNK = 100;
+
 // The whole transcript with line labels L1..Ln (meaningful only inside one request; they map
-// back to segment ids). The user's lines are marked "(user)".
-export function transcriptBlock(lines, { names = [], timeZone = 'UTC', title } = {}) {
+// back to segment ids). The user's lines are marked "(user)". Labels count every line of the call,
+// also on a long call whose earlier routine lines are left out, so they stay the same from pass to
+// pass. `parts` is the same text split into [stable chunks, newest lines] for caching.
+export function transcriptBlock(lines, { names = [], timeZone = 'UTC', title, maxChars = TRANSCRIPT_MAX_CHARS, recentChars = TRANSCRIPT_RECENT_CHARS } = {}) {
   const { self, speakers } = identifyUser(lines, names);
   const labelToSegment = new Map();
   const segmentToLabel = new Map();
-  const rows = lines.map((l, i) => {
+  const fitted = fitTranscript(lines, { self, maxChars, recentChars });
+  const stableEnd = Math.floor(lines.length / STABLE_CHUNK) * STABLE_CHUNK;
+  let split = 0; // rows before this index belong to the stable part
+  const rows = fitted.lines.map((l, k) => {
+    const i = fitted.keptIndex[k];
     const label = `L${i + 1}`;
     labelToSegment.set(label, l.id);
     segmentToLabel.set(l.id, label);
+    if (i < stableEnd) split = k + 1;
     const raw = String(l.speaker ?? '').trim();
     return `[${label} ${clock(l.ts, timeZone)}] ${clean(l.speaker, 200) || 'Unknown speaker'}${self.has(raw) ? ' (user)' : ''}: ${clean(l.text)}`;
   });
+  const note = condensedNote(fitted.condensed);
   const others = speakers.filter((s) => !self.has(s));
   const head = [
     title && title !== 'Untitled meeting' ? `Meeting: ${clean(title, 300)}` : null,
     self.size ? `The user speaks as: ${[...self].map((s) => clean(s, 200)).join(', ')} (marked "(user)"). Everyone else is the client side.`
       : `The user's lines could not be identified from the caption names. Participants: ${speakers.map((s) => clean(s, 200)).join(', ') || 'unknown'}. Work out which one is the user from the conversation and the documents (the documents are written for the user).`,
   ].filter(Boolean).join('\n');
-  return {
-    text: `<transcript>\n${head}\n${rows.length ? rows.join('\n') : '(no captions yet)'}\n</transcript>`,
-    labelToSegment, segmentToLabel, self, others,
-  };
+  const top = `<transcript>\n${head}${note ? `\n${note}` : ''}`;
+  const text = `${top}\n${rows.length ? rows.join('\n') : '(no captions yet)'}\n</transcript>`;
+  const parts = split > 0 && split < rows.length
+    ? [`${top}\n${rows.slice(0, split).join('\n')}`, `${rows.slice(split).join('\n')}\n</transcript>`]
+    : [text];
+  return { text, parts, labelToSegment, segmentToLabel, self, others, condensed: fitted.condensed };
 }
 
 function cardLine(c, segmentToLabel, ref) {
@@ -149,7 +183,9 @@ How to use the context documents (the user's own prep, written before the call):
 - Details that belong to the person a document was written for (what they said, committed to, prefer, or reported about themselves) stay theirs. Name that person when you use such a detail. Never present it as something the people on this call said, agreed or want.
 - When it is unclear whether such a person-specific detail applies to the person on the call, do not assume it does: check it with them (for example an Ask card such as "Sarah planned the rollout for March. Is that the same for you?").
 - Never comment on whether the names in the documents match the people on the call.
-- When no document is relevant to what is being discussed, or there are none, work from the transcript alone.`;
+- When no document is relevant to what is being discussed, or there are none, work from the transcript alone.
+
+${CONTEXT_PRIORITY}`;
 
 export const ANSWER_PASS_INSTRUCTION = `<task>Answer pass. The client just finished a turn. Read the whole transcript and return the complete current list of Answer cards: things the user should respond to or follow up on.
 
@@ -250,7 +286,10 @@ export function buildPassRequest({ pass, model, docsBlock, transcript, cardsBloc
       role: 'user',
       content: [
         { type: 'text', text: docsBlock.text, cache_control: { type: 'ephemeral' } },
-        { type: 'text', text: transcript.text },
+        // The older, complete chunks of the call are the same on every pass: cached too.
+        ...(transcript.parts?.length === 2
+          ? [{ type: 'text', text: transcript.parts[0], cache_control: { type: 'ephemeral' } }, { type: 'text', text: transcript.parts[1] }]
+          : [{ type: 'text', text: transcript.text }]),
         { type: 'text', text: cardsBlock.text },
         { type: 'text', text: asked },
         { type: 'text', text: `${pass === 'ask' ? ASK_PASS_INSTRUCTION : ANSWER_PASS_INSTRUCTION}${lang ? `\nWrite key words and questions in ${lang}.` : ''}` },

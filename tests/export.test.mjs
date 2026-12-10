@@ -36,7 +36,7 @@ function fakeDom(ids) {
 }
 
 const HISTORY_IDS = ['view-loading', 'view-signed-out', 'view-empty', 'view-list', 'search-wrap', 'search', 'error', 'backend-warning',
-  'groups', 'count-line', 'no-results', 'more', 'sign-in', 'nav-who', 'subtitle', 'context-docs', 'doc-upload', 'doc-file', 'doc-status',
+  'groups', 'count-line', 'no-results', 'more', 'sign-in', 'nav-who', 'subtitle', 'context-docs', 'doc-upload', 'doc-file', 'doc-status', 'doc-scope-wrap', 'doc-scope',
   'doc-list', 'doc-empty', 'export-all', 'export-status'];
 
 // Backend: `meetings` (paged 2 per page) with their segments; every request must carry A's token.

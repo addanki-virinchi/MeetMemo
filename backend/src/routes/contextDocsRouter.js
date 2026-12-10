@@ -1,18 +1,28 @@
 import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
+import crypto from 'node:crypto';
 import { asyncHandler, httpError } from '../middleware/error.js';
 import { EXTRACTABLE } from '../ai/assist.js';
 import { extractText } from '../ai/extract.js';
 
 // Meeting context documents: anything the user wants Claude to know during their calls (client
-// background, requirements, product details, agenda, prepared questions, notes). Uploaded on the
-// Meetings page; every *active* document is read by the in-meeting assistant (aiAssistRouter.js).
+// background, requirements, product details, agenda, prepared questions, notes, screenshots).
+// Uploaded on the Meetings page; every *active* document is read by both AI workflows: the Claude
+// tab (aiAssistRouter.js) and the Cards passes (aiCardsRouter.js), through ai/context.js meetingDocs.
 // Mounted at /v1/context-docs behind requireAuth.
 //
 // Storage: users/{uid}/contextDocs/{docId}
-//   { name, mimeType, size, source: 'text'|'extracted', text, chars, truncated, active, createdAt, updatedAt }
+//   { name, mimeType, size, kind: 'text'|'document'|'image', source: 'text'|'extracted', text,
+//     chars, truncated, active, status: 'processing'|'ready', hash, meetingId, createdAt, updatedAt }
 // Only the extracted plain text is kept; the original file is never stored.
+//   meetingId  null: used in every meeting; a meeting id: used in that meeting only (the meeting
+//              must be the user's; its documents are deleted with it)
+//   hash       sha256 of the uploaded content: the same file uploaded again is not stored or read
+//              by Claude again (same scope: the existing document is returned; another scope: its
+//              text is reused without a new extraction)
+//   status     'processing' while Claude reads a PDF or image (other views list it as such and the
+//              AI ignores it); 'ready' after. A failed read removes the document.
 
 export const MAX_DOCS_PER_USER = 20;
 export const MAX_DOC_CHARS = 200_000; // about 50K tokens per document
@@ -28,12 +38,17 @@ const createSchema = z.object({
   size: z.number().int().nonnegative().optional(),
   text: z.string().max(2_000_000).optional(),
   data: z.string().max(MAX_UPLOAD_BASE64).regex(/^[A-Za-z0-9+/]+=*$/, 'data must be base64').optional(),
+  meetingId: z.string().regex(DOC_ID).nullable().optional(),
 }).strict().refine((b) => (b.text === undefined) !== (b.data === undefined), { message: 'send exactly one of text or data' });
 
 const patchSchema = z.object({
   active: z.boolean().optional(),
   name: z.string().trim().min(1).max(200).optional(),
+  meetingId: z.string().regex(DOC_ID).nullable().optional(),
 }).strict();
+
+const kindOf = (mimeType, extracted) => (/^image\//.test(String(mimeType || '')) ? 'image' : extracted ? 'document' : 'text');
+export const contentHash = (body) => crypto.createHash('sha256').update(body.data !== undefined ? `data:${body.data}` : `text:${body.text}`).digest('hex');
 
 const toMillis = (v) => (v == null ? null : typeof v.toMillis === 'function' ? v.toMillis() : v instanceof Date ? v.getTime() : Number(v) || null);
 
@@ -65,7 +80,12 @@ export function publicDoc(id, d) {
     truncated: !!d.truncated,
     active: d.active !== false,
     preview: String(d.text || '').slice(0, 280),
+    kind: d.kind || kindOf(d.mimeType, d.source === 'extracted'),
+    status: d.status || 'ready',
+    meetingId: d.meetingId || null,
+    hash: d.hash ? String(d.hash).slice(0, 16) : null,
     createdAt: toMillis(d.createdAt),
+    uploadedAt: toMillis(d.createdAt),
     updatedAt: toMillis(d.updatedAt),
   };
 }
@@ -76,6 +96,13 @@ export function createContextDocsRouter({
 }) {
   const router = Router();
   const docsOf = (uid) => db.collection('users').doc(uid).collection('contextDocs');
+
+  // A document can be tied to one of the user's own meetings only (404 otherwise, as everywhere).
+  async function checkMeeting(uid, meetingId) {
+    if (!meetingId) return;
+    const snap = await db.collection('meetings').doc(meetingId).get();
+    if (!snap.exists || snap.data().ownerId !== uid) throw httpError(404, 'not_found', 'Meeting not found');
+  }
 
   async function ownedDoc(req) {
     if (!DOC_ID.test(req.params.docId)) throw httpError(404, 'not_found', 'Document not found');
@@ -105,40 +132,69 @@ export function createContextDocsRouter({
 
   router.post('/', uploadLimiter, asyncHandler(async (req, res) => {
     const body = createSchema.parse(req.body);
+    const meetingId = body.meetingId || null;
+    await checkMeeting(req.user.uid, meetingId);
     const col = docsOf(req.user.uid);
     const existing = await col.get();
+    const hash = contentHash(body);
+    const same = existing.docs.filter((d) => d.data().hash === hash && (d.data().status || 'ready') === 'ready');
+    // The same file again for the same scope: nothing new to store or read.
+    const twin = same.find((d) => (d.data().meetingId || null) === meetingId);
+    if (twin) {
+      res.status(200).json({ ...publicDoc(twin.id, twin.data()), duplicate: true });
+      return;
+    }
     if (existing.size >= MAX_DOCS_PER_USER) {
       throw httpError(409, 'too_many_documents', `You can keep up to ${MAX_DOCS_PER_USER} documents. Delete one you no longer need first.`);
     }
-    let raw;
-    let source;
-    let extractCut = false;
-    if (body.data !== undefined) {
-      if (!EXTRACTABLE[body.mimeType]) {
-        throw httpError(415, 'unsupported_type', 'This file type cannot be read. Upload text, Word, PowerPoint, Excel, PDF or image files.');
-      }
-      const r = await extract(body);
-      raw = r.text;
-      extractCut = r.truncated;
-      source = 'extracted';
-    } else {
-      raw = body.text;
-      source = 'text';
+    if (body.data !== undefined && !EXTRACTABLE[body.mimeType]) {
+      throw httpError(415, 'unsupported_type', 'This file type cannot be read. Upload text, Word, PowerPoint, Excel, PDF or image files.');
     }
-    const normalized = normalizeText(raw);
-    if (!normalized) throw httpError(422, 'empty_document', 'No readable text was found in this file.');
-    const { text, truncated } = fitText(normalized);
+    const extracted = body.data !== undefined;
     const ref = col.doc();
-    await ref.set({
+    const base = {
       name: body.name,
       mimeType: body.mimeType,
       ...(body.size !== undefined ? { size: body.size } : {}),
-      source,
+      kind: kindOf(body.mimeType, extracted),
+      source: extracted ? 'extracted' : 'text',
+      hash,
+      meetingId,
+      active: true,
+      createdAt: FieldValue.serverTimestamp(),
+    };
+    let raw;
+    let extractCut = false;
+    const reuse = same[0]?.data();
+    if (reuse) {
+      // Read before (for another scope): reuse its text, no second extraction.
+      raw = reuse.text;
+      extractCut = !!reuse.truncated;
+    } else if (extracted) {
+      await ref.set({ ...base, status: 'processing', text: '', chars: 0, truncated: false, updatedAt: FieldValue.serverTimestamp() });
+      try {
+        const r = await extract(body);
+        raw = r.text;
+        extractCut = r.truncated;
+      } catch (err) {
+        await ref.delete().catch(() => {});
+        throw err;
+      }
+    } else {
+      raw = body.text;
+    }
+    const normalized = normalizeText(raw);
+    if (!normalized) {
+      await ref.delete().catch(() => {});
+      throw httpError(422, 'empty_document', 'No readable text was found in this file.');
+    }
+    const { text, truncated } = fitText(normalized);
+    await ref.set({
+      ...base,
+      status: 'ready',
       text,
       chars: text.length,
       truncated: truncated || extractCut,
-      active: true,
-      createdAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
     });
     const snap = await ref.get();
@@ -148,6 +204,7 @@ export function createContextDocsRouter({
   router.patch('/:docId', asyncHandler(async (req, res) => {
     const body = patchSchema.parse(req.body);
     const { ref } = await ownedDoc(req);
+    if (body.meetingId) await checkMeeting(req.user.uid, body.meetingId);
     await ref.update({ ...body, updatedAt: FieldValue.serverTimestamp() });
     const snap = await ref.get();
     res.json(publicDoc(ref.id, snap.data()));

@@ -17,6 +17,7 @@ import {
 import { createLiveRouter } from './aiLiveRouter.js';
 import { createAssistRouter } from './aiAssistRouter.js';
 import { createCardsRouter } from './aiCardsRouter.js';
+import { createSegmentCache } from '../ai/context.js';
 
 // Ask Meet Memo: questions about one meeting (and writing requests such as "a summary I can
 // share with my team"), answered by Claude from that meeting's saved transcript, with a
@@ -66,12 +67,15 @@ export function createAiRouter({
   cardsModel = model, cardsPerWindow = 240, cardsOptions = {},
 }) {
   const router = Router({ mergeParams: true });
+  // One cache of saved segments per process, shared by the Claude tab and the Cards passes
+  // (ai/context.js): each meeting is read in full once, then only its newest lines.
+  const segments = createSegmentCache({ FieldPath, now });
   // Live auto-answer (aiLiveRouter.js): /v1/meetings/:id/ai/live
   router.use('/live', createLiveRouter({ db, FieldValue, anthropic, model: liveModel, perWindow: livePerWindow, windowMs, now, ...liveOptions }));
   // In-meeting assistant actions (aiAssistRouter.js): /v1/meetings/:id/ai/assist
-  router.use('/assist', createAssistRouter({ db, anthropic, model: assistModel, perWindow: assistPerWindow, windowMs, ...assistOptions }));
+  router.use('/assist', createAssistRouter({ db, FieldPath, anthropic, model: assistModel, perWindow: assistPerWindow, windowMs, segments, ...assistOptions }));
   // Version 3 Cards tab (aiCardsRouter.js): /v1/meetings/:id/ai/cards
-  router.use('/cards', createCardsRouter({ db, FieldPath, anthropic, model: cardsModel, perWindow: cardsPerWindow, windowMs, now, ...cardsOptions }));
+  router.use('/cards', createCardsRouter({ db, FieldPath, anthropic, model: cardsModel, perWindow: cardsPerWindow, windowMs, now, segments, ...cardsOptions }));
   const meetings = db.collection('meetings');
   const feature = FEATURES.qa;
 

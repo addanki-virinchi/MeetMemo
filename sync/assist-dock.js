@@ -52,7 +52,9 @@
   const byId = Object.fromEntries(ACTIONS.map((a) => [a.id, a]));
   byId.ask = { id: 'ask', label: 'Ask', result: 'Answer' };
 
-  // Model picker (shared with the live answers and Ask Meet Memo through meetmemo_prefs).
+  // Model picker for Immediate AI (the Claude tab; shared with Ask Meet Memo through meetmemo_prefs
+  // aiModel / aiEffort). Default Opus 5.5 at medium effort. The Cards tab has its own model and
+  // effort (Settings: cardsModel / cardsEffort).
   const PREFS_KEY = 'meetmemo_prefs';
   const MODELS = [
     { id: 'claude-haiku-5-5', name: 'Haiku 5.5', hint: 'Fastest answers, lowest cost' },
@@ -64,8 +66,8 @@
     { id: 'medium', name: 'Medium' },
     { id: 'high', name: 'High' },
   ];
-  const DEFAULT_MODEL = MODELS[0].id;
-  const DEFAULT_EFFORT = 'low';
+  const DEFAULT_MODEL = 'claude-opus-5-5';
+  const DEFAULT_EFFORT = 'medium';
   const modelName = (id) => MODELS.find((m) => m.id === id)?.name || 'Claude';
   const effortName = (id) => EFFORTS.find((e) => e.id === id)?.name || '';
 
@@ -398,7 +400,7 @@
   async function refreshDocs(force = false) {
     if (!force && Date.now() - docsAt < 60_000) return;
     docsAt = Date.now();
-    const r = await request({ type: 'docs' });
+    const r = await request({ type: 'docs', meeting: self.MEETMEMO_SYNC?.currentMeeting?.() || undefined });
     if (r.ok) { docs = r.data; render(); }
   }
 
@@ -604,16 +606,16 @@
     scopeMenu.append(
       el('h3', '', 'This meeting'),
       scopeItem('All live answers', 'Every question Claude answered in this call', () => self.MEETMEMO_SYNC?.openTranscript?.()),
-      scopeItem('Meeting documents', 'Upload or manage what Claude reads', () => self.MEETMEMO_LINKS?.openPage('history')),
+      scopeItem('Meeting documents', 'Upload or manage what Claude reads', () => self.MEETMEMO_LINKS?.openPage('history', { meetingId: docs?.meetingId })),
       scopeItem('AI behaviour', 'Set how Claude speaks and responds for you', () => self.MEETMEMO_LINKS?.openPage('behaviour')),
     );
     const scope = dropdown(scopeBtn, scopeMenu);
 
     const docsBtn = button('chip docs');
-    docsBtn.title = 'Upload or manage the documents Claude uses as context (Meetings page)';
+    docsBtn.title = 'Upload or manage the documents and screenshots Claude and Cards use in this meeting (Meetings page)';
     const docsText = el('span');
     docsBtn.append(svg(ICONS.doc, 1.8), docsText);
-    docsBtn.addEventListener('click', () => self.MEETMEMO_LINKS?.openPage('history'));
+    docsBtn.addEventListener('click', () => self.MEETMEMO_LINKS?.openPage('history', { meetingId: docs?.meetingId }));
 
     const behBtn = button('chip beh');
     behBtn.append(svg(ICONS.sliders, 1.8));

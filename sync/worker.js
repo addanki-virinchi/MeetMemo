@@ -408,7 +408,8 @@
     else if (msg.target === 'unavailable') run = openTab(pageUrl(`unavailable.html?feature=${encodeURIComponent(msg.feature || 'hosted')}`), sender.tab);
     else if (msg.target === 'page') {
       if (!OWN_PAGES.includes(msg.page)) return; // only the extension's own pages
-      run = openTab(pageUrl(`${msg.page}.html`), sender.tab);
+      const forMeeting = msg.page === 'history' && typeof msg.meetingId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(msg.meetingId);
+      run = openTab(pageUrl(`${msg.page}.html${forMeeting ? `?meeting=${encodeURIComponent(msg.meetingId)}#context-docs` : ''}`), sender.tab);
     }
     else run = openSignIn();
     run.catch((err) => console.warn('[MeetMemo] could not open page', err));

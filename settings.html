@@ -98,8 +98,8 @@
       </div>
       <div class="setting-row">
         <div>
-          <label class="label" for="ai-model">Claude model</label>
-          <div class="hint">Haiku is fastest and cheapest, Sonnet reads more carefully but is slower and costs more, Opus is the most capable and the slowest and most expensive. Also selectable from the Claude tab in a meeting.</div>
+          <label class="label" for="ai-model">Claude tab model</label>
+          <div class="hint">Immediate answers when you click Answer Client, Next Best Question, Close the Conversation or Ask me anything. Default: Opus 5.5, the most capable. Haiku is fastest and cheapest, Sonnet is in between. Also selectable from the Claude tab in a meeting. Ask Meet Memo and Recap on the transcript page use it too once you pick one here.</div>
         </div>
         <select class="input" id="ai-model">
           <option value="claude-haiku-5-5">Haiku 5.5</option>
@@ -109,10 +109,32 @@
       </div>
       <div class="setting-row">
         <div>
-          <label class="label" for="ai-effort">Effort</label>
-          <div class="hint">How long Claude thinks before answering. Higher is slower and often more accurate.</div>
+          <label class="label" for="ai-effort">Claude tab effort</label>
+          <div class="hint">How long Claude thinks before answering. Default: Medium. Higher is slower and often more accurate.</div>
         </div>
         <select class="input" id="ai-effort">
+          <option value="low">Low</option>
+          <option value="medium">Medium</option>
+          <option value="high">High</option>
+        </select>
+      </div>
+      <div class="setting-row">
+        <div>
+          <label class="label" for="cards-model">Cards model</label>
+          <div class="hint">The background analysis that keeps the Cards tab up to date during a call (about every 5 seconds while people talk). Default: Haiku 5.5, fast and low-cost for frequent runs. Separate from the Claude tab: changing one never changes the other.</div>
+        </div>
+        <select class="input" id="cards-model">
+          <option value="claude-haiku-5-5">Haiku 5.5</option>
+          <option value="claude-sonnet-5-5">Sonnet 5.5</option>
+          <option value="claude-opus-5-5">Opus 5.5</option>
+        </select>
+      </div>
+      <div class="setting-row">
+        <div>
+          <label class="label" for="cards-effort">Cards effort</label>
+          <div class="hint">How much Claude thinks on each background pass. Default: High. Lower is quicker and cheaper.</div>
+        </div>
+        <select class="input" id="cards-effort">
           <option value="low">Low</option>
           <option value="medium">Medium</option>
           <option value="high">High</option>

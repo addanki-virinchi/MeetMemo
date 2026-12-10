@@ -135,6 +135,9 @@ export function createMeetingsRouter({ db, FieldValue, FieldPath }) {
   router.delete('/:id', asyncHandler(async (req, res) => {
     const { ref } = await ownedMeeting(req);
     await db.recursiveDelete(ref); // also removes segments
+    // Context documents uploaded for this meeting only go with it.
+    const own = await db.collection('users').doc(req.user.uid).collection('contextDocs').where('meetingId', '==', ref.id).get();
+    await Promise.all(own.docs.map((d) => d.ref.delete()));
     res.status(204).end();
   }));
 

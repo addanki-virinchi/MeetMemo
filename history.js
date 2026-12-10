@@ -22,6 +22,12 @@ let cursor = null;
 let meetings = []; // { m, heading, created, updated, previewText, card }
 let previewQueue = [];
 let previewActive = 0;
+// Opened from a meeting's Claude tab (history.html?meeting=<id>): uploads can be kept to that
+// meeting. Documents for one meeting are used only in it (and deleted with it).
+const scopeMeeting = (() => {
+  const id = new URLSearchParams(globalThis.location?.search || '').get('meeting');
+  return id && /^[A-Za-z0-9_-]{1,64}$/.test(id) ? id : null;
+})();
 
 function show(view) {
   for (const v of ['loading', 'signed-out', 'empty', 'list']) $(`view-${v}`).hidden = v !== view;
@@ -369,7 +375,13 @@ function renderDocs() {
     name.title = d.name;
     const meta = el('div', 'doc-meta');
     meta.append(el('span', '', fmtChars(d.chars)));
-    if (d.source === 'extracted') meta.append(el('span', '', 'Read by Claude'));
+    if (d.status === 'processing') meta.append(el('span', '', 'Claude is reading it…'));
+    else if (d.kind === 'image') meta.append(el('span', '', 'Screenshot, read by Claude'));
+    else if (d.source === 'extracted') meta.append(el('span', '', 'Read by Claude'));
+    if (d.meetingId) {
+      const m = meetings.find((x) => x.m.id === d.meetingId)?.m;
+      meta.append(el('span', 'scope', d.meetingId === scopeMeeting ? 'This meeting only' : `One meeting only${m?.title ? `: ${m.title}` : ''}`));
+    }
     if (d.createdAt) meta.append(el('span', '', `Added ${F.longDate(new Date(d.createdAt))}`));
     if (d.truncated) meta.append(el('span', 'warn', 'Long file: only the first part is used'));
     main.append(name, meta);
@@ -423,6 +435,7 @@ async function uploadFiles(files) {
   uploading = true;
   $('doc-upload').disabled = true;
   const failed = [];
+  const dupes = [];
   let added = 0;
   for (const file of files) {
     try {
@@ -430,15 +443,18 @@ async function uploadFiles(files) {
       const doc = await readDocument(file);
       if (doc.kind === 'data') docStatus(`Claude is reading ${file.name}. Long PDFs can take a minute or two…`);
       else docStatus(`Uploading ${file.name}…`);
+      const forMeeting = scopeMeeting && $('doc-scope').value === 'meeting';
       const saved = await api.uploadContextDoc({
         name: file.name.slice(0, 200),
         mimeType: mimeFor(file),
         size: file.size,
         ...(doc.kind === 'data' ? { data: doc.data } : { text: doc.text }),
+        ...(forMeeting ? { meetingId: scopeMeeting } : {}),
       }, { expectUid: user.uid });
       if (myGen !== gen) return;
-      docs.push(saved);
-      added += 1;
+      // The same file again: the server returns the document it already has (read once, never twice).
+      if (saved.duplicate) dupes.push(file.name);
+      else { docs.push(saved); added += 1; }
       renderDocs();
     } catch (e) {
       // Internal bug tracker (debug/bug-tracker.js); a no-op when it isn't loaded.
@@ -455,8 +471,10 @@ async function uploadFiles(files) {
   uploading = false;
   $('doc-upload').disabled = false;
   if (myGen !== gen) return;
-  if (failed.length) docStatus(`${added ? `Added ${added}. ` : ''}Couldn't add ${failed.length === 1 ? 'a file' : `${failed.length} files`}: ${failed.join(' ')}`, 'error');
-  else docStatus(`Added ${added} document${added === 1 ? '' : 's'}. Claude will use ${added === 1 ? 'it' : 'them'} in your next meeting.`, 'ok');
+  const already = dupes.length ? ` Already uploaded, not added again: ${dupes.join(', ')}.` : '';
+  if (failed.length) docStatus(`${added ? `Added ${added}. ` : ''}Couldn't add ${failed.length === 1 ? 'a file' : `${failed.length} files`}: ${failed.join(' ')}${already}`, 'error');
+  else if (!added && dupes.length) docStatus(already.trim(), 'ok');
+  else docStatus(`Added ${added} document${added === 1 ? '' : 's'}. Claude and Cards will use ${added === 1 ? 'it' : 'them'} ${scopeMeeting && $('doc-scope').value === 'meeting' ? 'in this meeting' : 'in your meetings'}.${already}`, 'ok');
 }
 
 async function toggleDoc(d, box) {
@@ -516,7 +534,10 @@ auth.onAuthStateChanged((user) => {
   docs = []; $('doc-list').replaceChildren(); $('doc-empty').hidden = true; docStatus('');
   $('context-docs').hidden = !user;
   if (!user) { show('signed-out'); return; }
+  $('doc-scope-wrap').hidden = !scopeMeeting;
+  if (scopeMeeting) $('doc-scope').value = 'meeting';
   loadDocs();
+  if (scopeMeeting) setTimeout(() => $('context-docs').scrollIntoView?.({ block: 'start' }), 0);
   $('subtitle').textContent = `Meetings saved to ${user.email || 'your account'}, newest first. Only you can see them.`;
   show('loading');
   load();

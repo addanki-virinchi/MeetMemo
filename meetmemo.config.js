@@ -11,4 +11,9 @@ self.MEETMEMO_CONFIG = {
   // Version 3: the Cards tab (sync/cards-worker.js) replaced live auto-answer (sync/live-worker.js).
   // true turns the old per-question answers back on alongside the cards.
   liveAutoAnswer: false,
+  // Cards (Background AI): how often a meeting's background analysis may run while the call is
+  // active, in milliseconds. Passes never overlap; turns that arrive during a pass are coalesced
+  // into one more run (sync/cards-worker.js), and the server skips a pass when the client has said
+  // nothing new.
+  cardsIntervalMs: 5000,
 };

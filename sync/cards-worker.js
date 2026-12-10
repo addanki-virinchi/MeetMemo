@@ -3,8 +3,13 @@
 // Meeting tabs (sync/content.js + sync/live-detect.js) report every finished turn over the
 // "meetmemo-sync" port: { type: 'turn', meeting, turn, lines, userName }. For each meeting this
 // engine runs one background pass at a time on the backend (POST /v1/meetings/:id/ai/cards/pass:
-// the answer pass, plus the ask pass when it is due). A turn that arrives while a pass is running
-// is not lost: one more pass runs right after, with the newest lines. Results go to
+// the answer pass, plus the ask pass when it is due), at most once per MEETMEMO_CONFIG
+// cardsIntervalMs (5 s): while people talk, a pass about every 5 seconds rather than one per line.
+// A turn that arrives while a pass is running or waiting is not lost: one more pass runs after,
+// with the newest lines. The server skips the model call when the client said nothing new.
+//
+// Model: the Cards choice from Settings (meetmemo_prefs cardsModel / cardsEffort; default Haiku 5.5
+// at high effort), independent of the Claude tab's aiModel / aiEffort. Results go to
 // chrome.storage.session, which the Cards tab (sync/cards-dock.js) watches over the
 // "meetmemo-cards" port; the tab also asks this worker to open, dismiss or mark cards seen.
 //
@@ -22,7 +27,16 @@
   const AA_PREFIX = 'meetmemo_autoanswer:';
   const MAP_PREFIX = 'meetmemo_map:';
   const PREFS_KEY = 'meetmemo_prefs';
-  const MIN_GAP_MS = 3000; // between two passes of one meeting
+  const MIN_GAP_MS = 5000; // between two passes of one meeting, unless MEETMEMO_CONFIG.cardsIntervalMs says otherwise
+  // Read when each pass is scheduled, so a changed config value applies without a restart.
+  const configuredGap = () => {
+    const v = Number(self.MEETMEMO_CONFIG?.cardsIntervalMs);
+    return Number.isFinite(v) && v >= 1000 ? v : MIN_GAP_MS;
+  };
+  const MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'];
+  const EFFORTS = ['low', 'medium', 'high'];
+  const DEFAULT_MODEL = 'claude-haiku-5-5';
+  const DEFAULT_EFFORT = 'high';
   const TIMEOUT_MS = 240_000; // a sleeping host wakes in ~50 s; high effort thinks first
   const MAX_LINES = 120;
 
@@ -84,6 +98,15 @@
       return out;
     }
 
+    // The Cards model and effort (never the Claude tab's).
+    async function cardsChoice() {
+      const prefs = (await storage.get(PREFS_KEY))[PREFS_KEY] || {};
+      return {
+        model: MODELS.includes(prefs.cardsModel) ? prefs.cardsModel : DEFAULT_MODEL,
+        effort: EFFORTS.includes(prefs.cardsEffort) ? prefs.cardsEffort : DEFAULT_EFFORT,
+      };
+    }
+
     async function commonBody(user, msg) {
       const prefs = (await storage.get(PREFS_KEY))[PREFS_KEY] || {};
       let timeZone;
@@ -114,7 +137,8 @@
 
     function schedule(key, lane) {
       if (lane.timer || lane.running) return;
-      const wait = Math.max(0, lane.lastRunAt + minGapMs - now());
+      const gap = typeof minGapMs === 'function' ? minGapMs() : minGapMs;
+      const wait = Math.max(0, lane.lastRunAt + gap - now());
       lane.timer = setTimer(() => { lane.timer = null; run(key, lane); }, wait);
     }
 
@@ -128,15 +152,15 @@
         if ((await authority.getUser())?.uid !== job.uid) return;
         if (!(await isOn(job.uid, job.meetingId))) return;
         await patchState(job.uid, job.meetingId, { running: true });
-        const body = { lines: await toLines(job.lines, job.scheme), ...(await commonBody(job.user, job)) };
+        const body = { lines: await toLines(job.lines, job.scheme), ...(await commonBody(job.user, job)), ...(await cardsChoice()) };
         const path = `/v1/meetings/${encodeURIComponent(job.meetingId)}/ai/cards/pass`;
         let data;
         try {
           data = await call(job.uid, path, body);
         } catch (err) {
-          // A server from before accountName/userName existed rejects unknown fields: ask again without.
+          // A server from before these fields existed rejects unknown fields: ask again without.
           if (err?.code !== 'invalid_request') throw err;
-          const { accountName, userName, ...older } = body;
+          const { accountName, userName, model, effort, ...older } = body;
           data = await call(job.uid, path, older);
         }
         if ((await authority.getUser())?.uid !== job.uid) return;
@@ -200,8 +224,16 @@
       if (!user) throw fail('signed_out');
       const mapping = await mappingFor(user.uid, tab, meeting);
       if (!mapping?.meetingId) throw fail('no_meeting');
-      const body = { lines: await toLines(lines, mapping.scheme), ...(await commonBody(user, { userName })) };
-      const data = await call(user.uid, `/v1/meetings/${encodeURIComponent(mapping.meetingId)}/ai/cards/${encodeURIComponent(cardId)}/open`, body);
+      const body = { lines: await toLines(lines, mapping.scheme), ...(await commonBody(user, { userName })), model: (await cardsChoice()).model };
+      const path = `/v1/meetings/${encodeURIComponent(mapping.meetingId)}/ai/cards/${encodeURIComponent(cardId)}/open`;
+      let data;
+      try {
+        data = await call(user.uid, path, body);
+      } catch (err) {
+        if (err?.code !== 'invalid_request') throw err; // an older server without `model` here
+        const { model, ...older } = body;
+        data = await call(user.uid, path, older);
+      }
       const st = await getState(user.uid, mapping.meetingId);
       if (st?.cards) await patchState(user.uid, mapping.meetingId, { cards: st.cards.map((c) => (c.id === cardId ? { ...c, ...data.card, rank: c.rank, points: c.points } : c)) });
       return data.card;
@@ -249,6 +281,7 @@
     sync,
     baseUrl: self.MEETMEMO_CONFIG.apiBaseUrl,
     segmentDocId: self.MeetMemoSegmentId.segmentDocId,
+    minGapMs: configuredGap,
   });
   self.MeetMemoSync.cards = cards;
 

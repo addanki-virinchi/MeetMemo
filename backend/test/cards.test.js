@@ -522,3 +522,38 @@ test('CARDS-13: Ask questions go deeper: a generic question fails the specific t
     await new Promise((r) => srv.close(r));
   }
 });
+
+test('CARDS-14: a pass with nothing new from the client makes no model call; the Cards model and effort are their own', async () => {
+  const id = await meeting('U1');
+  script.answer = (p) => ({ substantive_client_lines: 3, price_question: false, cards: [{ ref: null, type: 'worry', key: 'Still optimistic?', mentions: 1, source_ids: [labelOf(p, 's4')], addressed: false }] });
+  script.ask = () => ({ asks: [] });
+  const r1 = await pass('U1', id, SUBSTANCE, { model: 'claude-sonnet-5-5', effort: 'medium' });
+  assert.equal(r1.status, 200, JSON.stringify(r1.body));
+  const answer = calls.find((c) => c.kind === 'answer').params;
+  assert.equal(answer.model, 'claude-sonnet-5-5', 'the Cards model from the request');
+  assert.equal(answer.output_config.effort, 'medium', 'the Cards effort from the request');
+  const n = calls.length;
+
+  // The extension asks again a few seconds later with the same lines: nothing new, no call.
+  clock += 5_000;
+  const r2 = await pass('U1', id, SUBSTANCE);
+  assert.equal(r2.status, 200);
+  assert.equal(r2.body.ran.unchanged, true);
+  assert.equal(calls.length, n, 'no model call for the same input');
+  assert.deepEqual(r2.body.cards.map((c) => c.id), r1.body.cards.map((c) => c.id), 'the cards stand');
+
+  // The user speaking is not new client input either; a new client line is.
+  clock += 5_000;
+  await pass('U1', id, [...SUBSTANCE, MORE[0]]);
+  assert.equal(calls.length, n);
+  clock += 5_000;
+  await pass('U1', id, [...SUBSTANCE, ...MORE]);
+  assert.equal(calls.filter((c) => c.kind === 'answer').length, 2, 'a new client line runs the answer pass');
+  assert.equal(calls.filter((c) => c.kind === 'answer').at(-1).params.output_config.effort, 'high', 'default Cards effort: high');
+  assert.equal(calls.filter((c) => c.kind === 'answer').at(-1).params.model, 'claude-haiku-5-5', 'default Cards model: Haiku 5.5');
+
+  // A request that forces the ask pass still runs.
+  clock += 5_000;
+  await pass('U1', id, [...SUBSTANCE, ...MORE], { force: 'ask' });
+  assert.ok(calls.length > n + 1);
+});

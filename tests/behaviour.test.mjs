@@ -50,7 +50,7 @@ function engine(routes) {
 test('BEHAVIOUR-EXT-02: the Claude tab learns whether custom behaviour is on; an older server counts as off', async () => {
   const docs = { items: [{ active: true }, { active: false }] };
   let r = await engine({ '/v1/context-docs': docs, '/v1/ai-behaviour': { instructions: { name: 'style.md', enabled: true } } }).docs();
-  assert.deepEqual({ ...r, behaviour: { ...r.behaviour } }, { active: 1, total: 2, behaviour: { enabled: true, name: 'style.md' } });
+  assert.deepEqual({ ...r, behaviour: { ...r.behaviour } }, { meetingId: null, active: 1, total: 2, behaviour: { enabled: true, name: 'style.md' } });
   r = await engine({ '/v1/context-docs': docs, '/v1/ai-behaviour': { instructions: { name: 'style.md', enabled: false } } }).docs();
   assert.equal(r.behaviour.enabled, false);
   r = await engine({ '/v1/context-docs': docs, '/v1/ai-behaviour': { instructions: null } }).docs();

@@ -67,7 +67,7 @@ A `speech` event with more than 5 messages (or more than 1 in the first 3 s) is 
 - `meetmemo_live:<uid>:…`: live auto-answer cards (legacy and default off).
 - `meetmemo_claude:<uid>:…`: Claude-tab answers. `meetmemo_q:…`: queued questions.
 - `meetmemo_cards:<uid>:<meetingId>`: v3 Cards state.
-- `meetmemo_prefs` (local), `meetmemo_sync_status`, `meetmemo_sync_meetings`, `meetmemo_upwork_calls`, `meetmemo_teams_call`.
+- `meetmemo_prefs` (local): includes `aiModel`/`aiEffort` (Claude tab, Immediate AI) and `cardsModel`/`cardsEffort` (Cards, Background AI); they are independent (F8, F16). Also `meetmemo_sync_status`, `meetmemo_sync_meetings`, `meetmemo_upwork_calls`, `meetmemo_teams_call`.
 
 ### Backend routes (all behind `requireAuth` except `/v1/auth`)
 | Mount | File | Notes |
@@ -76,11 +76,11 @@ A `speech` event with more than 5 messages (or more than 1 in the first 3 s) is 
 | `/v1/users` | `routes/users.js` | |
 | `/v1/meetings` | `routes/meetingsRouter.js` | Meetings + segments (paged, `after` cursor, max 1000/page). DELETE is recursive and removes every AI subcollection. |
 | `/v1/meetings/:id/ai` | `routes/aiRouter.js` | `ask` (SSE), `threads`, `recap`, `/live` (`aiLiveRouter.js`), `/assist` (`aiAssistRouter.js`), `/cards` (`aiCardsRouter.js`). Mounted **before** the meetings router. |
-| `/v1/context-docs` | `routes/contextDocsRouter.js` | `users/{uid}/contextDocs/{docId}` |
+| `/v1/context-docs` | `routes/contextDocsRouter.js` | `users/{uid}/contextDocs/{docId}`: `kind`, `status`, `hash` (dedup), `meetingId` (null = every meeting) (F10) |
 | `/v1/ai-behaviour` | `routes/aiBehaviourRouter.js` | Per-account behaviour document + `/check` |
 | `/healthz` | `app.js` | `features` list (includes `'ai-cards'`) |
 
-Routers are factories that take `db`, `anthropic`, `now` and limits as arguments, so tests can run them on `backend/test/fakeFirestore.js`. Model choice and prices are in `backend/src/ai/models.js` (`applyModelChoice`, `costOf`, `PRICES`). Config is in `backend/src/config.js`.
+Routers are factories that take `db`, `anthropic`, `now` and limits as arguments (the Claude tab and Cards routers also share one `segments` cache, `ai/context.js`), so tests can run them on `backend/test/fakeFirestore.js`. Model choice and prices are in `backend/src/ai/models.js` (`applyModelChoice`, `costOf`, `PRICES`). Config is in `backend/src/config.js`.
 
 ---
 
@@ -128,23 +128,27 @@ Each entry gives what the feature does, where it lives, what must keep working, 
 - Tests: `V2-RECAP-*`.
 
 ### F8. Model picker
-- What: the user picks the Claude model per feature: **Haiku 5.5, Sonnet 5.5, Opus 5.5** (Opus offered again since 2026-12-08; `RETIRED_MODELS` is empty). `applyModelChoice` sets effort and `max_tokens` (effort high → at least 16000). Opus 5.5 can't turn thinking off (`thinking` is left out) and its API default effort is medium, so effort is always sent.
-- Must keep: every model list matches: `backend/src/ai/models.js` `MODELS`, `assist-dock.js` `MODELS`, the whitelists in `assist-worker.js`, `live-worker.js`, `ai/askPanel.js`, `ai/recapPanel.js`, and `settings.html` / `settings.js` (checked by `V2-EXT-02`).
+- What: the user picks the Claude model per feature: **Haiku 5.5, Sonnet 5.5, Opus 5.5** (Opus offered again since 2026-12-08; `RETIRED_MODELS` is empty). **Two independent choices since 2026-12-10** (Settings): Claude tab = `aiModel`/`aiEffort` (default **Opus 5.5, medium**; also the in-tab picker, and Ask/Recap once set) and Cards = `cardsModel`/`cardsEffort` (default **Haiku 5.5, high**). Changing one never changes the other. Server fallbacks: `AI_ASSIST_MODEL`/`AI_ASSIST_EFFORT`, `AI_CARDS_MODEL`/`AI_CARDS_EFFORT` (`config.js`). `applyModelChoice` sets effort and `max_tokens` (effort high → at least 16000). Opus 5.5 can't turn thinking off (`thinking` is left out) and its API default effort is medium, so effort is always sent.
+- Must keep: every model list matches: `backend/src/ai/models.js` `MODELS`, `assist-dock.js` `MODELS`, the whitelists in `assist-worker.js`, `cards-worker.js`, `live-worker.js`, `ai/askPanel.js`, `ai/recapPanel.js`, and `settings.html` / `settings.js` (both selects) (checked by `V2-EXT-02`, `DUAL-02`). The Claude-tab defaults are in `assist-worker.js`, `assist-dock.js` and `settings.js`; the Cards defaults in `cards-worker.js` and `settings.js`: change them together.
 - Where: `backend/src/ai/models.js`, settings page.
-- Tests: `MOD-*`, `V2-MOD-*`.
+- Tests: `MOD-*`, `V2-MOD-*`, `DUAL-01..02`, `CONTEXT-05`, `CARDS-14`.
 
 ### F9. Claude tab (in-meeting): three buttons + Ask me anything
-- What: **Answer Client**, **Next Best Question**, **Close the Conversation**, and a free-text "Ask me anything". Uses the transcript, the active context documents and the AI behaviour instructions. Identifies the user's own lines on every platform so roles never get mixed up. Uses confident framing with no caveats and no unrequested follow-ups.
+- What: **Answer Client**, **Next Best Question**, **Close the Conversation**, and a free-text "Ask me anything". Uses the transcript, the active context documents and the AI behaviour instructions. Immediate AI: runs only on a click, default Opus 5.5 at medium effort (F8). The three buttons read **the whole call** (cached segments + the tab's newest lines; long calls condensed by `fitTranscript`, F16) and this meeting's documents (`meetingDocs`). Identifies the user's own lines on every platform so roles never get mixed up. Uses confident framing with no caveats and no unrequested follow-ups.
 - Where: `sync/assist-dock.js`, `sync/assist-worker.js`, `sync/claude-dock.js`, `backend/src/ai/assist.js` (`identifyUser`, `matchScore`, `isPlaceholder` exported), `backend/src/routes/aiAssistRouter.js`, `backend/src/ai/capabilities.js`.
 - Must keep: **v3 left the three buttons unchanged.** Do not change their behaviour as a side effect of Cards work.
 - Controls row: one row that **never wraps** (`flex-wrap: nowrap`); every control is 32px tall. The AI behaviour chip ("My instructions") and the model picker are one fixed `.tools` group, side by side. The model name has a fixed width, so switching model or effort never moves anything. Only the "This Meeting" label (ellipsis) and the documents chip (icon-only below 400px, via a container query) give up width.
 - Menus (scope, model + effort) are `position: fixed`, placed by `placeMenu(menu, trigger)` just under the trigger, opening to the **right**, moved left only as far as needed to stay inside the assistant's width, with height capped to the window (scrolls inside). This corrects for a transformed ancestor, and the menu follows its trigger on scroll and resize. Never anchor a menu with `right: 0` or `position: absolute` inside the scroll area (it was clipped and pushed down).
 - Tests: `ASSIST-*`, `ASSIST-ROLES-*`, `ASSIST-DOCS-*`, `ASSIST-TONE-*`, `ASSIST-VOICE-*`, `ASSIST-PRIORITY-*`, `ASSIST-ASK-*`.
 
-### F10. Meeting context documents
-- What: documents the user uploads (text is read in the browser; Claude reads PDFs and images on the server). Every **active** document is read by the Claude tab and by Cards.
-- Where: Meetings page UI, `backend/src/routes/contextDocsRouter.js`, `backend/src/ai/extract.js`.
-- Tests: `CTX-*`.
+### F10. Meeting context documents (unified upload, 2026-12-10)
+- What: documents and screenshots the user uploads (text, Markdown, Word and Office files are read in the browser by `ui/docText.js`; Claude reads PDFs and images on the server, once). Every **active, ready** document is read by the Claude tab and by Cards. Upload, preview, switch off and delete on the Meetings page.
+- Metadata: `name`, `mimeType`, `size`, `kind` (`text` | `document` | `image`), `source`, `status` (`processing` while Claude reads a PDF/image, then `ready`; a failed read deletes the document), `hash` (sha256 of the uploaded content), `meetingId` (null = every meeting), `createdAt` (= `uploadedAt` in the API).
+- Dedup: the same content again in the same scope returns the existing document (`200`, `duplicate: true`), no new extraction. The same content for another scope reuses the stored text (no extraction).
+- Meeting scope: `meetingId` must be the user's own meeting (404 otherwise). A meeting-only document is used only in that meeting and is deleted with it (`DELETE /v1/meetings/:id`). The Claude tab's documents chip opens `history.html?meeting=<id>#context-docs`, where new uploads default to "this meeting only"; the chip counts this meeting's documents.
+- Order in the prompt (`meetingDocs`): this meeting's documents, every-meeting documents, then screenshots (`type="screenshot"`), so a size cut drops pictures first.
+- Where: `history.html/js`, `backend/src/routes/contextDocsRouter.js`, `backend/src/ai/extract.js`, `backend/src/ai/context.js` (`meetingDocs`), `sync/assist-worker.js` (`docs`), `extension-auth/links.js` (`openPage(name, { meetingId })`), `sync/worker.js` (page open).
+- Tests: `CTX-*` (incl. `CTX-04` dedup/scope/status, `CTX-05` isolation and order), `DUAL-03`.
 
 ### F11. AI behaviour instructions
 - What: one document per account, in the user's own words, that steers how Claude speaks in the three buttons. It can be switched on and off. An instruction check reports what can't be followed, using capability lists from `capabilities.js`.
@@ -171,13 +175,16 @@ Each entry gives what the feature does, where it lives, what must keep working, 
   - Off and sign-in states. **No red errors** (2026-12-08): a failed pass shows nothing (the cards and the last good status stay), and a failed tap retries once quietly, then folds the card. Only setup problems (`ai_unavailable`, `route_not_found`) show, as a grey note with `data-status="setup"`. **An empty list always says why** (`data-status`): `waiting` (gate closed; "So far: N of 3"), `processing` (gate open, no completed pass), `none` (a pass completed with nothing to act on).
 - Worker (`sync/cards-worker.js`, `createCardsEngine`):
   - Triggered by `turn` messages from the detector's `onTurn` (on `meetmemo-sync`).
-  - One pass per meeting at a time, at least 3 s apart. Turns that arrive mid-pass are coalesced into one more run.
+  - One pass per meeting at a time, at least `MEETMEMO_CONFIG.cardsIntervalMs` apart (**5 s**, read at each scheduling; was 3 s). While people talk that is a pass about every 5 s, not one per line. Turns that arrive mid-pass or during the wait are coalesced into one more run with the newest lines.
+  - Sends the Cards model and effort (`cardsModel`/`cardsEffort`, default Haiku 5.5 / high), never the Claude tab's; the open (tap) sends the Cards model. Retries without `model`/`effort` on `invalid_request` (older server).
   - Respects the switch. Retries without `accountName`/`userName` on `invalid_request`.
   - Stores `lastPass`, `needed`, `error` and `running` in session state. A failed pass sets `error` and keeps the last good `lastPass`; the next good pass clears `error`.
   - On first view, restores cards and `lastPass` from the backend with GET.
   - Never stores or forwards `warning`; one saved by an older version is dropped.
 - Backend (`backend/src/ai/cards.js` pure logic + `routes/aiCardsRouter.js`):
-  - **Model**: `config.ai.cardsModel` (`AI_CARDS_MODEL`, default `claude-haiku-5-5`), effort high for the passes. Open: `OPEN_EFFORT` = medium, thinking on (was low with thinking off; answers were too generic).
+  - **Model**: the request's `model`/`effort` (the user's Cards choice), else `config.ai.cardsModel`/`cardsEffort` (`AI_CARDS_MODEL`/`AI_CARDS_EFFORT`, default `claude-haiku-5-5` / high) for the passes.
+  - **No change, no call** (2026-12-10): the state keeps `clientMark` (newest client line id + text hash) of the last completed answer pass and `askMark` of the last ask pass. With the gate open, a pass whose newest client line is unchanged returns the stored cards with `ran.unchanged` and writes nothing, unless the ask pass is due and has not seen that line. `force: 'ask'` always runs.
+  - **Transcript**: the whole call from the shared segment cache, condensed past `TRANSCRIPT_MAX_CHARS` (320K chars; recent 220K verbatim) by `fitTranscript`; labels count every line so they stay stable. Complete 100-line chunks (`STABLE_CHUNK`) go in a second cached block (`transcript.parts`). Open: `OPEN_EFFORT` = medium, thinking on (was low with thinking off; answers were too generic).
   - **Gate**: no cards until the client has said 3 substantive things. There are two checks:
     1. A local check, with no model call: 3 client caption lines of ≥ 5 words that aren't small talk (`substantiveClientLines`).
     2. The answer pass's own `substantive_client_lines` ≥ 3.
@@ -200,7 +207,7 @@ Each entry gives what the feature does, where it lives, what must keep working, 
   - Storage: `meetings/{id}/aiCards/{cardId}` (ids `/^k[a-z0-9]{6,40}$/`), `meetings/{id}/aiCardsMeta/state`. `MAX_CARDS` 80 (`trimCards`).
   - Saved with the meeting, removed by a meeting delete, included in export (F4), listed by `apiClient.listCards`.
 - Replay test: `cd backend && npm run replay:cards -- <transcript.txt> --user "Name" [--docs f] [--model id] [--dec4]`. Uses the real API (needs `ANTHROPIC_API_KEY`) and costs money.
-- Tests: backend `CARDS-01..13` (08 document for X with Y on the call, 09 X's commitment stays X's, 10 no active documents, 11 older meeting with a saved warning, 12 statuses / failed pass / gate stays open, 13 specific test / Ask open fallback); extension `CARDS-DET-01`, `CARDS-E2E-01..04`, `CARDS-UI-01..04` (UI-03: live list, node reuse, pinned open card, Ask notes). The menu placement in `assist-dock.js` has no automated test: check it by hand in a narrow panel.
+- Tests: backend `CARDS-01..14` (14 skip when unchanged + Cards model/effort; 08 document for X with Y on the call, 09 X's commitment stays X's, 10 no active documents, 11 older meeting with a saved warning, 12 statuses / failed pass / gate stays open, 13 specific test / Ask open fallback); extension `CARDS-DET-01`, `CARDS-E2E-01..04` (run with a 1 s interval), `CARDS-INTERVAL-01` (5 s cadence, no overlap, coalescing, Cards model), `CARDS-UI-01..04` (UI-03: live list, node reuse, pinned open card, Ask notes). The menu placement in `assist-dock.js` has no automated test: check it by hand in a narrow panel.
 
 ### F15. In-meeting panel layout and live transcript follow (2026-12-09)
 - What: a compact floating widget, **360 × min(540px, 100vh − 24px)** (was 430 × 688, about a fifth of a laptop screen), so shared screens stay visible; it also collapses to its 48px header. Header 48 + tabs 48 + body; **there is no bottom toolbar box**. The toolbar's three controls (Open transcript `zke`, talk-ratio meter `H2`, Pause/Resume `Hke`) render unchanged in the header as `.mm-header-tools`, left of the privacy shield, and stay usable while collapsed. A paused transcript shows an orange Resume button plus the word "Paused".
@@ -214,6 +221,20 @@ Each entry gives what the feature does, where it lives, what must keep working, 
 - Must keep: `mmTLc` output is identical to `TL(blocks.filter(b => !b.isDeleted), mode)` for any edit sequence (`PANEL-PERF-01` property test). Don't make per-caption work in the panel depend on meeting length.
 - Must keep: `mmBodyH()` and the CSS tokens agree. The brand name, not a control, gives way (ellipsis) when the header is full. Claude tab controls stay on one row at this width (F9: the documents chip goes icon-only below 400px). Teams uses the docked layout (`mm-docked`, height `100vh − 108px`).
 - Tests: `ROUTE-01` (sizes, anchors), `V2-EXT-05` (header tools, no toolbar), `PANEL-PAUSE-01`, `PANEL-FOLLOW-01..03` (runs the follow code cut from the bundle), `PANEL-PERF-01..02` (`mmTLc` equals a full regroup; reuse at 3,000 lines). Check the look by hand (see Manual checks).
+
+### F16. Dual AI workflows and shared meeting context (2026-12-10)
+- What: two independent AI workflows over one meeting context.
+  - **Background AI = Cards** (F14): a pass about every 5 s while the call is active, default Haiku 5.5 at high effort.
+  - **Immediate AI = Claude tab** (F9): only on a click, default Opus 5.5 at medium effort.
+  - Separate models, efforts, ports, workers, rate limiters and server routes. A Cards pass never waits for or blocks a Claude-tab request, and neither touches the caption path.
+- Shared context (`backend/src/ai/context.js`):
+  - `createSegmentCache`: one per server process (created in `aiRouter.js`, passed to both routers). It reads a meeting's segments in full once, then only from 2 minutes before its newest line (late caption revisions), and in full again after 10 minutes (late uploads, edits, deletions). Keyed by `meetings/<id>`, read only after the ownership check, LRU of 200 meetings.
+  - `fitTranscript`: a call under the budget is sent whole. Past the budget, the recent part stays verbatim; from the earlier part only key lines are kept (the client's questions, numbers, concerns/objections and decisions; the user's commitments), with a note saying routine lines were left out. Extractive: nothing is summarised by a model or invented. Budgets: Claude tab 200K chars (120K verbatim), Cards 320K (220K verbatim).
+  - `meetingDocs`: active, ready documents for every meeting plus this meeting's only (F10).
+  - `CONTEXT_PRIORITY`: transcript, then documents, then screenshots, then general knowledge. Go with the call on a conflict; never invent customer facts. It is in `CARDS_SYSTEM`. `ASSIST_SYSTEM` B2 already had transcript > documents > knowledge; it gained the screenshot rank and "go with the call" (B6 still forbids mentioning documents aloud).
+- Must keep: Cards never read `aiModel`/`aiEffort`, and the Claude tab never reads `cardsModel`/`cardsEffort`. The segment cache is read only after `ownedMeeting`. Kept transcript lines are the original lines (labels stable). Prompt caching for Cards uses at most 2 breakpoints (documents, stable transcript chunks).
+- Known limits: "Ask me anything" in the Claude tab goes to the F6 Ask route, which reads the whole transcript but not the context documents (F6's cited-answer prompt was left as is). The condensing is keyword-based, so an early fact phrased without numbers or key words can be dropped on very long calls (beyond about 3 hours of captions for Cards). The segment cache is per process, so several server instances each read once.
+- Tests: `CONTEXT-01..05` (backend), `CARDS-14`, `CTX-04..05`, `DUAL-01..03`, `CARDS-INTERVAL-01`.
 
 ---
 
@@ -231,6 +252,7 @@ Each entry gives what the feature does, where it lives, what must keep working, 
 10. The three Claude-tab buttons (F9) and the Ask/Recap pages (F6/F7) are independent of Cards. A Cards change must not touch their prompts or routes.
 11. **Live transcription is never blocked or starved.** Nothing in the caption path (`sync/content.js`, the adapters, the panel list) waits on AI work, the network or a dock. Dock scans (`sync/*-dock.js` run on every page mutation, i.e. constantly in a meeting) must stay cheap. A refresh must never cancel work that is about to show new lines (F3 live view). A view that stops following must say so on screen (F15 "Back to live", F15 "Paused").
 12. **Same code, same behaviour everywhere**: no machine paths, no reliance on a shell's glob expansion or a Node version above the declared minimum (20), no un-committed files that the extension or tests need.
+13. **The two AI workflows stay independent** (F16): separate model and effort preferences, workers, ports and routes. A Cards change must not alter the Claude tab's model, effort or timing, and the reverse.
 
 ---
 
@@ -243,9 +265,9 @@ npm run test:backend   # backend    (cd backend && npm test; run `npm install` t
 npm run test:all       # both
 ```
 
-Baseline: **extension 153 pass, backend 80 pass, 0 fail** (2026-12-09, panel and worker speed for long meetings). A new feature adds tests with a new id prefix and updates the counts here.
+Baseline: **extension 157 pass, backend 88 pass, 0 fail** (2026-12-10, dual AI workflows and shared context). `PLATFORM-04` can time out once under a heavily loaded machine (real timers); it passes on re-run. A new feature adds tests with a new id prefix and updates the counts here.
 
-Test id prefixes: `SYNC`, `PLATFORM`, `UPWORK`, `ROUTING`, `ROUTE`, `AUTH`, `GOOGLE`, `SHARE`, `VIEW`, `VIEW-LIVE`, `VIEW-AI`, `PAGES`, `PRIVACY`, `UI`, `PANEL-PAUSE`, `PANEL-FOLLOW`, `PANEL-PERF`, `SYNC-PERF`, `BUNDLE`, `EXPORT`, `FORMAT`, `BUGS`, `V2-ASK`, `V2-CALC`, `V2-PROMPT`, `V2-EXT`, `V2-RECAP`, `V2-MOD`, `MOD`, `AI-CLIENT`, `AI-ROUTE`, `ASSIST*`, `CTX`, `BEHAVIOUR*`, `LIVE*`, `CARDS*`.
+Test id prefixes: `SYNC`, `PLATFORM`, `UPWORK`, `ROUTING`, `ROUTE`, `AUTH`, `GOOGLE`, `SHARE`, `VIEW`, `VIEW-LIVE`, `VIEW-AI`, `PAGES`, `PRIVACY`, `UI`, `PANEL-PAUSE`, `PANEL-FOLLOW`, `PANEL-PERF`, `SYNC-PERF`, `BUNDLE`, `EXPORT`, `FORMAT`, `BUGS`, `V2-ASK`, `V2-CALC`, `V2-PROMPT`, `V2-EXT`, `V2-RECAP`, `V2-MOD`, `MOD`, `AI-CLIENT`, `AI-ROUTE`, `ASSIST*`, `CTX`, `BEHAVIOUR*`, `LIVE*`, `CARDS*` (incl. `CARDS-INTERVAL`), `CONTEXT`, `DUAL`.
 
 ### Manual checks (not covered by automated tests)
 The real panel in a live meeting, and replay runs against the real Claude API, can't be tested here. Before pushing a change to the panel, capture, sync or AI, reload the extension (`chrome://extensions` → Reload), refresh the meeting tab, and on **each platform the change can affect (Meet, Zoom web, Teams, Upwork)** check:
@@ -260,6 +282,13 @@ The real panel in a live meeting, and replay runs against the real Claude API, c
 ---
 
 ## 5. Change log
+- 2026-12-10: Dual AI workflows and shared context (F16).
+  - Independent model and effort for the Claude tab (Opus 5.5, medium by default) and for Cards (Haiku 5.5, high by default), in Settings and on the server (F8).
+  - The Claude tab now reads the whole call instead of its last 800 lines. Long calls keep the recent part verbatim plus the earlier key lines, for both workflows.
+  - Saved segments are cached per meeting and read incrementally, instead of re-reading up to 5,000 documents per pass or click.
+  - Cards run about every 5 s (configurable `cardsIntervalMs`) instead of one pass per turn 3 s apart, and the server skips the model call when the client said nothing new. Older transcript chunks are prompt-cached.
+  - Documents: content hash dedup (no second Claude read), `kind`/`status`/`meetingId`, meeting-only uploads from the Claude tab's documents chip, and screenshots ranked after documents (F10).
+  - Shared context priority in both prompts.
 - 2026-12-09: Lag and missed captions in long meetings, and after switching desktop or app. Root cause: the panel re-grouped the whole transcript on every caption (O(meeting length)), which also made heavy GC run on the main thread while the tab was hidden. The grouping is now incremental (`mmTLc`), the size check stops early, and the revised-caption search starts from the end (F15, `PANEL-PERF-*`). The sync worker no longer reads all of local storage (the panel's multi-megabyte transcript copies) after every caption batch (F1, `SYNC-PERF-01`). Measured at 3,000 lines: panel CPU 265 → 109 ms/s visible and 346 → 131 ms/s hidden; worker busy time 108 → 88 ms/s while signed out (it saved two more full reads per batch when signed in).
 - 2026-12-09: Live transcription stability. The live transcript page no longer freezes on long meetings: reloads are throttled, never cancelled by the next save (F3, `VIEW-LIVE-01`). The panel's transcript keeps following after a click, and shows "↓ Back to live" when the reader has scrolled up (F15, `PANEL-FOLLOW-*`). `meetingInfo()` is constant-time (F1). Panel: the bottom toolbar box is gone, its controls moved into the header, and the widget is now 360 × 540 instead of 430 × 688; the Cards view fills the body (F15). Same setup everywhere: `npm test` / `test:all` (Node 20+, any shell), `.gitattributes`, and `CLAUDE.md` is committed (no longer git-ignored). Added developer setup, platform notes, invariants 11–12 and manual checks.
 - 2026-12-08: Claude tab: My instructions + model picker are a fixed group in a row that never wraps; menus are fixed-position and never clipped or pushed down (F9). Opus 5.5 is back in the model picker, Settings, and every worker whitelist (F8). Cards tab: no error lines or red text, failed taps retry once quietly, and setup problems show as a grey note (F14).

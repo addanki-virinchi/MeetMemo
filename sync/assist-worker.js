@@ -11,6 +11,17 @@
   const PREFS_KEY = 'meetmemo_prefs';
   const TIMEOUT_MS = 240_000; // a sleeping host can take ~50 s to wake up; Opus at high effort can think for minutes
   const MAX_LINES = 600;
+  // Immediate AI (the Claude tab): Opus 5.5 at medium effort unless the user picked something else
+  // (Settings or the picker in the Claude tab, saved as meetmemo_prefs aiModel / aiEffort). The
+  // Cards tab has its own choice (cardsModel / cardsEffort, sync/cards-worker.js).
+  const MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'];
+  const EFFORTS = ['low', 'medium', 'high'];
+  const DEFAULT_MODEL = 'claude-opus-5-5';
+  const DEFAULT_EFFORT = 'medium';
+  const choiceOf = (prefs) => ({
+    model: MODELS.includes(prefs.aiModel) ? prefs.aiModel : DEFAULT_MODEL,
+    effort: EFFORTS.includes(prefs.aiEffort) ? prefs.aiEffort : DEFAULT_EFFORT,
+  });
   const fail = (code, message) => Object.assign(new Error(message || code), { code });
 
   function createAssistEngine({ storage, authority, sync, baseUrl, segmentDocId, fetchImpl = (...a) => fetch(...a) }) {
@@ -71,8 +82,7 @@
         // account name is how the backend tells the user's lines from the client's.
         ...(user.displayName ? { accountName: String(user.displayName).slice(0, 200) } : {}),
         ...(prefs.aiLanguage ? { answerLanguage: prefs.aiLanguage } : {}),
-        ...(['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'].includes(prefs.aiModel) ? { model: prefs.aiModel } : {}),
-        ...(['low', 'medium', 'high'].includes(prefs.aiEffort) ? { effort: prefs.aiEffort } : {}),
+        ...choiceOf(prefs),
         ...(timeZone ? { timeZone } : {}),
       };
       try {
@@ -109,8 +119,7 @@
         question,
         ...(typeof msg.threadId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(msg.threadId) ? { threadId: msg.threadId } : {}),
         ...(prefs.aiLanguage ? { answerLanguage: prefs.aiLanguage } : {}),
-        ...(['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'].includes(prefs.aiModel) ? { model: prefs.aiModel } : {}),
-        ...(['low', 'medium', 'high'].includes(prefs.aiEffort) ? { effort: prefs.aiEffort } : {}),
+        ...choiceOf(prefs),
         ...(timeZone ? { timeZone } : {}),
       };
       const path = `/v1/meetings/${encodeURIComponent(mapping.meetingId)}/ai/ask`;
@@ -174,20 +183,28 @@
       return { text, threadId, status, lineCount, calcs: calcs.filter(Boolean), model: body.model, effort: body.effort };
     }
 
-    // How many uploaded context documents the assistant will use (shown in the Claude tab).
-    async function docs() {
+    // How many uploaded context documents the assistant will use in this meeting (shown in the
+    // Claude tab): those for every meeting plus those for this meeting only. Also returns the
+    // backend meeting id (when the tab already has one), so the chip can open this meeting's documents.
+    async function docs(msg = {}) {
       const user = await authority.getUser();
       if (!user) throw fail('signed_out');
+      let meetingId = null;
+      if (msg.meeting?.sessionId) {
+        const k = `meetmemo_map:${user.uid}:${String(msg.meeting.sessionId)}`;
+        try { meetingId = (await storage.get(k))[k]?.meetingId || null; } catch { meetingId = null; }
+      }
       const [r, b] = await Promise.all([
         call(user.uid, '/v1/context-docs'),
         // AI behaviour instructions (behaviour.html); an older server without them counts as off.
         call(user.uid, '/v1/ai-behaviour').catch(() => null),
       ]);
-      const items = r.items || [];
+      const here = (r.items || []).filter((d) => !d.meetingId || d.meetingId === meetingId);
       const instr = b?.instructions;
       return {
-        active: items.filter((d) => d.active !== false).length,
-        total: items.length,
+        meetingId,
+        active: here.filter((d) => d.active !== false && (!d.status || d.status === 'ready')).length,
+        total: here.length,
         behaviour: instr ? { enabled: instr.enabled !== false, name: instr.name } : null,
       };
     }
@@ -225,7 +242,7 @@
       };
       let reply;
       try {
-        const data = isAssist ? await engine.run(msg) : isAsk ? await engine.ask(msg, progress) : await engine.docs();
+        const data = isAssist ? await engine.run(msg) : isAsk ? await engine.ask(msg, progress) : await engine.docs(msg);
         reply = { type: 'result', reqId: msg.reqId, ok: true, data };
       } catch (err) {
         const code = err?.name === 'TimeoutError' ? 'timeout' : err instanceof TypeError ? 'network' : err?.code || 'failed';

@@ -10,17 +10,18 @@ import { resolveTimeZone } from '../ai/transcript.js';
 import { AI_MESSAGES, mapAiError } from '../ai/errors.js';
 import { modelField, effortField, applyModelChoice, slowness, DEFAULT_EFFORT } from '../ai/models.js';
 import {
-  ACTIONS, OUTPUT_SCHEMAS, MAX_TRANSCRIPT_LINES, buildDocsBlock, mergeTranscript, buildAssistRequest,
+  ACTIONS, OUTPUT_SCHEMAS, MAX_CLIENT_LINES, buildDocsBlock, mergeTranscript, buildAssistRequest,
 } from '../ai/assist.js';
+import { createSegmentCache, meetingDocs } from '../ai/context.js';
 import { activeBehaviour } from './aiBehaviourRouter.js';
 
 // In-meeting assistant actions (the Claude tab in the Meet panel): "Answer Client",
 // "Next Best Question" and "Close the Conversation". Mounted at /v1/meetings/:id/ai/assist behind
-// requireAuth. Reads the meeting (ownership), the most recent saved lines, and the user's active
-// context documents; stores nothing. The client sends its newest caption lines, which may not be
+// requireAuth. Reads the meeting (ownership), the whole saved call (through the shared per-meeting
+// segment cache, condensed for long calls by ai/context.js), and the user's active context
+// documents for this meeting; stores nothing. The client sends its newest caption lines, which may not be
 // saved yet, and the suggestions it already showed (so "Next Best Question" does not repeat itself).
 
-const SAVED_LINES = MAX_TRANSCRIPT_LINES; // the saved call so far, merged with the client's newer lines
 const TIMEOUT_MS = 45_000;
 
 const lineSchema = z.object({
@@ -32,7 +33,7 @@ const lineSchema = z.object({
 
 const assistSchema = z.object({
   action: z.enum(ACTIONS),
-  lines: z.array(lineSchema).max(MAX_TRANSCRIPT_LINES * 2).default([]),
+  lines: z.array(lineSchema).max(MAX_CLIENT_LINES).default([]),
   previous: z.array(z.object({ action: z.enum(ACTIONS), text: z.string().max(2000) })).max(30).default([]),
   userName: z.string().max(200).optional(), // the platform's own name for the user (Google Meet)
   accountName: z.string().max(200).optional(), // the MeetMemo account's display name
@@ -43,8 +44,10 @@ const assistSchema = z.object({
 }).strict();
 
 export function createAssistRouter({
-  db, anthropic, model = 'claude-haiku-5-5',
+  db, FieldPath, anthropic, model = 'claude-haiku-5-5',
   perWindow = 40, windowMs = 10 * 60_000, timeoutMs = TIMEOUT_MS,
+  segments = createSegmentCache({ FieldPath }), // shared with the Cards router (aiRouter.js)
+  defaultEffort = DEFAULT_EFFORT, // when the request names none (config: AI_ASSIST_EFFORT)
 }) {
   const router = Router({ mergeParams: true });
   const meetings = db.collection('meetings');
@@ -65,13 +68,6 @@ export function createAssistRouter({
     handler: (req, res) => res.status(429).json({ error: 'ai_rate_limited', message: 'Many requests in a short time. Try again in a few minutes.' }),
   });
 
-  async function activeDocs(uid) {
-    const snap = await db.collection('users').doc(uid).collection('contextDocs').get();
-    const toMs = (v) => (v && typeof v.toMillis === 'function' ? v.toMillis() : v instanceof Date ? v.getTime() : 0);
-    return snap.docs.map((d) => d.data()).filter((d) => d.active !== false)
-      .sort((a, b) => toMs(a.createdAt) - toMs(b.createdAt));
-  }
-
   router.post('/', limiter, asyncHandler(async (req, res) => {
     const body = assistSchema.parse(req.body);
     // Ownership first, before any other read or any model call.
@@ -79,15 +75,12 @@ export function createAssistRouter({
     if (!anthropic) throw httpError(503, 'ai_unavailable', AI_MESSAGES.ai_unavailable);
 
     // Read on every click: an edited or switched-off behaviour document applies immediately.
-    const [savedSnap, docs, behaviour] = await Promise.all([
-      ref.collection('segments').orderBy('ts', 'desc').limit(SAVED_LINES).get(),
-      activeDocs(req.user.uid),
+    const [savedLines, docs, behaviour] = await Promise.all([
+      segments.load(ref),
+      meetingDocs(db, req.user.uid, ref.id),
       activeBehaviour(db, req.user.uid),
     ]);
-    const lines = mergeTranscript({
-      savedLines: savedSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
-      clientLines: body.lines,
-    });
+    const lines = mergeTranscript({ savedLines, clientLines: body.lines });
     const docsBlock = buildDocsBlock(docs);
     const params = applyModelChoice(buildAssistRequest({
       action: body.action,
@@ -103,15 +96,15 @@ export function createAssistRouter({
       previous: body.previous,
       timeZone: resolveTimeZone(body.timeZone),
       answerLanguage: body.answerLanguage,
-    }), body, { fallback: model });
+    }), { model: body.model, effort: body.effort || defaultEffort }, { fallback: model });
     const usedModel = params.model;
-    const usedEffort = body.effort || DEFAULT_EFFORT;
+    const usedEffort = body.effort || defaultEffort;
     params.output_config = { ...params.output_config, format: zodOutputFormat(OUTPUT_SCHEMAS[body.action]) };
 
     const startedAt = Date.now();
     let message;
     try {
-      message = await anthropic.messages.parse(params, { signal: AbortSignal.timeout(Math.round(timeoutMs * slowness(body, model))) });
+      message = await anthropic.messages.parse(params, { signal: AbortSignal.timeout(Math.round(timeoutMs * slowness({ model: usedModel, effort: usedEffort }, model))) });
     } catch (err) {
       if (err instanceof Anthropic.APIUserAbortError || err?.name === 'TimeoutError' || err?.name === 'AbortError') {
         throw httpError(504, 'ai_timeout', AI_MESSAGES.ai_timeout);

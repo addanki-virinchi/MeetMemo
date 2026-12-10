@@ -72,10 +72,11 @@
   }
 
   // Opens one of the extension's own pages (history, settings, help, privacy) in a new tab via
-  // the service worker, so it works from any context, including Meet pages.
+  // the service worker, so it works from any context, including Meet pages. `meetingId` (history
+  // only) opens the Meeting documents for that meeting: uploads can then be limited to it.
   const PAGES = ['history', 'settings', 'behaviour', 'help', 'privacy'];
-  function openPage(name) {
-    if (PAGES.includes(name)) send({ target: 'page', page: name });
+  function openPage(name, { meetingId } = {}) {
+    if (PAGES.includes(name)) send({ target: 'page', page: name, ...(meetingId ? { meetingId: String(meetingId) } : {}) });
     return null;
   }
   // Hard-coded help-site links in the bundles (help.MeetMemo.io, MeetMemo.io/help/...).

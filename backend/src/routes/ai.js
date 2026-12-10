@@ -14,5 +14,11 @@ export default createAiRouter({
   questionsPerWindow: config.ai.questionsPerWindow,
   liveModel: config.ai.liveModel,
   livePerWindow: config.ai.livePerWindow,
+  // The two AI workflows are configured separately: the Claude tab answers on demand (Opus 5.5 at
+  // medium effort by default) and the Cards passes run in the background (Haiku 5.5 at high).
+  // Both defaults apply only when the extension's request names no model or effort.
+  assistModel: config.ai.assistModel,
+  assistOptions: { defaultEffort: config.ai.assistEffort },
   cardsModel: config.ai.cardsModel,
+  cardsOptions: { defaultEffort: config.ai.cardsEffort },
 });

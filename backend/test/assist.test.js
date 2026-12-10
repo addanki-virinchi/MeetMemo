@@ -119,12 +119,12 @@ test('CTX-02: PDFs and images are turned into text by Claude once; other binarie
   assert.equal(zip.body.error, 'unsupported_type');
 
   script = { extracted: '   ' };
-  const blank = await call('U3', 'POST', '/v1/context-docs', { name: 'scan.png', mimeType: 'image/png', data: 'iVBORw0K' });
+  const blank = await call('U3', 'POST', '/v1/context-docs', { name: 'scan.png', mimeType: 'image/png', data: 'iVBORw0L' }); // other bytes: the same bytes are a duplicate (CTX-04)
   assert.equal(blank.status, 422);
   assert.equal(blank.body.error, 'empty_document');
 
   script = { throwError: new Anthropic.RateLimitError(429, { error: { type: 'rate_limit_error' } }, 'busy', new Headers()) };
-  const busy = await call('U3', 'POST', '/v1/context-docs', { name: 'b.pdf', mimeType: 'application/pdf', data: 'JVBERi0x' });
+  const busy = await call('U3', 'POST', '/v1/context-docs', { name: 'b.pdf', mimeType: 'application/pdf', data: 'JVBERi0z' });
   assert.equal(busy.status, 503);
   assert.equal(busy.body.error, 'ai_busy');
 });
@@ -144,6 +144,68 @@ test('CTX-03: validation, size fitting and the per-account document cap', async 
   const over = await call('U5', 'POST', '/v1/context-docs', { name: 'd20', text: 'one too many' });
   assert.equal(over.status, 409);
   assert.equal(over.body.error, 'too_many_documents');
+});
+
+test('CTX-04: unified documents: kind, status and hash; the same file is never read twice; meeting-only documents', async () => {
+  script = { extracted: 'Dashboard screenshot: ACoS 38%, spend 12,400 USD' };
+  const shot = await call('U6', 'POST', '/v1/context-docs', { name: 'dash.png', mimeType: 'image/png', size: 5, data: 'iVBORw0X' });
+  assert.equal(shot.status, 201);
+  assert.equal(shot.body.kind, 'image');
+  assert.equal(shot.body.status, 'ready');
+  assert.equal(shot.body.meetingId, null, 'no meeting: used in every meeting');
+  assert.ok(shot.body.hash && shot.body.uploadedAt);
+  const before = calls.length;
+  const again = await call('U6', 'POST', '/v1/context-docs', { name: 'dash (1).png', mimeType: 'image/png', data: 'iVBORw0X' });
+  assert.equal(again.status, 200);
+  assert.equal(again.body.duplicate, true);
+  assert.equal(again.body.id, shot.body.id);
+  assert.equal(calls.length, before, 'no second extraction');
+  assert.equal((await call('U6', 'GET', '/v1/context-docs')).body.items.length, 1);
+
+  // For one meeting only: the meeting must be the user's own; the text is reused, not read again.
+  const mine = await meeting('U6', [{ id: 'm2_c1', speaker: 'Dana', text: 'Our ACoS is 41% now.', ts: T0 }]);
+  const other = await meeting('U7', []);
+  assert.equal((await call('U6', 'POST', '/v1/context-docs', { name: 'dash.png', mimeType: 'image/png', data: 'iVBORw0X', meetingId: other })).status, 404);
+  const scoped = await call('U6', 'POST', '/v1/context-docs', { name: 'dash.png', mimeType: 'image/png', data: 'iVBORw0X', meetingId: mine });
+  assert.equal(scoped.status, 201);
+  assert.equal(scoped.body.meetingId, mine);
+  assert.equal(calls.length, before, 'reused across scopes without a new extraction');
+  const notes = await call('U6', 'POST', '/v1/context-docs', { name: 'notes.md', mimeType: 'text/markdown', text: '# Call notes\nBudget owner: Dana', meetingId: mine });
+  assert.equal(notes.body.kind, 'text');
+
+  // A failed read leaves nothing behind (no document stuck in "processing").
+  script = { throwError: new Anthropic.RateLimitError(429, { error: { type: 'rate_limit_error' } }, 'busy', new Headers()) };
+  assert.equal((await call('U6', 'POST', '/v1/context-docs', { name: 'p.pdf', mimeType: 'application/pdf', data: 'JVBERi0y' })).status, 503);
+  const items = (await call('U6', 'GET', '/v1/context-docs')).body.items;
+  assert.equal(items.length, 3);
+  assert.ok(items.every((d) => d.status === 'ready'));
+
+  // Deleting the meeting deletes its meeting-only documents; the every-meeting one stays.
+  assert.equal((await call('U6', 'DELETE', `/v1/meetings/${mine}`)).status, 204);
+  const left = (await call('U6', 'GET', '/v1/context-docs')).body.items;
+  assert.deepEqual(left.map((d) => d.id), [shot.body.id]);
+});
+
+test('CTX-05: a meeting-only document is used in its own meeting and nowhere else; screenshots come after documents', async () => {
+  script = { extracted: 'Screenshot: invoice backlog 2,300' };
+  await call('U8', 'POST', '/v1/context-docs', { name: 'backlog.png', mimeType: 'image/png', data: 'iVBORw0Y' });
+  await call('U8', 'POST', '/v1/context-docs', { name: 'general.txt', text: 'GENERAL PRICING: Growth 1,200 EUR' });
+  const a = await meeting('U8', [{ id: 'm2_d1', speaker: 'Dana', text: 'What does the Growth plan cost us?', ts: T0 }]);
+  const b = await meeting('U8', [{ id: 'm2_d2', speaker: 'Lee', text: 'What does the Growth plan cost us?', ts: T0 }]);
+  await call('U8', 'POST', '/v1/context-docs', { name: 'acme-only.txt', text: 'ACME ONLY: discount agreed 10%', meetingId: a });
+  script = { parsed: { found: true, question: 'Cost?', text: 'It is 1,200 EUR a month.' } };
+  const n = calls.length;
+  await call('U8', 'POST', `/v1/meetings/${a}/ai/assist`, { action: 'answer' });
+  await call('U8', 'POST', `/v1/meetings/${b}/ai/assist`, { action: 'answer' });
+  const docsA = calls[n].params.messages[0].content[0].text;
+  const docsB = calls[n + 1].params.messages[0].content[0].text;
+  assert.match(docsA, /ACME ONLY/);
+  assert.doesNotMatch(docsB, /ACME ONLY/, "another meeting never sees it");
+  assert.match(docsA, /scope="this meeting"/);
+  assert.ok(docsA.indexOf('ACME ONLY') < docsA.indexOf('GENERAL PRICING'), "this meeting's documents first");
+  assert.ok(docsA.indexOf('GENERAL PRICING') < docsA.indexOf('invoice backlog'), 'screenshots after documents');
+  assert.match(docsA, /name="backlog.png" type="screenshot"/);
+  assert.match(calls[n].params.system[0].text, /type="screenshot"/, 'the Claude tab knows where screenshots rank');
 });
 
 // ------------------------------------------------------------------ assist actions

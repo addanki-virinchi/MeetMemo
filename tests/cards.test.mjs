@@ -121,6 +121,7 @@ async function setup() {
   const browser = createBrowser();
   const be = backend();
   const worker = runClassic(WORKER_FILES, { chrome: browser.chromeFor({ url: 'chrome-extension://ext/service-worker.js' }), fetch: be.fetchImpl, ...WEB });
+  worker.MEETMEMO_CONFIG.cardsIntervalMs = 1000; // the real 5 s interval is covered by CARDS-INTERVAL-01 with a fake clock
   await signIn(worker, 'A');
   await new Promise((r) => setTimeout(r, 3100)); // past content.js's start-up replay window
   const tab = meetTab(browser);
@@ -496,4 +497,87 @@ test('CARDS-UI-04: an empty tab says why (waiting, reading, nothing to act on); 
   assert.equal(opens.length, 2, 'one quiet retry');
   assert.equal(list.shadowRoot.querySelector('.body'), null, 'the card folded again');
   assert.equal(list.shadowRoot.querySelector('.error'), null);
+});
+
+// ---------------------------------------------------------------- 5-second background cadence
+
+test('CARDS-INTERVAL-01: passes run about every 5 s while turns arrive, never overlap, coalesce, and use the Cards model (not the Claude tab one)', async () => {
+  let t = 1_000_000;
+  const timers = [];
+  const ctx = runClassic(['meetmemo.config.js', 'sync/cards-worker.js'], { MEETMEMO_SYNC_NO_AUTOSTART: true });
+  assert.equal(ctx.MEETMEMO_CONFIG.cardsIntervalMs, 5000, 'the shipped interval is 5 s');
+  const local = new Map([['meetmemo_prefs', { aiModel: 'claude-opus-5-5', aiEffort: 'medium' }]]);
+  const store = (m) => ({ async get(k) { return m.has(k) ? { [k]: m.get(k) } : {}; }, async set(o) { for (const [k, v] of Object.entries(o)) m.set(k, v); } });
+  const bodies = [];
+  let release = null;
+  const user = { uid: 'A', displayName: 'Radu Pop' };
+  const engine = ctx.MeetMemoCards.createCardsEngine({
+    storage: store(local),
+    sessionStorage: store(new Map()),
+    authority: { getUser: async () => user, getAuth: async () => ({ idToken: 'tok', user }) },
+    sync: { ensureMeeting: async () => ({ meetingId: 'M1', scheme: 2 }) },
+    baseUrl: 'http://api.test',
+    segmentDocId: async (id) => `m2_${id}`,
+    fetchImpl: async (url, opts) => {
+      bodies.push({ at: t, body: JSON.parse(opts.body) });
+      await new Promise((r) => { release = r; });
+      return new Response(JSON.stringify({ enabled: true, gateOpen: true, cards: [], lastPass: null }), { status: 200 });
+    },
+    now: () => t,
+    setTimer: (f, ms) => { timers.push({ f, at: t + ms }); return timers.length; },
+    minGapMs: () => ctx.MEETMEMO_CONFIG.cardsIntervalMs,
+    log: { warn() {} },
+  });
+  const settle = () => new Promise((r) => setTimeout(r, 5));
+  const advance = async (ms) => {
+    const end = t + ms;
+    for (;;) {
+      timers.sort((a, b) => a.at - b.at);
+      if (!timers.length || timers[0].at > end) break;
+      const next = timers.shift();
+      t = next.at;
+      next.f();
+      await settle();
+    }
+    t = end;
+    await settle();
+  };
+  const turn = (i) => engine.onTurn({ tab: 'tab-1', meeting: { sessionId: 'tab-1', platform: 'googlemeet' }, lines: [{ sourceId: `c${i}`, speaker: 'Dana', text: `line ${i}`, ts: t }] });
+
+  await turn(1);
+  await advance(0);
+  assert.equal(bodies.length, 1, 'the first turn runs a pass right away');
+  assert.equal(bodies[0].body.model, 'claude-haiku-5-5', 'Cards model: Haiku 5.5 by default, whatever the Claude tab uses');
+  assert.equal(bodies[0].body.effort, 'high');
+  // Turns while the pass runs: no second request in flight.
+  for (let i = 2; i <= 6; i += 1) { await turn(i); await advance(500); }
+  assert.equal(bodies.length, 1, 'never two passes at once');
+  release();
+  await settle();
+  await advance(0);
+  assert.equal(bodies.length, 1, 'the pass took 2.5 s: the next waits for the 5 s mark');
+  await advance(2500);
+  assert.equal(bodies.length, 2, 'the turns that arrived meanwhile become one more pass');
+  assert.ok(bodies[1].at - bodies[0].at >= 5000, 'at least 5 s after the previous one started');
+  assert.equal(bodies[1].body.lines.at(-1).text, 'line 6', 'with the newest lines');
+  release();
+  await settle();
+  // A burst of turns right after: one pass, 5 s after the last start.
+  await turn(7); await turn(8); await turn(9);
+  await advance(1000);
+  assert.equal(bodies.length, 2);
+  await advance(5000);
+  assert.equal(bodies.length, 3);
+  assert.equal(bodies[2].body.lines.at(-1).text, 'line 9');
+  release();
+  await settle();
+
+  // The user's own Cards choice is used, independent of the Claude tab's.
+  local.set('meetmemo_prefs', { aiModel: 'claude-haiku-5-5', aiEffort: 'low', cardsModel: 'claude-sonnet-5-5', cardsEffort: 'medium' });
+  await advance(6000);
+  await turn(10);
+  await advance(0);
+  assert.equal(bodies.at(-1).body.model, 'claude-sonnet-5-5');
+  assert.equal(bodies.at(-1).body.effort, 'medium');
+  release();
 });

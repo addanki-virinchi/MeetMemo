@@ -30,6 +30,8 @@ Nothing is tied to Render. The API URL lives in two extension files only, kept i
 | `AI_RATE_LIMIT_PER_10MIN` | questions per user per 10 minutes, default `20` | no |
 | `AI_LIVE_MODEL` | model for live auto-answer, default `AI_MODEL` (`claude-haiku-5-5`) | no |
 | `AI_LIVE_RATE_LIMIT_PER_10MIN` | live questions checked per user per 10 minutes, default `60` | no |
+| `AI_ASSIST_MODEL` / `AI_ASSIST_EFFORT` | Claude tab when the extension names none, default `claude-opus-5-5` / `medium` | no |
+| `AI_CARDS_MODEL` / `AI_CARDS_EFFORT` | Cards passes when the extension names none, default `claude-haiku-5-5` / `high` | no |
 | `PORT` | set by Render | no |
 
 The Anthropic key is read only by the backend (`backend/src/ai/client.js`). The extension never

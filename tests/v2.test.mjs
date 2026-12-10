@@ -37,8 +37,8 @@ test('V2-EXT-01: Ask in the meeting panel returns the calculations with the answ
   assert.deepEqual(JSON.parse(JSON.stringify(r.calcs)), [calc]); // the worker runs in another VM realm
 });
 
-test('V2-EXT-02: Haiku, Sonnet and Opus 5.5 are sent; an unknown model falls back to the server default', async () => {
-  for (const [model, sent] of [['claude-opus-5-5', 'claude-opus-5-5'], ['claude-made-up-9', undefined]]) {
+test('V2-EXT-02: Haiku, Sonnet and Opus 5.5 are sent; an unknown model falls back to the Claude tab default (Opus 5.5)', async () => {
+  for (const [model, sent] of [['claude-haiku-5-5', 'claude-haiku-5-5'], ['claude-made-up-9', 'claude-opus-5-5']]) {
     const bodies = [];
     const e = engine({ aiModel: model, aiEffort: 'high' }, async (url, opts) => {
       bodies.push(JSON.parse(opts.body));

@@ -9,21 +9,25 @@ import { logger } from '../logger.js';
 import { isValidSegmentDocId } from '../lib/segments.js';
 import { resolveTimeZone } from '../ai/transcript.js';
 import { AI_MESSAGES, mapAiError } from '../ai/errors.js';
-import { modelField, applyModelChoice, slowness, costOf } from '../ai/models.js';
-import { buildDocsBlock } from '../ai/assist.js';
+import { modelField, effortField, applyModelChoice, slowness, costOf } from '../ai/models.js';
+import { createSegmentCache, meetingDocs } from '../ai/context.js';
+import { buildDocsBlock, mergeTranscript } from '../ai/assist.js';
 import {
   MIN_SUBSTANCE, ANSWER_PASS_OUTPUT, ASK_PASS_OUTPUT, OPEN_OUTPUT, ASK_OPEN_OUTPUT, OPEN_EFFORT,
   transcriptBlock, currentCardsBlock, askedBlock, buildPassRequest, buildOpenRequest,
   substantiveClientLines, mergeAnswerPass, mergeAskPass, rankCards, trimCards, followUpAsk,
-  isPriceQuestion, publicCard, passOutcome, withoutRetired,
+  isPriceQuestion, publicCard, passOutcome, withoutRetired, latestClientMark,
 } from '../ai/cards.js';
 
 // Version 3: the Cards tab. Mounted at /v1/meetings/:id/ai/cards behind requireAuth; every route
 // checks meeting ownership first (404 for someone else's meeting, before any model call).
 //
 //   GET  /                 every card of the meeting (for the panel's restore and the export)
-//   POST /pass             one background pass after a client turn: the answer pass, plus the ask
-//                          pass when it is due (at most once a minute). Returns the ranked list.
+//   POST /pass             one background pass (the extension asks about every 5 s while the call
+//                          is active): the answer pass, plus the ask pass when it is due (at most
+//                          once a minute). Skipped without a model call when the client has said
+//                          nothing new since the last completed pass (`ran.unchanged`). Returns the
+//                          ranked list.
 //   POST /seen             { ids } cards the user has seen in the open tab
 //   POST /:cardId/open     writes the card's spoken line once (later taps return the same line);
 //                          for an Ask card also `why` (what it uncovers) and `listenFor`
@@ -40,8 +44,6 @@ import {
 // version stored a wrong-person `warning` in the state; it is never returned and is dropped when the
 // state is next written.
 
-const MAX_LINES = 5000; // the whole call; Haiku 5.5 reads about an hour of captions easily
-const SEGMENT_PAGE = 1000;
 const PASS_TIMEOUT_MS = 90_000; // high effort thinks first
 const OPEN_TIMEOUT_MS = 30_000; // scaled by slowness() for the model and effort
 export const ASK_EVERY_MS = 60_000; // "the ask pass runs less often"
@@ -60,16 +62,17 @@ const common = {
   answerLanguage: z.string().regex(/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/).optional(),
   timeZone: z.string().max(64).optional(),
 };
-const passSchema = z.object({ ...common, force: z.enum(['ask']).optional(), model: modelField }).strict();
-const openSchema = z.object(common).strict();
+const passSchema = z.object({ ...common, force: z.enum(['ask']).optional(), model: modelField, effort: effortField }).strict();
+const openSchema = z.object({ ...common, model: modelField }).strict();
 const seenSchema = z.object({ ids: z.array(z.string().regex(CARD_ID)).max(200) }).strict();
 
-const toMs = (v) => (v && typeof v.toMillis === 'function' ? v.toMillis() : v instanceof Date ? v.getTime() : Number(v) || 0);
 
 export function createCardsRouter({
   db, FieldPath, anthropic, model = 'claude-haiku-5-5',
   perWindow = 240, windowMs = 10 * 60_000, now = () => Date.now(),
   passTimeoutMs = PASS_TIMEOUT_MS, openTimeoutMs = OPEN_TIMEOUT_MS, askEveryMs = ASK_EVERY_MS,
+  segments = createSegmentCache({ FieldPath, now }), // shared with the Claude tab (aiRouter.js)
+  defaultEffort = 'high', // the passes' effort when the request names none (config: AI_CARDS_EFFORT)
 }) {
   const router = Router({ mergeParams: true });
   const meetings = db.collection('meetings');
@@ -101,28 +104,12 @@ export function createCardsRouter({
     const snap = await ref.collection('aiCardsMeta').doc('state').get();
     return snap.exists ? snap.data() : {};
   }
-  async function activeDocs(uid) {
-    const snap = await db.collection('users').doc(uid).collection('contextDocs').get();
-    return snap.docs.map((d) => d.data()).filter((d) => d.active !== false).sort((a, b) => toMs(a.createdAt) - toMs(b.createdAt));
-  }
-  // The whole saved call (paged), merged with the client's newer lines (same id: client wins).
+  // This meeting's documents: those for every meeting plus those uploaded for this one (ai/context.js).
+  const activeDocs = (uid, meetingId) => meetingDocs(db, uid, meetingId);
+  // The whole saved call (cached per meeting, read incrementally), merged with the client's newer
+  // lines (same id: client wins).
   async function loadLines(ref, clientLines) {
-    const saved = [];
-    let cursor = null;
-    while (saved.length < MAX_LINES) {
-      let q = ref.collection('segments').orderBy('ts').orderBy(FieldPath.documentId()).limit(SEGMENT_PAGE);
-      if (cursor) q = q.startAfter(cursor.ts, cursor.id);
-      const snap = await q.get();
-      for (const d of snap.docs) saved.push({ id: d.id, ...d.data() });
-      if (snap.size < SEGMENT_PAGE) break;
-      const last = snap.docs[snap.size - 1];
-      cursor = { ts: last.data().ts, id: last.id };
-    }
-    const byId = new Map();
-    for (const s of saved) byId.set(s.id, { id: s.id, speaker: s.speaker, ts: s.ts, text: s.text });
-    for (const s of clientLines) byId.set(s.id, { id: s.id, speaker: s.speaker ?? byId.get(s.id)?.speaker, ts: s.ts, text: s.text });
-    return [...byId.values()].filter((l) => String(l.text || '').trim())
-      .sort((a, b) => a.ts - b.ts || (a.id < b.id ? -1 : 1)).slice(-MAX_LINES);
+    return mergeTranscript({ savedLines: await segments.load(ref), clientLines });
   }
 
   async function callModel(params, timeoutMs, what) {
@@ -190,7 +177,7 @@ export function createCardsRouter({
 
   async function runPass(req, body, ref, snap) {
     const uid = req.user.uid;
-    const [lines, cards, state, docs] = await Promise.all([loadLines(ref, body.lines), loadCards(ref), loadState(ref), activeDocs(uid)]);
+    const [lines, cards, state, docs] = await Promise.all([loadLines(ref, body.lines), loadCards(ref), loadState(ref), activeDocs(uid, ref.id)]);
     const names = [body.userName, body.accountName, req.user.name];
     const timeZone = resolveTimeZone(body.timeZone);
     const transcript = transcriptBlock(lines, { names, timeZone, title: snap.data().title });
@@ -200,7 +187,7 @@ export function createCardsRouter({
     const tsOf = new Map(lines.map((l) => [l.id, l.ts]));
     const next = withoutRetired(state);
     const ran = { answer: false, ask: false };
-    const chosen = body.model ? { model: body.model, effort: 'high' } : { effort: 'high' };
+    const chosen = { ...(body.model ? { model: body.model } : {}), effort: body.effort || defaultEffort };
     const thinkParams = (p) => applyModelChoice(p, chosen, { fallback: model, minTokens: 16_000 });
 
     // No cards until the client has said three things of substance. The cheap local check runs
@@ -208,13 +195,22 @@ export function createCardsRouter({
     // does the answer pass run, and its own count opens the gate. Once open, the gate stays open.
     const localSubstance = substantiveClientLines(lines, transcript.self).length;
     const lastIsUser = latest && transcript.self.has(String(latest.speaker ?? '').trim());
+    // Nothing new from the client since the last completed pass (the extension asks every few
+    // seconds): the cards stand as they are, and no model call is paid for the same input again.
+    // An ask pass that is due and has not yet seen the newest client line still runs.
+    const clientMark = latestClientMark(lines, transcript.self);
+    const askDueByTime = !next.lastAskAt || now() - next.lastAskAt >= askEveryMs;
+    const unchanged = next.gateOpen && body.force !== 'ask' && !!clientMark && clientMark === next.clientMark
+      && (!askDueByTime || next.askMark === clientMark);
     let after = cards;
-    if (localSubstance < MIN_SUBSTANCE && !next.gateOpen) {
+    if (unchanged) {
+      ran.unchanged = true;
+    } else if (localSubstance < MIN_SUBSTANCE && !next.gateOpen) {
       next.lastPass = passOutcome({ gateOpen: false, substance: localSubstance, by: 'local', at: now() });
     } else if (lastIsUser && next.gateOpen) {
       // The user is talking: nothing new from the client to act on. The last outcome stands.
     } else {
-      const askDue = next.gateOpen && (body.force === 'ask' || !next.lastAskAt || now() - next.lastAskAt >= askEveryMs);
+      const askDue = next.gateOpen && (body.force === 'ask' || askDueByTime);
       const answerCards = currentCardsBlock(cards, transcript.segmentToLabel, { kinds: ['answer'] });
       const askCards = currentCardsBlock(cards, transcript.segmentToLabel, { kinds: ['ask'] });
       const asked = askedBlock(cards);
@@ -224,6 +220,7 @@ export function createCardsRouter({
         askDue ? callModel(withFormat(thinkParams(buildPassRequest({ ...base, pass: 'ask', cardsBlock: askCards })), ASK_PASS_OUTPUT), passTimeoutMs, 'ask-pass').catch((err) => { logger.warn({ code: err.code }, 'Ask pass failed'); return null; }) : null,
       ]);
       ran.answer = true;
+      next.clientMark = clientMark;
       next.lastAnswerAt = now();
       next.passes = (next.passes || 0) + 1;
       next.substance = answerOut.substantive_client_lines;
@@ -239,16 +236,18 @@ export function createCardsRouter({
           after = mergeAskPass(after, askOut, { ...ctx, refToId: askCards.refToId });
           ran.ask = true;
           next.lastAskAt = now();
+          next.askMark = clientMark;
         } else if (opening) {
           // The gate just opened: the first Ask cards come right after, not a minute later.
           const out = await callModel(withFormat(thinkParams(buildPassRequest({ ...base, pass: 'ask', cardsBlock: askCards })), ASK_PASS_OUTPUT), passTimeoutMs, 'ask-pass').catch(() => null);
-          if (out) { after = mergeAskPass(after, out, { ...ctx, refToId: askCards.refToId }); ran.ask = true; next.lastAskAt = now(); }
+          if (out) { after = mergeAskPass(after, out, { ...ctx, refToId: askCards.refToId }); ran.ask = true; next.lastAskAt = now(); next.askMark = clientMark; }
         }
       }
       next.lastPass = next.gateOpen
         ? passOutcome({ gateOpen: true, substance: Math.max(answerOut.substantive_client_lines, localSubstance), at: now() })
         : passOutcome({ gateOpen: false, substance: Math.min(answerOut.substantive_client_lines, localSubstance), by: 'model', at: now() });
     }
+    if (ran.unchanged) return { ...view(cards, next, latestTs), ran }; // nothing written
     // Remember the points and rank each open card had at this ranking (saved and exported).
     const ranked = new Map(rankCards(after, latestTs).map((c) => [c.id, c]));
     after = after.map((c) => (ranked.has(c.id) ? { ...c, points: ranked.get(c.id).points, rank: ranked.get(c.id).rank } : c));
@@ -312,14 +311,14 @@ export function createCardsRouter({
     if (isAsk && !anthropic) {
       say = card.question || card.text; // no Claude on this server: the question itself
     } else {
-      const [lines, cards, state, docs] = await Promise.all([loadLines(ref, body.lines), loadCards(ref), loadState(ref), activeDocs(req.user.uid)]);
+      const [lines, cards, state, docs] = await Promise.all([loadLines(ref, body.lines), loadCards(ref), loadState(ref), activeDocs(req.user.uid, ref.id)]);
       const transcript = transcriptBlock(lines, { names: [body.userName, body.accountName, req.user.name], timeZone: resolveTimeZone(body.timeZone), title: snap.data().title });
       const latest = [...lines].reverse().find((l) => !transcript.self.has(String(l.speaker ?? '').trim())) || null;
       const sourceText = (card.sources || []).map((id) => lines.find((l) => l.id === id)?.text || '').join(' ');
       const priceAsked = (card.type === 'client_question' && isPriceQuestion(`${card.text} ${sourceText}`)) || !!state.priceAsked;
       const out = await callModel(withFormat(applyModelChoice(buildOpenRequest({
         model, docsBlock: buildDocsBlock(docs), transcript, card, segmentToLabel: transcript.segmentToLabel, latest, answerLanguage: body.answerLanguage,
-      }), { effort: OPEN_EFFORT }, { fallback: model }), isAsk ? ASK_OPEN_OUTPUT : OPEN_OUTPUT), openTimeoutMs, 'open');
+      }), { model: body.model, effort: OPEN_EFFORT }, { fallback: model }), isAsk ? ASK_OPEN_OUTPUT : OPEN_OUTPUT), openTimeoutMs, 'open');
       say = String(out.say || '').trim() || (isAsk ? card.question || card.text : '');
       if (!say) throw httpError(502, 'empty_answer', AI_MESSAGES.empty_answer);
       if (isAsk) {
