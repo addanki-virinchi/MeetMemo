@@ -343,14 +343,15 @@
   const attachMounts = new Set(); // { host, update }
 
   // Screenshot button (F20): in the panel header, where Open transcript used to be (that moved into
-  // the More menu). One click takes a picture of the meeting tab (sync/screen-worker.js) and attaches
-  // it to "Ask me anything" like any other picture. It is never sent by itself: Claude gets it only
-  // with the question the user sends.
+  // the More menu). It reuses the original panel screenshot capture: the bundled background's
+  // "MeetMemo.get-current-tab-screenshot" (background.js iK: checks the optional <all_urls>
+  // permission, opens Options > Permissions when it is missing, then captureVisibleTab). The
+  // picture is attached to "Ask me anything" like any other picture (toImage). It is never sent by
+  // itself: Claude gets it only with the question the user sends.
   const SHOT_SEL = '[data-meetmemo-shot]';
+  const SHOT_MESSAGE = 'MeetMemo.get-current-tab-screenshot';
   const shotMounts = new Set(); // { host, update }
   let shotBusy = false;
-  let shotSeq = 0;
-  const shotWaits = new Map(); // reqId -> { shown, done }
 
   // Shared-screen reading (F18): the switch is meetmemo_prefs.screenCapture (off by default). While
   // it is on and this tab is visible, the tab asks sync/screen-worker.js to check the screen every
@@ -1174,13 +1175,6 @@
       return null;
     }
     screenPort.onMessage.addListener((msg) => {
-      if (msg?.type === 'shot') {
-        const w = shotWaits.get(msg.reqId);
-        if (!w) return;
-        w.shown(); // the frame is taken: the panel can show again
-        if (msg.stage !== 'captured') w.done(msg);
-        return;
-      }
       if (msg?.type !== 'status') return;
       const prev = screenStatus;
       // Keep the last reading's title while frames are skipped as unchanged.
@@ -1191,7 +1185,6 @@
     screenPort.onDisconnect.addListener(() => {
       void chrome.runtime.lastError;
       screenPort = null;
-      for (const w of [...shotWaits.values()]) { w.shown(); w.done({ ok: false, error: 'failed' }); }
     });
     return screenPort;
   }
@@ -1216,15 +1209,21 @@
   }
 
   // ---- Screenshot button ----
-  function requestShot(shown) {
+  // The original capture (see SHOT_SEL): replies { success, screenshot: dataUrl | undefined }.
+  // No data URL means the permission is missing (the background opened Options > Permissions).
+  function requestShot() {
     return new Promise((resolve) => {
-      const p = screenConnect();
-      if (!p) { shown(); resolve({ ok: false, error: 'failed' }); return; }
-      const reqId = `shot${++shotSeq}`;
-      const timer = setTimeout(() => { shown(); done({ ok: false, error: 'failed' }); }, 15_000);
-      const done = (m) => { clearTimeout(timer); shotWaits.delete(reqId); resolve(m); };
-      shotWaits.set(reqId, { shown, done });
-      try { p.postMessage({ type: 'shot', reqId }); } catch { shown(); done({ ok: false, error: 'failed' }); }
+      let settled = false;
+      const done = (r) => { if (!settled) { settled = true; clearTimeout(timer); resolve(r); } };
+      const timer = setTimeout(() => done({ success: false, error: 'timeout' }), 15_000);
+      try {
+        chrome.runtime.sendMessage({ type: SHOT_MESSAGE }, (r) => {
+          const err = chrome.runtime.lastError;
+          done(err ? { success: false, error: String(err.message || err) } : (r || { success: false }));
+        });
+      } catch (err) {
+        done({ success: false, error: String(err?.message || err) });
+      }
     });
   }
 
@@ -1262,10 +1261,7 @@
     setTimeout(focus, 0);
   }
 
-  const SHOT_ERRORS = {
-    hidden: 'Show the meeting tab, then take the screenshot again.',
-    no_permission: 'Click the MeetMemo toolbar icon once to allow screenshots in this tab, then try again.',
-  };
+  const SHOT_NO_PERMISSION = 'Allow MeetMemo to take screenshots on the Permissions page that just opened, then press Screenshot again.';
 
   async function takeShot() {
     if (shotBusy) return;
@@ -1281,26 +1277,27 @@
     let reply;
     try {
       await painted();
-      reply = await requestShot(show);
+      reply = await requestShot();
     } catch {
-      reply = { ok: false, error: 'failed' };
+      reply = { success: false };
     } finally {
-      show();
+      show(); // always: the panel never stays hidden
       shotBusy = false;
     }
-    if (reply?.ok && reply.data && pending.length < MAX_IMAGES) {
+    const dataUrl = reply?.success && typeof reply.screenshot === 'string' ? reply.screenshot : '';
+    if (dataUrl.startsWith('data:image/') && pending.length < MAX_IMAGES) {
       try {
-        const bin = atob(reply.data);
-        const bytes = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-        const mediaType = reply.mediaType || 'image/jpeg';
-        pending.push({ mediaType, data: reply.data, url: URL.createObjectURL(new Blob([bytes], { type: mediaType })), name: `Screenshot ${clock(Date.now())}` });
-        attachNote = '';
+        const blob = await (await fetch(dataUrl)).blob();
+        const file = new File([blob], `Screenshot ${clock(Date.now())}`, { type: blob.type || 'image/png' });
+        const im = await toImage(file); // same downsizing as an attached picture (<= 1568 px)
+        if (im) { pending.push(im); attachNote = ''; } else attachNote = 'The screenshot could not be read. Try again.';
       } catch {
         attachNote = 'The screenshot could not be read. Try again.';
       }
+    } else if (reply?.success) {
+      attachNote = SHOT_NO_PERMISSION;
     } else {
-      attachNote = SHOT_ERRORS[reply?.error] || 'The screenshot could not be taken. Try again.';
+      attachNote = 'The screenshot could not be taken. Try again.';
     }
     renderAttach();
     showAsk();
