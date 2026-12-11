@@ -32,7 +32,10 @@ export const POINTS = {
 };
 export const RECENT_MS = 2 * 60_000; // "anything from the last two minutes"
 export const ANSWER_TYPES = ['client_question', 'worry', 'number', 'unanswered', 'promise'];
-export const MIN_SUBSTANCE = 3; // no cards until the client has said three things of substance
+// Cards start with the client's first line of business substance (a question, concern, need, number
+// or the reason for the call), not after a fixed count. Greetings, small talk and audio checks never
+// count; a call that skips them gets cards from its first business line.
+export const MIN_SUBSTANCE = 1;
 export const MAX_CARDS = 80; // stored per meeting; the oldest closed ones go first
 export const SHOWN = 5; // about five show in the tab; "show more" for the rest
 
@@ -57,15 +60,32 @@ export function rankCards(cards, now) {
     .map((c, i) => ({ ...c, rank: i + 1 }));
 }
 
-// ---- Small talk and substance (cheap local gate before any model call) ----
-const SMALL_TALK = /^(hi|hey|hello|good (morning|afternoon|evening)|thanks?( you)?|thank you|ok(ay)?|yes|yeah|yep|no|sure|right|great|perfect|cool|nice|bye|see you|can you hear me( now)?|can you see (my screen|me)|how are you|how's it going|i'm good|good,? (thanks|thank you)|life is good)\b[\s\S]{0,25}$/i;
+// ---- Small talk and business intent (cheap local gate before any model call) ----
+// One sentence or clause that is only a greeting, pleasantry or audio/video check (a short tail is
+// allowed: "Hi Radu", "how is your day going so far?").
+const SMALL_TALK = /^(hi|hey|hello|good (morning|afternoon|evening|day)|thanks?( you)?|thank you|ok(ay)?|yes|yeah|yep|no|sure|right|great|perfect|cool|nice|awesome|bye|see you|welcome|can you hear me( now)?|can you see (my screen|me)|are you there|one (sec|second|moment)|how are you|how are things|how('s| is) it going|how('s| is| was| has been) (your|the) (day|week|weekend|morning|afternoon|evening)|how('s| is) the weather|i'm good|i am good|i'm (fine|great|well|doing well)|not bad|all good|good,? (thanks|thank you)|life is good|nice to (meet|see) you|good to (meet|see|hear)|great to (meet|see)|hope (you're|you are|you've been|your) |thanks for (having|joining|taking|making))\b[\s\S]{0,25}$/i;
 const words = (s) => String(s || '').trim().split(/\s+/).filter(Boolean).length;
+// Words that make even a short line about business ("Pricing?", "What's the budget?").
+const BUSINESS = /\b(price|pricing|prices|cost|costs|budget|quote|rate|rates|fee|fees|contract|deadline|timeline|launch|campaign|campaigns|sales|revenue|orders?|customers?|product|products|listing|listings|ads?|acos|roas|tacos|conversion|traffic|leads?|project|proposal|scope|integration|issue|problem|bug|error|need|needs|looking for|require|requirements?|goals?|plan|strategy|account|report|tool|software|platform|feature|website|store|inventory|margin|profit|spend|invoice|payment|hire|hiring|onboarding|demo|trial|refund|cancel)\b/i;
 
-// Lines from the other side (not the user) long enough to carry substance. The model makes the
-// real call; this only avoids paying for a pass during greetings.
-export function substantiveClientLines(lines, self) {
-  return lines.filter((l) => !self.has(String(l.speaker ?? '').trim()) && words(l.text) >= 5 && !SMALL_TALK.test(String(l.text).trim()));
+// Does this client line carry business substance once its greetings are taken out? The model makes
+// the real call (business_intent); this only avoids paying for a pass on greetings alone.
+export function isMeaningful(text) {
+  const t = String(text || '').trim();
+  if (!t || SMALL_TALK.test(t)) return false;
+  const rest = t.split(/(?<=[.?!])\s+|,\s+/).map((c) => c.trim()).filter((c) => c && !SMALL_TALK.test(c)).join(' ');
+  const n = words(rest);
+  if (n >= 5) return true;
+  return (n >= 1 && BUSINESS.test(rest)) || (n >= 2 && (/\?/.test(rest) || /\d/.test(rest)));
 }
+
+// Lines from the other side (not the user) that carry business substance. One is enough to ask
+// the answer pass; greetings and audio checks never count, wherever they are in the call.
+export function meaningfulClientLines(lines, self) {
+  return lines.filter((l) => !self.has(String(l.speaker ?? '').trim()) && isMeaningful(l.text));
+}
+// Older name, kept for callers and replay scripts.
+export const substantiveClientLines = meaningfulClientLines;
 
 // What the client said last, as a short mark (line id + a hash of its text, so a revised caption
 // counts as new). The pass route compares it with the mark of the last completed pass and skips
@@ -201,7 +221,10 @@ For each card:
 - type, key words, mentions (1 if not a worry), source_ids (the labels of every line it came from, including each mention).
 - addressed: true when the transcript shows it was dealt with (the user answered it, used the number, the client answered the user's question, the promise was done). A closed card that the client raises again is not addressed: return it with addressed false and the higher mention count.
 
+Cards start with the client's first business line: when the call opens straight with a question, worry, need or number, make its cards now. Never wait for a number of questions or lines.
+
 Also return:
+- business_intent: true as soon as the client has said anything of business substance anywhere in the call (a question, concern, requirement, goal, problem, number, or the reason for the call), even in their very first line with no greetings before it. false only while everything the client has said is greetings, small talk or audio and video checks.
 - substantive_client_lines: how many separate things of substance the client has said in the whole call (not small talk).
 - price_question: true when the client's latest turn asks about price, cost, rates or what this would cost them.
 
@@ -254,6 +277,7 @@ const answerCard = z.object({
   addressed: z.boolean(),
 });
 export const ANSWER_PASS_OUTPUT = z.object({
+  business_intent: z.boolean(),
   substantive_client_lines: z.number().int(),
   price_question: z.boolean(),
   cards: z.array(answerCard),
@@ -451,9 +475,9 @@ export function trimCards(cards, max = MAX_CARDS) {
 
 // ---- What the Cards tab says when it has no cards ----
 // The outcome of the latest pass, saved in the meeting's state and shown by the tab:
-//   waiting   the client has not yet said MIN_SUBSTANCE things of substance (`substance` so far);
-//             `by` says who counted: 'local' (greetings and short lines, no model call) or
-//             'model' (the answer pass counted fewer than MIN_SUBSTANCE)
+//   waiting   the client has said nothing of business substance yet (only greetings, small talk or
+//             audio checks); `by` says who decided: 'local' (no model call) or 'model' (the answer
+//             pass found no business intent)
 //   complete  the answer pass ran with the gate open; an empty list then means nothing to act on
 // A pass skipped because the user spoke last keeps the previous outcome.
 export function passOutcome({ gateOpen, substance, by, at }) {

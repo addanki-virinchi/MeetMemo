@@ -19,8 +19,8 @@
 //     Ask question; none after a price question). An Ask card shows the question to say, "Why ask"
 //     and "Listen for". After that the card never changes;
 //   - with no cards, one status line saying why (data-status on the element):
-//       waiting     the client hasn't said 3 things of substance yet (greetings, audio checks and
-//                   short lines don't count); "So far: N of 3" once a pass has counted
+//       waiting     the client hasn't raised anything of business substance yet (greetings, small
+//                   talk and audio checks don't count); one business line is enough
 //       processing  a pass is reading the conversation (gate open, no outcome yet)
 //       none        a pass completed and found nothing to answer or ask
 //   A failed pass or a failed tap never shows an error: the list keeps the cards that were made,
@@ -305,14 +305,12 @@
   // Why the list is empty (a failed pass changes nothing here: the last good outcome stands).
   function emptyStatus() {
     const status = (cls, kind, text) => { const p = el('p', cls, text); p.setAttribute('data-status', kind); return p; };
-    const needed = state.needed || 3;
     const last = state.lastPass || null;
     if (state.gateOpen && last?.outcome === 'complete' && !state.running) {
       return [status('empty', 'none', 'No cards right now. Claude read the conversation and found nothing to answer or ask yet. New cards appear as the client talks.')];
     }
     if (state.gateOpen) return [status('empty', 'processing', 'Reading the conversation…')];
-    const out = [status('empty', 'waiting', `Waiting for the conversation to get going. Cards start once the client has said ${needed} things of substance; greetings and audio checks don't count.`)];
-    if (last?.outcome === 'waiting') out.push(el('p', 'note', `So far: ${Math.min(last.substance || 0, needed)} of ${needed}.`));
+    const out = [status('empty', 'waiting', "Waiting for the conversation to get going. Cards start as soon as the client raises a question, concern or need; greetings and small talk don't count.")];
     if (state.running) out.push(el('p', 'note', 'Reading the latest turn…'));
     return out;
   }

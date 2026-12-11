@@ -1,7 +1,8 @@
 // "More" menu in the meeting panel's header. content.js calls
 // MEETMEMO_PANEL_MENU.render(React, items) where the header used to show a row of icon buttons
 // (All meetings, Delete, Settings, Help), so the header keeps only the privacy shield, this menu
-// and the collapse arrow. Pause/Resume and Open transcript stay in the bottom toolbar.
+// and the collapse arrow. Pause/Resume and the Screenshot button sit in the header tools; Open
+// transcript is an item in this menu (F20).
 //
 // items: [{ id, label, onClick, hidden?, danger?, icon?, external?, confirm? }]. The callbacks
 // come from the bundle.

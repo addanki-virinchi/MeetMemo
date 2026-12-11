@@ -295,6 +295,7 @@
     close: '<path d="M6 6l12 12M18 6 6 18"/>',
     image: '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="m20.5 16-4.8-4.8L6 19.5"/>',
     screen: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
+    camera: '<path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.8l1.4-2h4.6l1.4 2h1.8A2.5 2.5 0 0 1 20 8.5v8a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/><circle cx="12" cy="12.5" r="3.3"/>',
   };
 
   const el = (tag, cls, text) => {
@@ -340,6 +341,16 @@
   let pending = []; // [{ mediaType, data, url, name }]
   let attachNote = '';
   const attachMounts = new Set(); // { host, update }
+
+  // Screenshot button (F20): in the panel header, where Open transcript used to be (that moved into
+  // the More menu). One click takes a picture of the meeting tab (sync/screen-worker.js) and attaches
+  // it to "Ask me anything" like any other picture. It is never sent by itself: Claude gets it only
+  // with the question the user sends.
+  const SHOT_SEL = '[data-meetmemo-shot]';
+  const shotMounts = new Set(); // { host, update }
+  let shotBusy = false;
+  let shotSeq = 0;
+  const shotWaits = new Map(); // reqId -> { shown, done }
 
   // Shared-screen reading (F18): the switch is meetmemo_prefs.screenCapture (off by default). While
   // it is on and this tab is visible, the tab asks sync/screen-worker.js to check the screen every
@@ -1119,6 +1130,10 @@
   }
 
   function renderAttach() {
+    for (const m of [...shotMounts]) {
+      if (!m.host.isConnected) { shotMounts.delete(m); continue; }
+      m.update();
+    }
     for (const m of [...attachMounts]) {
       if (!m.host.isConnected) { attachMounts.delete(m); continue; }
       m.update();
@@ -1159,6 +1174,13 @@
       return null;
     }
     screenPort.onMessage.addListener((msg) => {
+      if (msg?.type === 'shot') {
+        const w = shotWaits.get(msg.reqId);
+        if (!w) return;
+        w.shown(); // the frame is taken: the panel can show again
+        if (msg.stage !== 'captured') w.done(msg);
+        return;
+      }
       if (msg?.type !== 'status') return;
       const prev = screenStatus;
       // Keep the last reading's title while frames are skipped as unchanged.
@@ -1166,7 +1188,11 @@
         ? { ...prev, at: msg.at } : msg;
       if (!prev || prev.status !== screenStatus.status || prev.title !== screenStatus.title) render();
     });
-    screenPort.onDisconnect.addListener(() => { void chrome.runtime.lastError; screenPort = null; });
+    screenPort.onDisconnect.addListener(() => {
+      void chrome.runtime.lastError;
+      screenPort = null;
+      for (const w of [...shotWaits.values()]) { w.shown(); w.done({ ok: false, error: 'failed' }); }
+    });
     return screenPort;
   }
 
@@ -1187,6 +1213,115 @@
       const p = screenConnect();
       try { p?.postMessage({ type: 'tick', meeting }); } catch { screenPort = null; }
     }, every);
+  }
+
+  // ---- Screenshot button ----
+  function requestShot(shown) {
+    return new Promise((resolve) => {
+      const p = screenConnect();
+      if (!p) { shown(); resolve({ ok: false, error: 'failed' }); return; }
+      const reqId = `shot${++shotSeq}`;
+      const timer = setTimeout(() => { shown(); done({ ok: false, error: 'failed' }); }, 15_000);
+      const done = (m) => { clearTimeout(timer); shotWaits.delete(reqId); resolve(m); };
+      shotWaits.set(reqId, { shown, done });
+      try { p.postMessage({ type: 'shot', reqId }); } catch { shown(); done({ ok: false, error: 'failed' }); }
+    });
+  }
+
+  // The panel floats over the shared screen: hide it while the frame is taken, so the screenshot
+  // shows what the other side shares, not the panel. Returns the function that shows it again.
+  function hidePanel() {
+    const root = document.getElementById('MeetMemo-content-div');
+    if (!root) return () => {};
+    const prev = root.style.getPropertyValue('visibility');
+    const prio = root.style.getPropertyPriority('visibility');
+    root.style.setProperty('visibility', 'hidden', 'important');
+    let back = false;
+    return () => {
+      if (back) return;
+      back = true;
+      if (prev) root.style.setProperty('visibility', prev, prio);
+      else root.style.removeProperty('visibility');
+    };
+  }
+  const painted = () => new Promise((r) => {
+    if (typeof requestAnimationFrame !== 'function') { setTimeout(r, 50); return; }
+    requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 30)));
+  });
+
+  // Show the Claude tab with the Ask box focused, so the user can add a question and send.
+  function showAsk() {
+    const tab = [...document.querySelectorAll('button.mm-tab[role="tab"]')].find((b) => /Claude/.test(b.textContent || ''));
+    if (tab && tab.getAttribute('aria-selected') !== 'true') tab.click();
+    let n = 0;
+    const focus = () => {
+      const box = document.getElementById('MeetMemo-ai-chat-input');
+      if (box) { try { box.focus({ preventScroll: true }); } catch { /* gone */ } return; }
+      if ((n += 1) < 10) setTimeout(focus, 50);
+    };
+    setTimeout(focus, 0);
+  }
+
+  const SHOT_ERRORS = {
+    hidden: 'Show the meeting tab, then take the screenshot again.',
+    no_permission: 'Click the MeetMemo toolbar icon once to allow screenshots in this tab, then try again.',
+  };
+
+  async function takeShot() {
+    if (shotBusy) return;
+    if (pending.length >= MAX_IMAGES) {
+      attachNote = `Up to ${MAX_IMAGES} pictures per question.`;
+      renderAttach();
+      showAsk();
+      return;
+    }
+    shotBusy = true;
+    renderAttach();
+    const show = hidePanel();
+    let reply;
+    try {
+      await painted();
+      reply = await requestShot(show);
+    } catch {
+      reply = { ok: false, error: 'failed' };
+    } finally {
+      show();
+      shotBusy = false;
+    }
+    if (reply?.ok && reply.data && pending.length < MAX_IMAGES) {
+      try {
+        const bin = atob(reply.data);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+        const mediaType = reply.mediaType || 'image/jpeg';
+        pending.push({ mediaType, data: reply.data, url: URL.createObjectURL(new Blob([bytes], { type: mediaType })), name: `Screenshot ${clock(Date.now())}` });
+        attachNote = '';
+      } catch {
+        attachNote = 'The screenshot could not be read. Try again.';
+      }
+    } else {
+      attachNote = SHOT_ERRORS[reply?.error] || 'The screenshot could not be taken. Try again.';
+    }
+    renderAttach();
+    showAsk();
+  }
+
+  function mountShot(host) {
+    if (host.dataset.meetmemoMounted) return;
+    host.dataset.meetmemoMounted = '1';
+    const b = button('mm-shot', 'Screenshot the shared screen into Ask me anything (sent only when you press Send)');
+    const n = el('span', 'mm-shot-n');
+    b.append(svg(ICONS.camera, 1.9), n);
+    b.addEventListener('click', (e) => { e.stopPropagation(); takeShot(); });
+    host.append(b);
+    const update = () => {
+      b.disabled = shotBusy;
+      b.setAttribute('aria-busy', String(shotBusy));
+      n.hidden = !pending.length;
+      n.textContent = String(pending.length);
+    };
+    shotMounts.add({ host, update });
+    update();
   }
 
   function render() {
@@ -1220,6 +1355,8 @@
     for (const host of document.querySelectorAll(HOST_SEL)) mounted = mount(host) || mounted;
     for (const m of [...mounts]) if (!m.host.isConnected) mounts.delete(m);
     for (const host of document.querySelectorAll(ATTACH_SEL)) mountAttach(host);
+    for (const host of document.querySelectorAll(SHOT_SEL)) mountShot(host);
+    for (const m of [...shotMounts]) if (!m.host.isConnected) shotMounts.delete(m);
     for (const m of [...attachMounts]) if (!m.host.isConnected) attachMounts.delete(m);
     if (mounted) refreshDocs().catch(() => {});
   }
@@ -1253,6 +1390,7 @@
       return true;
     },
     attach: (files) => addFiles(files),
+    screenshot: () => takeShot(),
     close: closeAnswer,
   };
 

@@ -20,6 +20,7 @@
   const PREFS_KEY = 'meetmemo_prefs';
   const TIMEOUT_MS = 60_000;
   const MAX_SIDE = 1280; // enough to read slide and spreadsheet text; ~100-300 KB as JPEG
+  const SHOT_SIDE = 1568; // Screenshot button: the same size limit as pictures attached to Ask
   const DEFAULT_CHANGE_BITS = 20; // of 256: below this the picture "hardly changed"
   const fail = (code, message) => Object.assign(new Error(message || code), { code });
 
@@ -49,7 +50,7 @@
   }
 
   // Real image work, in the service worker (OffscreenCanvas): a data URL -> { phash, data, mediaType }.
-  async function encodeFrame(dataUrl) {
+  async function encodeFrame(dataUrl, { maxSide = MAX_SIDE, quality = 0.8 } = {}) {
     const blob = await (await fetch(dataUrl)).blob();
     const bitmap = await createImageBitmap(blob);
     try {
@@ -60,12 +61,12 @@
       const gray = new Uint8Array(17 * 16);
       for (let i = 0; i < gray.length; i += 1) gray[i] = (px[i * 4] * 299 + px[i * 4 + 1] * 587 + px[i * 4 + 2] * 114) / 1000;
       const phash = dhash(gray);
-      const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));
+      const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
       const w = Math.max(1, Math.round(bitmap.width * scale));
       const h = Math.max(1, Math.round(bitmap.height * scale));
       const canvas = new OffscreenCanvas(w, h);
       canvas.getContext('2d').drawImage(bitmap, 0, 0, w, h);
-      const out = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.8 });
+      const out = await canvas.convertToBlob({ type: 'image/jpeg', quality });
       const bytes = new Uint8Array(await out.arrayBuffer());
       let bin = '';
       for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -166,7 +167,28 @@
       }
     }
 
-    return { tick, forget: (tabId) => perTab.delete(tabId) };
+    // The Screenshot button (F20): one picture of the meeting tab, returned to that tab to attach to
+    // an "Ask me anything" question. Nothing is sent anywhere here and nothing is stored; Claude
+    // only gets it if the user sends the question. Works whether screen reading is on or off.
+    // onCaptured runs as soon as the frame is taken, so the tab can show its panel again.
+    async function snapshot(tabId, { onCaptured } = {}) {
+      const tab = await shown(tabId);
+      if (!tab) return { ok: false, error: 'hidden' };
+      let dataUrl;
+      try {
+        dataUrl = await capture(tab.windowId);
+      } catch (err) {
+        return { ok: false, error: 'no_permission', message: String(err?.message || '') };
+      } finally {
+        try { onCaptured?.(); } catch { /* tab went away */ }
+      }
+      const after = await shown(tabId);
+      if (!after || after.windowId !== tab.windowId) return { ok: false, error: 'hidden' }; // switched away mid-capture
+      const frame = await encode(dataUrl, { maxSide: SHOT_SIDE, quality: 0.88 });
+      return { ok: true, data: frame.data, mediaType: frame.mediaType };
+    }
+
+    return { tick, snapshot, forget: (tabId) => perTab.delete(tabId) };
   }
 
   self.MeetMemoScreen = { createScreenEngine, dhash, hamming, encodeFrame };
@@ -191,6 +213,18 @@
     let open = true;
     port.onDisconnect.addListener(() => { open = false; engine.forget(tabId); });
     port.onMessage.addListener(async (msg) => {
+      if (msg?.type === 'shot') {
+        const reqId = msg.reqId;
+        const send = (m) => { if (open) { try { port.postMessage({ type: 'shot', reqId, ...m }); } catch { /* tab went away */ } } };
+        let reply;
+        try {
+          reply = await engine.snapshot(tabId, { onCaptured: () => send({ stage: 'captured' }) });
+        } catch (err) {
+          reply = { ok: false, error: 'failed', message: String(err?.message || '') };
+        }
+        send({ stage: 'done', ...reply });
+        return;
+      }
       if (msg?.type !== 'tick') return;
       let reply;
       try {

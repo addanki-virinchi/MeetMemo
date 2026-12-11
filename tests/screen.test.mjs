@@ -204,3 +204,58 @@ test('ASK-IMG-EXT-03: the Claude tab attaches, previews, removes and sends pictu
   assert.match(dock, /img\.src = p\.url;/, 'previews are object URLs, never HTML');
   assert.doesNotMatch(dock, /innerHTML = (?!paths)/, 'no user data as HTML');
 });
+
+// ---- SCREENSHOT-* (F20): the header Screenshot button attaches a picture to Ask; nothing is sent
+// until the user presses Send.
+
+test('SCREENSHOT-01: a snapshot captures only the shown meeting tab, returns the picture to the tab and sends nothing', async () => {
+  const shot = { phash: hex(0), data: 'U0hPVA==', mediaType: 'image/jpeg' };
+  // Works with screen reading off (it is the user's own click), and calls no server.
+  const fetches = [];
+  const s = screenEngine({ prefs: {}, frames: [shot], fetchImpl: async (...a) => { fetches.push(a); return json({}); } });
+  let captured = 0;
+  const r = await s.engine.snapshot(7, { onCaptured: () => { captured += 1; } });
+  assert.deepEqual({ ...r }, { ok: true, data: 'U0hPVA==', mediaType: 'image/jpeg' });
+  assert.equal(s.log.captures, 1);
+  assert.equal(captured, 1, 'the tab is told as soon as the frame is taken (to show its panel again)');
+  assert.equal(fetches.length, 0, 'nothing leaves the browser: Claude only gets it with a sent question');
+
+  // Not the active tab, or a minimised window: no capture.
+  const bg = screenEngine({ prefs: {}, tab: { id: 7, active: false, windowId: 1 } });
+  assert.deepEqual({ ...(await bg.engine.snapshot(7)) }, { ok: false, error: 'hidden' });
+  assert.equal(bg.log.captures, 0);
+  const min = screenEngine({ prefs: {}, win: { state: 'minimized' } });
+  assert.equal((await min.engine.snapshot(7)).error, 'hidden');
+  // Chrome refuses: the tab is asked to click the toolbar icon, and the panel is shown again.
+  const denied = screenEngine({ prefs: {}, captureFails: true });
+  let back = 0;
+  const d = await denied.engine.snapshot(7, { onCaptured: () => { back += 1; } });
+  assert.equal(d.error, 'no_permission');
+  assert.equal(back, 1);
+});
+
+test('SCREENSHOT-02: the header button replaced Open transcript (now in the More menu) and fills the Ask attachments only', () => {
+  const dock = read('sync/assist-dock.js');
+  const worker = read('sync/screen-worker.js');
+  const css = read('ui/widget-theme.css');
+  // Mounted into the bundle's placeholder; a real <button>, so a click never starts a drag.
+  assert.match(dock, /const SHOT_SEL = '\[data-meetmemo-shot\]'/);
+  assert.match(dock, /for \(const host of document\.querySelectorAll\(SHOT_SEL\)\) mountShot\(host\)/);
+  assert.match(dock, /button\('mm-shot', /);
+  assert.match(css, /\.mm-shot \{/);
+  // The picture goes into the same pending list as attached and pasted pictures, with the same limit.
+  const take = dock.slice(dock.indexOf('async function takeShot()'), dock.indexOf('function mountShot('));
+  assert.match(take, /pending\.push\(\{ mediaType, data: reply\.data, url: URL\.createObjectURL/);
+  assert.match(take, /pending\.length >= MAX_IMAGES/);
+  // Never sent by itself: takeShot neither asks nor talks to the assist port.
+  assert.doesNotMatch(take, /\bask\(|postMessage\(\{ type: 'ask'|MEETMEMO_ASSIST\.ask/);
+  assert.match(take, /showAsk\(\)/, 'it opens the Claude tab with the Ask box focused');
+  // The panel is hidden while the frame is taken and always shown again.
+  assert.match(take, /const show = hidePanel\(\);/);
+  assert.match(take, /finally \{\s*show\(\);/);
+  // Worker: the 'shot' message on the existing screen port, no new port or permission.
+  assert.match(worker, /if \(msg\?\.type === 'shot'\)/);
+  assert.match(worker, /engine\.snapshot\(tabId, \{ onCaptured/);
+  const manifest = JSON.parse(read('manifest.json'));
+  assert.ok(!(manifest.permissions || []).includes('<all_urls>') && !(manifest.permissions || []).includes('desktopCapture'), 'no new capture permission');
+});

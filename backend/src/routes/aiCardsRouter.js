@@ -16,7 +16,7 @@ import { buildDocsBlock, mergeTranscript } from '../ai/assist.js';
 import {
   MIN_SUBSTANCE, ANSWER_PASS_OUTPUT, ASK_PASS_OUTPUT, OPEN_OUTPUT, ASK_OPEN_OUTPUT, OPEN_EFFORT,
   transcriptBlock, currentCardsBlock, askedBlock, buildPassRequest, buildOpenRequest,
-  substantiveClientLines, mergeAnswerPass, mergeAskPass, rankCards, trimCards, followUpAsk,
+  meaningfulClientLines, mergeAnswerPass, mergeAskPass, rankCards, trimCards, followUpAsk,
   isPriceQuestion, publicCard, passOutcome, withoutRetired, latestClientMark,
 } from '../ai/cards.js';
 
@@ -194,19 +194,22 @@ export function createCardsRouter({
     const chosen = { ...(body.model ? { model: body.model } : {}), effort: body.effort || defaultEffort };
     const thinkParams = (p) => applyModelChoice(p, chosen, { fallback: model, minTokens: 16_000 });
 
-    // No cards until the client has said three things of substance. The cheap local check runs
-    // first (client lines of at least five words that are not greetings or audio checks); only then
-    // does the answer pass run, and its own count opens the gate. Once open, the gate stays open.
-    const localSubstance = substantiveClientLines(lines, transcript.self).length;
+    // Cards start with the client's first business line, not after a number of them. The cheap
+    // local check runs first (a client line that still says something once greetings and audio
+    // checks are taken out); only then does the answer pass run, and its business_intent opens the
+    // gate, in the same pass that makes the first cards. Once open, the gate stays open.
+    const localSubstance = meaningfulClientLines(lines, transcript.self).length;
     const lastIsUser = latest && transcript.self.has(String(latest.speaker ?? '').trim());
     // Nothing new from the client since the last completed pass (the extension asks every few
     // seconds): the cards stand as they are, and no model call is paid for the same input again.
     // An ask pass that is due and has not yet seen the newest client line still runs.
     const clientMark = latestClientMark(lines, transcript.self);
     const askDueByTime = !next.lastAskAt || now() - next.lastAskAt >= askEveryMs;
-    const unchanged = next.gateOpen && body.force !== 'ask' && !!clientMark && clientMark === next.clientMark
+    // With the gate still closed the same holds: the model already found no business intent in
+    // exactly these lines.
+    const unchanged = body.force !== 'ask' && !!clientMark && clientMark === next.clientMark
       && (next.screenMark ?? null) === screenMark
-      && (!askDueByTime || next.askMark === clientMark);
+      && (!next.gateOpen || !askDueByTime || next.askMark === clientMark);
     let after = cards;
     if (unchanged) {
       ran.unchanged = true;
@@ -235,7 +238,10 @@ export function createCardsRouter({
       next.priceAsked = !!answerOut.price_question;
       // A later pass that counts fewer lines (the model's count can wobble) never closes the gate
       // again or throws its cards away.
-      if (next.gateOpen || answerOut.substantive_client_lines >= MIN_SUBSTANCE) {
+      // business_intent decides (an older model output without it falls back to the count).
+      const intent = typeof answerOut.business_intent === 'boolean'
+        ? answerOut.business_intent : answerOut.substantive_client_lines >= MIN_SUBSTANCE;
+      if (next.gateOpen || intent) {
         const opening = !next.gateOpen;
         next.gateOpen = true;
         const ctx = { labelToSegment: transcript.labelToSegment, tsOf, now: now(), newId };

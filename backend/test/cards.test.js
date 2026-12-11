@@ -9,7 +9,7 @@ import { createAiRouter } from '../src/routes/aiRouter.js';
 import { createContextDocsRouter } from '../src/routes/contextDocsRouter.js';
 import { errorHandler, notFound } from '../src/middleware/error.js';
 import { createFakeFirestore, FieldValue, FieldPath } from './fakeFirestore.js';
-import { POINTS, pointsFor, rankCards, followUpAsk, isPriceQuestion, substantiveClientLines, passOutcome, withoutRetired, CARDS_SYSTEM, OPEN_INSTRUCTION, ASK_PASS_INSTRUCTION, ASK_OPEN_INSTRUCTION, mergeAskPass } from '../src/ai/cards.js';
+import { POINTS, pointsFor, rankCards, followUpAsk, isPriceQuestion, substantiveClientLines, meaningfulClientLines, isMeaningful, passOutcome, withoutRetired, CARDS_SYSTEM, OPEN_INSTRUCTION, ASK_PASS_INSTRUCTION, ASK_OPEN_INSTRUCTION, mergeAskPass } from '../src/ai/cards.js';
 import { createCardsRouter } from '../src/routes/aiCardsRouter.js';
 
 // ---- scripted provider: one handler per request kind ----
@@ -134,7 +134,7 @@ test('CARDS-02: helpers: price questions, substance, the pass outcome, retired s
 
 // ------------------------------------------------------------------ passes (route)
 
-test('CARDS-03: no model call and no cards until the client has said three things of substance', async () => {
+test('CARDS-03: greetings alone never cost a model call or make cards; the model\'s business_intent decides', async () => {
   const id = await meeting('U1');
   const r = await pass('U1', id, SMALL);
   assert.equal(r.status, 200);
@@ -142,17 +142,74 @@ test('CARDS-03: no model call and no cards until the client has said three thing
   assert.equal(r.body.gateOpen, false);
   assert.equal(calls.length, 0, 'greetings never cost a model call');
   assert.deepEqual(r.body.lastPass, { outcome: 'waiting', substance: 0, by: 'local', at: clock }, 'greetings and audio checks: waiting, none counted');
-  assert.equal(r.body.needed, 3);
+  assert.equal(r.body.needed, 1, 'one business line is enough');
 
-  // Three substantive lines locally, but the model counts fewer: still no cards.
-  script.answer = () => ({ substantive_client_lines: 2, price_question: false, cards: [] });
+  // Lines that look like substance locally, but the model finds no business intent: still no cards.
+  script.answer = () => ({ business_intent: false, substantive_client_lines: 2, price_question: false, cards: [] });
   const r2 = await pass('U1', id, SUBSTANCE);
   assert.equal(r2.body.gateOpen, false);
   assert.deepEqual(r2.body.cards, []);
   assert.deepEqual(calls.map((c) => c.kind), ['answer']);
   assert.equal(r2.body.lastPass.outcome, 'waiting');
-  assert.equal(r2.body.lastPass.by, 'model', 'the answer pass counted fewer than three');
+  assert.equal(r2.body.lastPass.by, 'model', 'the answer pass found no business intent');
   assert.equal(r2.body.lastPass.substance, 2);
+  // Asked again with the same lines: the model already said no; no second call.
+  clock += 5000;
+  const r3 = await pass('U1', id, SUBSTANCE);
+  assert.equal(r3.body.ran.unchanged, true);
+  assert.equal(calls.length, 1);
+});
+
+test('CARDS-15: cards start with the first business line, with or without greetings first, and keep updating', async () => {
+  // The local check: greetings, pleasantries and audio checks never count, alone or together.
+  for (const t of ['How are you?', 'How is your day going?', "Hi Radu, how's it going?", 'Good morning! Nice to meet you.',
+    'Can you hear me now?', "I'm good, thanks. How was your weekend?", 'Hope you are doing well, thanks for joining.']) {
+    assert.equal(isMeaningful(t), false, t);
+  }
+  // A business line counts on its own, also short, and also after a greeting in the same breath.
+  for (const t of ['What would the audit cost?', 'Our ACoS jumped to 48% last month', 'Pricing?', 'Budget is 5k',
+    'Hi, how are you? We need help with our Amazon ads because sales dropped.', "Thanks for joining, so our ad spend doubled and orders didn't."]) {
+    assert.equal(isMeaningful(t), true, t);
+  }
+  assert.equal(substantiveClientLines, meaningfulClientLines, 'the older name still works');
+
+  const cardFor = (p, id, key) => ({ business_intent: true, substantive_client_lines: 1, price_question: false, cards: [
+    { ref: null, type: 'client_question', key, mentions: 1, source_ids: [labelOf(p, id)], addressed: false },
+  ] });
+  script.ask = () => ({ asks: [] });
+
+  // 1. Straight to business, no greetings: the very first client line makes a card.
+  const direct = await meeting('U1');
+  const first = L('s4', M, "We're kind of starting to get disheartened with the whole listing because we don't know what's going wrong", at(0, 2));
+  script.answer = (p) => cardFor(p, 's4', 'What is going wrong with the listing?');
+  const d1 = await pass('U1', direct, [first]);
+  assert.equal(d1.status, 200, JSON.stringify(d1.body));
+  assert.equal(d1.body.gateOpen, true, 'the gate opens on the first business line');
+  assert.deepEqual(d1.body.cards.map((c) => c.text), ['What is going wrong with the listing?']);
+  assert.equal(d1.body.lastPass.outcome, 'complete');
+  assert.ok(calls.some((c) => c.kind === 'ask'), 'the first Ask pass runs at once');
+  // And it keeps updating as the call goes on.
+  clock += 5000;
+  script.answer = (p) => ({ business_intent: true, substantive_client_lines: 2, price_question: false, cards: [
+    { ref: 'C1', type: 'client_question', key: 'What is going wrong with the listing?', mentions: 1, source_ids: [labelOf(p, 's4')], addressed: false },
+    { ref: null, type: 'number', key: '354 impressions in a week', mentions: 1, source_ids: [labelOf(p, 's6')], addressed: false },
+  ] });
+  const d2 = await pass('U1', direct, [first, SUBSTANCE[5]]);
+  assert.equal(d2.body.cards.length, 2, 'later turns still add cards');
+
+  // 2. Greetings first: no call and no cards while it is small talk; the first business line opens it.
+  calls.length = 0;
+  const greeted = await meeting('U1');
+  const hello = [...SMALL, L('s3b', M, 'How is your day going so far?', at(0, 20))];
+  const g1 = await pass('U1', greeted, hello);
+  assert.equal(g1.body.gateOpen, false);
+  assert.equal(calls.length, 0, 'greetings never cost a model call');
+  assert.equal(g1.body.lastPass.by, 'local');
+  clock += 5000;
+  script.answer = (p) => cardFor(p, 's4', 'What is going wrong with the listing?');
+  const g2 = await pass('U1', greeted, [...hello, { ...first, ts: at(1, 0) }]);
+  assert.equal(g2.body.gateOpen, true);
+  assert.deepEqual(g2.body.cards.map((c) => c.text), ['What is going wrong with the listing?']);
 });
 
 test('CARDS-04: answer + ask passes make ranked cards; high effort; whole transcript; stored and listed', async () => {

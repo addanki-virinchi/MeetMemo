@@ -455,8 +455,8 @@ test('CARDS-UI-04: an empty tab says why (waiting, reading, nothing to act on); 
   // Greetings and audio checks only (an older session also kept a warning: never shown).
   await push({ gateOpen: false, lastPass: { outcome: 'waiting', substance: 0, by: 'local' }, warning: 'The documents are prepared for Sarah Lee, but Munirah is on this call.' });
   assert.deepEqual(statuses(), ['waiting']);
-  assert.match(text(), /Waiting for the conversation to get going\. Cards start once the client has said 3 things of substance; greetings and audio checks don't count\./);
-  assert.match(text(), /So far: 0 of 3\./);
+  assert.match(text(), /Waiting for the conversation to get going\. Cards start as soon as the client raises a question, concern or need; greetings and small talk don't count\./);
+  assert.doesNotMatch(text(), /So far|of 3/, 'no count to reach');
   assert.doesNotMatch(text(), /prepared for/);
 
   // The gate opened and a pass is reading the conversation.

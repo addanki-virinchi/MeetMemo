@@ -223,6 +223,26 @@
 .mm-header-tools .size-\[50px\] { width: 28px !important; height: 28px !important; }
 .mm-header-tools .rounded-\[50\%\] svg { width: 15px !important; height: 15px !important; }
 /* While paused the button keeps the bundle's orange fill, so a stopped transcript is obvious. */
+/* Screenshot (sync/assist-dock.js fills [data-meetmemo-shot]): same 28px round look as the other
+   header tools. It replaced the Open transcript button, which moved into the More menu. */
+.mm-shot-host { position: relative !important; }
+.mm-shot {
+  display: grid !important; place-items: center !important; box-sizing: border-box !important;
+  width: 28px !important; height: 28px !important; margin: 0 !important; padding: 0 !important;
+  border: 1px solid var(--mm-border) !important; border-radius: 50% !important;
+  background: #1d1e21 !important; color: var(--mm-green, #66dd95) !important; cursor: pointer !important;
+  transition: background 0.15s, transform 0.1s !important;
+}
+.mm-shot:hover { background: var(--mm-surface-3) !important; }
+.mm-shot:active { transform: scale(0.96) !important; }
+.mm-shot:disabled { opacity: 0.55 !important; cursor: default !important; }
+.mm-shot:focus-visible { outline: 2px solid var(--mm-green, #66dd95) !important; outline-offset: 1px !important; }
+.mm-shot svg { width: 15px !important; height: 15px !important; display: block !important; }
+.mm-shot .mm-shot-n {
+  position: absolute !important; top: -3px !important; right: -3px !important; min-width: 13px !important; height: 13px !important;
+  padding: 0 3px !important; border-radius: 7px !important; background: var(--mm-green, #66dd95) !important; color: #0e2a19 !important;
+  font: 700 9px/13px var(--mm-font, system-ui, sans-serif) !important; text-align: center !important;
+}
 
 /* "Back to live": shown when the reader scrolled up and the transcript is not following. */
 .mm-jump-live {

@@ -96,24 +96,27 @@ test('V2-EXT-04: recap client calls and plain-text copy', async () => {
   ].join('\n'));
 });
 
-test('V2-EXT-05: the meeting panel has no save-status icon, a More menu, and only Transcript and Pause as header tools', () => {
+test('V2-EXT-05: the meeting panel has no save-status icon, a More menu, and Screenshot and Pause as header tools', () => {
   const content = read('content.js');
   const once = (s) => assert.equal(content.split(s).length - 1, 1, s.slice(0, 80));
   assert.equal(content.split('createElement(QP,').length - 1, 0, 'save-status indicator not mounted (header or minimised)');
   once('self.MEETMEMO_PANEL_MENU?self.MEETMEMO_PANEL_MENU.render(ye.default,[');
-  for (const label of ['"All meetings"', '"Settings"', '"AI behaviour"', '"Help & feedback"', '"Delete this transcript"']) assert.ok(content.includes(`label:${label}`), label);
+  for (const label of ['"All meetings"', '"Settings"', '"AI behaviour"', '"Open transcript"', '"Help & feedback"', '"Delete this transcript"']) assert.ok(content.includes(`label:${label}`), label);
+  // Open transcript moved from the header into the More menu (F20), opening the same page.
+  once('{id:"transcript",label:"Open transcript",hidden:!r?.meetingId,onClick:()=>window.open(gn(`/transcripts/${r.meetingId}`))}');
   assert.equal(content.split('defaultMessage:"View transcript list"').length - 1, 0, 'home icon moved into the menu');
   assert.equal(content.split('defaultMessage:"Manage MeetMemo settings"').length - 1, 0, 'settings icon moved into the menu');
   once('self.MEETMEMO_PANEL_PRIVACY?self.MEETMEMO_PANEL_PRIVACY.items(ye.default):'); // privacy shield stays
-  once('Ln.default.createElement("div",{className:"mm-tool","data-label":"Transcript"},Ln.default.createElement(zke,');
+  assert.equal(content.split('createElement(zke,').length - 1, 0, 'the Transcript header button is gone');
+  once('Ln.default.createElement("span",{"data-meetmemo-shot":"",className:"mm-tool mm-shot-host","data-label":"Screenshot"})');
   once('Ln.default.createElement("div",{className:"mm-tool","data-label":t?.isPaused?"Resume":"Pause"},Ln.default.createElement(Hke,');
   // No separate toolbar box under the transcript: the same controls are handed to the header.
   assert.equal(content.split('className:"mm-toolbar"').length - 1, 0, 'no bottom toolbar box');
-  once('saveStatus:o,mmTools:Ln.default.createElement("div",{className:"mm-header-tools",ref:d},Ln.default.createElement("div",{className:"mm-tool","data-label":"Transcript"}');
+  once('saveStatus:o,mmTools:Ln.default.createElement("div",{className:"mm-header-tools",ref:d},Ln.default.createElement("span",{"data-meetmemo-shot":""');
   once('function nCt({mmTools:mmX,mmCollapsed:mmC,');
   once('"mm-header-actions flex w-full flex-row justify-end gap-1"},mmX||null,');
   assert.equal(content.split('createElement(pRe,').length - 1, 0, 'no Share button (it duplicated Open transcript)');
-  assert.equal(content.split('createElement(bNe,').length - 1, 0, 'no Screenshot button (not available)');
+  assert.equal(content.split('createElement(bNe,').length - 1, 0, 'not the old vendor screenshot button (its backend is gone); ours is data-meetmemo-shot');
   once('let Bt=null;!1&&(C?Bt='); // minimised screenshot button off
 
   assert.equal(content.split('confirm("Do you want to delete this transcription?")').length - 1, 0, 'delete confirms inside the menu, not with window.confirm');
