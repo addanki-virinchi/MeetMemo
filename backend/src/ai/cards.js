@@ -276,7 +276,7 @@ export const OPEN_OUTPUT = z.object({ say: z.string() });
 export const ASK_OPEN_OUTPUT = z.object({ say: z.string(), why: z.string(), listen_for: z.string() });
 
 // One background pass (answer | ask). Layout keeps the documents block first and cached.
-export function buildPassRequest({ pass, model, docsBlock, transcript, cardsBlock, asked, answerLanguage }) {
+export function buildPassRequest({ pass, model, docsBlock, transcript, screens = null, cardsBlock, asked, answerLanguage }) {
   const lang = answerLanguage ? languageName(answerLanguage) : null;
   return {
     model,
@@ -290,6 +290,8 @@ export function buildPassRequest({ pass, model, docsBlock, transcript, cardsBloc
         ...(transcript.parts?.length === 2
           ? [{ type: 'text', text: transcript.parts[0], cache_control: { type: 'ephemeral' } }, { type: 'text', text: transcript.parts[1] }]
           : [{ type: 'text', text: transcript.text }]),
+        // What the shared screen showed (changes often, so after the cached blocks).
+        ...(screens ? [{ type: 'text', text: screens }] : []),
         { type: 'text', text: cardsBlock.text },
         { type: 'text', text: asked },
         { type: 'text', text: `${pass === 'ask' ? ASK_PASS_INSTRUCTION : ANSWER_PASS_INSTRUCTION}${lang ? `\nWrite key words and questions in ${lang}.` : ''}` },
@@ -305,7 +307,7 @@ export const OPEN_EFFORT = 'medium';
 
 // The spoken line for one tapped card (an Answer card: what to say; an Ask card: the question with
 // a bridge, plus why to ask it and what to listen for).
-export function buildOpenRequest({ model, docsBlock, transcript, card, segmentToLabel, latest, answerLanguage }) {
+export function buildOpenRequest({ model, docsBlock, transcript, screens = null, card, segmentToLabel, latest, answerLanguage }) {
   const lang = answerLanguage ? languageName(answerLanguage) : null;
   const latestText = latest ? `The client's latest words: [${segmentToLabel.get(latest.id) || ''}] ${clean(latest.text, 600)}` : "The client hasn't spoken yet.";
   const stale = latest && card.sources?.length && !card.sources.includes(latest.id) ? 'This card is about something said earlier, not the latest turn.' : 'This card is about the latest turn.';
@@ -318,6 +320,7 @@ export function buildOpenRequest({ model, docsBlock, transcript, card, segmentTo
       content: [
         { type: 'text', text: docsBlock.text, cache_control: { type: 'ephemeral' } },
         { type: 'text', text: transcript.text },
+        ...(screens ? [{ type: 'text', text: screens }] : []),
         { type: 'text', text: `<card>\n${cardLine(card, segmentToLabel, 'C1')}\n${latestText}\n${stale}\n</card>` },
         { type: 'text', text: `${card.kind === 'ask' ? ASK_OPEN_INSTRUCTION : OPEN_INSTRUCTION}${lang ? `\nWrite in ${lang}.` : ''}` },
       ],

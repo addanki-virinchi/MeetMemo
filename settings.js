@@ -67,6 +67,12 @@ async function initPreferences() {
     await F.setPrefs({ cardsEffort: e.target.value });
     flash(`Saved. Cards effort set to ${e.target.value}.`);
   });
+  // Shared-screen reading (sync/screen-worker.js): off unless switched on here or in the Claude tab.
+  $('screen-capture').checked = prefs.screenCapture === true;
+  $('screen-capture').addEventListener('change', async (e) => {
+    await F.setPrefs({ screenCapture: e.target.checked });
+    flash(e.target.checked ? 'Saved. Claude will read the shared screen while a meeting tab is on screen.' : 'Saved. Claude no longer reads the shared screen.');
+  });
 
   const support = $('translator-support');
   if (!self.Translator) {

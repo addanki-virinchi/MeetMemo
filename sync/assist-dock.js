@@ -91,6 +91,7 @@
     transcript_too_long: 'This transcript is too long for Claude to read in one go.',
     stream_cut: 'The connection dropped before the answer finished. Try again.',
     empty_question: 'Type a question first.',
+    images_unsupported: 'This MeetMemo server is out of date and cannot read pictures yet. Ask without the picture, or deploy the latest backend.',
   };
 
   // Colours come from the panel's --mm-* tokens (ui/widget-theme.css); custom properties inherit
@@ -124,6 +125,7 @@
     .tools { display: flex; flex: none; align-items: center; gap: 6px; }
     .scope:hover { background: var(--s2); }
     .scope .chev { color: var(--t2); }
+    .scope.watching::after { content: ''; width: 6px; height: 6px; margin-left: 2px; border-radius: 50%; background: var(--g); flex: none; }
     .divider { width: 1px; height: 20px; background: var(--b2); flex: none; margin: 0; }
     .chip { display: flex; align-items: center; gap: 6px; min-width: 0; height: 32px; padding: 0 10px;
       border: 1px solid var(--b2); border-radius: 10px; background: var(--s2); color: var(--t1);
@@ -291,6 +293,8 @@
     collapse: '<path d="M4 14h6v6"/><path d="m10 14-7 7"/><path d="M20 10h-6V4"/><path d="m14 10 7-7"/>',
     alert: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5h.01"/>',
     close: '<path d="M6 6l12 12M18 6 6 18"/>',
+    image: '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="m20.5 16-4.8-4.8L6 19.5"/>',
+    screen: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
   };
 
   const el = (tag, cls, text) => {
@@ -328,10 +332,30 @@
   let docs = null; // { active, total } | null when unknown
   let docsAt = 0;
   const mounts = new Set(); // { host, root, update, reveal }
+
+  // Pictures attached to "Ask me anything" (F17): downsized here, sent with the next question, never
+  // stored. The attach button and the preview strip mount into the panel's [data-meetmemo-attach].
+  const MAX_IMAGES = 4;
+  const IMAGE_SIDE = 1568; // Claude reads images up to about this size without scaling them down
+  let pending = []; // [{ mediaType, data, url, name }]
+  let attachNote = '';
+  const attachMounts = new Set(); // { host, update }
+
+  // Shared-screen reading (F18): the switch is meetmemo_prefs.screenCapture (off by default). While
+  // it is on and this tab is visible, the tab asks sync/screen-worker.js to check the screen every
+  // screenIntervalMs; the worker captures, skips unchanged frames and sends changed ones.
+  const SCREEN_PORT = 'meetmemo-screen';
+  let screenOn = false;
+  let screenStatus = null; // { status, title, at } from the worker
+  let screenPort = null;
+  let screenTimer = null;
   let choice = { model: DEFAULT_MODEL, effort: DEFAULT_EFFORT };
 
   function readChoice(prefs) {
     const p = prefs && typeof prefs === 'object' ? prefs : {};
+    const wasOn = screenOn;
+    screenOn = p.screenCapture === true;
+    if (screenOn !== wasOn) { screenStatus = null; screenLoop(); }
     choice = {
       model: MODELS.some((m) => m.id === p.aiModel) ? p.aiModel : DEFAULT_MODEL,
       effort: EFFORTS.some((e) => e.id === p.aiEffort) ? p.aiEffort : DEFAULT_EFFORT,
@@ -455,20 +479,21 @@
 
   // "Ask me anything": answered in the Claude tab, streamed as it is written. Follow-up
   // questions continue the same conversation (threadId) until the answer is closed.
-  async function ask(question) {
+  async function ask(question, images = takePending()) {
     const text = String(question || '').trim();
-    if (!text || busy) return false;
+    if ((!text && !images.length) || busy) return false;
     const ctx = meetingState();
-    if (!ctx) { current = { action: 'ask', question: text, at: Date.now(), error: { code: 'no_meeting' } }; render(); reveal(); return true; }
+    if (!ctx) { current = { action: 'ask', question: text, images, at: Date.now(), error: { code: 'no_meeting' } }; render(); reveal(); return true; }
     busy = 'ask';
     const mine = ++token;
-    const asked = { model: choice.model, effort: choice.effort };
+    const asked = { model: choice.model, effort: choice.effort, images };
     current = { action: 'ask', question: text, at: Date.now(), loading: true, partial: '', ...asked };
     expanded = false;
     render();
     reveal();
     try { await self.MEETMEMO_SYNC?.flush?.(); } catch { /* answer from what is saved */ }
-    const send = (threadId) => request({ type: 'ask', meeting: ctx.meeting, question: text, ...(threadId ? { threadId } : {}) }, (partial) => {
+    const pictures = images.map(({ mediaType, data }) => ({ mediaType, data }));
+    const send = (threadId) => request({ type: 'ask', meeting: ctx.meeting, question: text, ...(pictures.length ? { images: pictures } : {}), ...(threadId ? { threadId } : {}) }, (partial) => {
       if (mine !== token || !current?.loading) return;
       current.partial = partial;
       render();
@@ -609,6 +634,15 @@
       scopeItem('Meeting documents', 'Upload or manage what Claude reads', () => self.MEETMEMO_LINKS?.openPage('history', { meetingId: docs?.meetingId })),
       scopeItem('AI behaviour', 'Set how Claude speaks and responds for you', () => self.MEETMEMO_LINKS?.openPage('behaviour')),
     );
+    // Shared-screen reading: a switch (menuitemcheckbox) with its current state underneath.
+    const screenItem = button('opt');
+    screenItem.setAttribute('role', 'menuitemcheckbox');
+    const screenTick = el('span', 'tick', '✓');
+    screenTick.setAttribute('aria-hidden', 'true');
+    const screenHint = el('small');
+    screenItem.append(el('b', '', 'Read the shared screen'), screenTick, screenHint);
+    screenItem.addEventListener('click', () => { scope.close(); setScreen(!screenOn); });
+    scopeMenu.append(el('div', 'sep'), screenItem);
     const scope = dropdown(scopeBtn, scopeMenu);
 
     const docsBtn = button('chip docs');
@@ -742,7 +776,7 @@
     again.append(svg(ICONS.regen, 1.8), againText);
     again.addEventListener('click', () => {
       if (!current) return;
-      if (current.action === 'ask') ask(current.question);
+      if (current.action === 'ask') ask(current.question, current.images || []);
       else run(current.action);
     });
     const signIn = button('', 'Sign in to MeetMemo');
@@ -792,6 +826,9 @@
       behBtn.title = behText;
       behBtn.setAttribute('aria-label', behText);
 
+      screenItem.setAttribute('aria-checked', String(screenOn));
+      screenHint.textContent = screenText();
+      scopeBtn.classList.toggle('watching', screenOn);
       pickName.textContent = modelName(choice.model);
       pick.title = `Claude model: ${modelName(choice.model)} · ${effortName(choice.effort)} effort. Click to change.`;
       for (const b of modelOpts) b.setAttribute('aria-checked', String(b.dataset.model === choice.model));
@@ -847,8 +884,11 @@
       const noQuestion = d && current.action === 'answer' && d.found === false;
       const isAsk = current.action === 'ask';
       q.classList.toggle('ask', isAsk);
-      q.hidden = isAsk ? !current.question : !(d && current.action === 'answer' && d.found !== false && d.question);
-      q.textContent = q.hidden ? '' : isAsk ? current.question : `“${d.question}”`;
+      const pics = isAsk ? (current.images || []).length : 0;
+      q.hidden = isAsk ? !current.question && !pics : !(d && current.action === 'answer' && d.found !== false && d.question);
+      q.textContent = q.hidden ? '' : isAsk
+        ? [current.question || 'About the attached picture', pics ? `${pics} picture${pics === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ')
+        : `“${d.question}”`;
       const shown = d ? (isAsk ? stripCites(d.text) : d.text) : partial;
       text.hidden = !shown;
       shownText = shown || '';
@@ -928,7 +968,229 @@
     }));
   }
 
+  // ---- pictures for "Ask me anything" ----
+  const ATTACH_SEL = '[data-meetmemo-attach]';
+  const ATTACH_CSS = `
+    :host { all: initial; position: absolute; inset: 0; pointer-events: none; z-index: 1;
+      font: 12px/1.4 var(--mm-font, 'Google Sans', 'Segoe UI', Roboto, system-ui, sans-serif); color: var(--mm-text, #f2f3f5); }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    button { font: inherit; color: inherit; margin: 0; pointer-events: auto; }
+    button:focus-visible { outline: 2px solid var(--mm-green, #66dd95); outline-offset: 1px; }
+    svg { display: block; }
+    .add { position: absolute; top: 6px; right: 86px; display: grid; place-items: center; width: 36px; height: 36px; padding: 0;
+      border: 0; border-radius: 10px; background: transparent; color: var(--mm-text-2, #c4c7cc); cursor: pointer; }
+    .add:hover { background: var(--mm-surface-3, #34363c); color: var(--mm-text, #f2f3f5); }
+    .add svg { width: 18px; height: 18px; }
+    .add .n { position: absolute; top: 3px; right: 3px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 7px;
+      background: var(--mm-green, #66dd95); color: #0e2a19; font-size: 10px; font-weight: 700; line-height: 14px; text-align: center; }
+    .tray { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); display: flex; align-items: center; gap: 6px;
+      padding: 6px; border: 1px solid var(--mm-border-strong, #45484e); border-radius: 12px; background: var(--mm-surface-2, #2c2e33);
+      pointer-events: auto; box-shadow: 0 6px 18px rgba(0,0,0,.35); }
+    .thumb { position: relative; flex: none; width: 44px; height: 44px; border-radius: 8px; overflow: hidden; background: #000; }
+    .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .thumb button { position: absolute; top: 2px; right: 2px; display: grid; place-items: center; width: 18px; height: 18px; padding: 0;
+      border: 0; border-radius: 50%; background: rgba(0,0,0,.72); color: #fff; cursor: pointer; }
+    .thumb button svg { width: 11px; height: 11px; }
+    .note { flex: 1; min-width: 0; color: var(--mm-text-3, #8f939a); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .go { flex: none; height: 30px; padding: 0 10px; border: 0; border-radius: 8px; background: var(--mm-green, #66dd95); color: #0e2a19;
+      font-weight: 600; cursor: pointer; }
+    .go:disabled { opacity: .45; cursor: default; }
+  `;
+
+  function takePending() {
+    const out = pending;
+    pending = [];
+    attachNote = '';
+    renderAttach();
+    // The object URLs stay valid until the next attach; the answer only needs the count.
+    setTimeout(() => { for (const p of out) URL.revokeObjectURL(p.url); }, 0);
+    return out;
+  }
+
+  // A picture file -> a JPEG no larger than IMAGE_SIDE on its long side (GIFs and small PNGs as is).
+  async function toImage(file) {
+    if (!/^image\//.test(file?.type || '')) return null;
+    const bitmap = await createImageBitmap(file);
+    try {
+      const scale = Math.min(1, IMAGE_SIDE / Math.max(bitmap.width, bitmap.height));
+      const keep = scale === 1 && file.size < 1_500_000 && ['image/png', 'image/gif', 'image/webp', 'image/jpeg'].includes(file.type);
+      let blob = file;
+      if (!keep) {
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+        canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+        canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.88));
+        if (!blob) return null;
+      }
+      const data = await new Promise((resolve, reject) => {
+        const fr = new FileReader();
+        fr.onload = () => resolve(String(fr.result).split(',')[1] || '');
+        fr.onerror = () => reject(fr.error);
+        fr.readAsDataURL(blob);
+      });
+      return { mediaType: blob.type || 'image/jpeg', data, url: URL.createObjectURL(blob), name: file.name || 'picture' };
+    } finally {
+      bitmap.close?.();
+    }
+  }
+
+  async function addFiles(files) {
+    const list = [...(files || [])].filter((f) => /^image\//.test(f?.type || ''));
+    if (!list.length) { attachNote = 'Only pictures can be attached.'; renderAttach(); return 0; }
+    let added = 0;
+    for (const f of list) {
+      if (pending.length >= MAX_IMAGES) { attachNote = `Up to ${MAX_IMAGES} pictures per question.`; break; }
+      try {
+        const im = await toImage(f);
+        if (im) { pending.push(im); added += 1; }
+      } catch { attachNote = 'That picture could not be read.'; }
+    }
+    if (added && pending.length < MAX_IMAGES) attachNote = '';
+    renderAttach();
+    return added;
+  }
+
+  function removeImage(i) {
+    const [gone] = pending.splice(i, 1);
+    if (gone) URL.revokeObjectURL(gone.url);
+    attachNote = '';
+    renderAttach();
+  }
+
+  function mountAttach(host) {
+    if (host.shadowRoot || host.dataset.meetmemoMounted) return;
+    host.dataset.meetmemoMounted = '1';
+    const root = host.attachShadow({ mode: 'open' });
+    const style = el('style');
+    style.textContent = ATTACH_CSS;
+    const input = el('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.multiple = true;
+    input.hidden = true;
+    input.addEventListener('change', () => { addFiles(input.files); input.value = ''; });
+    const add = button('add', 'Attach pictures to your question (or paste one)');
+    const count = el('span', 'n');
+    add.append(svg(ICONS.image, 1.8), count);
+    add.addEventListener('click', () => input.click());
+    const tray = el('div', 'tray');
+    tray.setAttribute('aria-label', 'Attached pictures');
+    const thumbs = el('div');
+    thumbs.style.display = 'contents';
+    const note = el('span', 'note');
+    const go = button('go', 'Ask Claude about the attached pictures');
+    go.textContent = 'Ask';
+    go.addEventListener('click', () => {
+      const box = document.getElementById('MeetMemo-ai-chat-input');
+      const typed = box?.value || '';
+      if (self.MEETMEMO_ASSIST.ask(typed) && box && typed) {
+        // Clear the panel's input the way React expects (its state follows the input event).
+        const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+        set?.call(box, '');
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    });
+    tray.append(thumbs, note, go);
+    root.append(style, input, add, tray);
+    const update = () => {
+      count.hidden = !pending.length;
+      count.textContent = String(pending.length);
+      add.disabled = pending.length >= MAX_IMAGES;
+      tray.hidden = !pending.length && !attachNote;
+      go.hidden = !pending.length;
+      go.disabled = !!busy;
+      note.textContent = attachNote || (pending.length ? 'Type a question, or just Ask' : '');
+      thumbs.replaceChildren(...pending.map((p, i) => {
+        const t = el('span', 'thumb');
+        const img = el('img');
+        img.src = p.url;
+        img.alt = p.name;
+        const x = button('', `Remove ${p.name}`);
+        x.append(svg(ICONS.close, 2.6));
+        x.addEventListener('click', () => removeImage(i));
+        t.append(img, x);
+        return t;
+      }));
+    };
+    attachMounts.add({ host, update });
+    update();
+  }
+
+  function renderAttach() {
+    for (const m of [...attachMounts]) {
+      if (!m.host.isConnected) { attachMounts.delete(m); continue; }
+      m.update();
+    }
+  }
+
+  // ---- shared-screen reading ----
+  function screenText() {
+    if (!screenOn) return 'Off. Claude only sees what you upload';
+    const s = screenStatus?.status;
+    if (s === 'added' || s === 'merged') return screenStatus.title ? `On · read "${screenStatus.title}"` : 'On · read the screen';
+    if (s === 'hidden') return 'On · waits while this tab is in the background';
+    if (s === 'no_permission') return 'Click the MeetMemo toolbar icon once to allow it in this tab';
+    if (s === 'unsupported') return 'Not available: the MeetMemo server is out of date';
+    if (s === 'unavailable') return "Not available: Claude isn't set up on the server";
+    if (s === 'signed_out') return 'Sign in to MeetMemo to use it';
+    if (s === 'error' || s === 'network') return 'On · will try again shortly';
+    return 'On · reads slides, sheets and dashboards when they change';
+  }
+
+  async function setScreen(on) {
+    screenOn = on;
+    screenStatus = null;
+    screenLoop();
+    render();
+    try {
+      const prev = (await chrome.storage.local.get(PREFS_KEY))[PREFS_KEY];
+      await chrome.storage.local.set({ [PREFS_KEY]: { ...(prev && typeof prev === 'object' ? prev : {}), screenCapture: on } });
+    } catch { /* extension reloaded */ }
+  }
+
+  function screenConnect() {
+    if (screenPort || dead) return screenPort;
+    try {
+      screenPort = chrome.runtime.connect({ name: SCREEN_PORT });
+    } catch {
+      dead = true;
+      return null;
+    }
+    screenPort.onMessage.addListener((msg) => {
+      if (msg?.type !== 'status') return;
+      const prev = screenStatus;
+      // Keep the last reading's title while frames are skipped as unchanged.
+      screenStatus = ['same', 'cached', 'similar', 'throttled', 'waiting'].includes(msg.status) && prev?.title
+        ? { ...prev, at: msg.at } : msg;
+      if (!prev || prev.status !== screenStatus.status || prev.title !== screenStatus.title) render();
+    });
+    screenPort.onDisconnect.addListener(() => { void chrome.runtime.lastError; screenPort = null; });
+    return screenPort;
+  }
+
+  // One tick every screenIntervalMs while the switch is on, the tab is visible, a meeting is
+  // detected and capture is not paused. Cheap: one message; the worker does the work.
+  function screenLoop() {
+    clearInterval(screenTimer);
+    screenTimer = null;
+    if (!screenOn) {
+      if (screenPort) { try { screenPort.disconnect(); } catch { /* gone */ } screenPort = null; }
+      return;
+    }
+    const every = Math.max(1000, Number(self.MEETMEMO_CONFIG?.screenIntervalMs) || 3000);
+    screenTimer = setInterval(() => {
+      if (document.hidden || self.MEETMEMO_SYNC?.isPaused?.()) return;
+      const meeting = self.MEETMEMO_SYNC?.currentMeeting?.();
+      if (!meeting) return;
+      const p = screenConnect();
+      try { p?.postMessage({ type: 'tick', meeting }); } catch { screenPort = null; }
+    }, every);
+  }
+
   function render() {
+    renderAttach();
     for (const m of [...mounts]) {
       if (!m.host.isConnected) { mounts.delete(m); continue; }
       m.update();
@@ -957,6 +1219,8 @@
     let mounted = false;
     for (const host of document.querySelectorAll(HOST_SEL)) mounted = mount(host) || mounted;
     for (const m of [...mounts]) if (!m.host.isConnected) mounts.delete(m);
+    for (const host of document.querySelectorAll(ATTACH_SEL)) mountAttach(host);
+    for (const m of [...attachMounts]) if (!m.host.isConnected) attachMounts.delete(m);
     if (mounted) refreshDocs().catch(() => {});
   }
   const schedule = () => { if (!scanTimer) scanTimer = setTimeout(scan, 120); };
@@ -969,6 +1233,14 @@
     new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
     // Documents uploaded on the Meetings page while this tab is open are picked up on return.
     document.addEventListener('visibilitychange', () => { if (!document.hidden && mounts.size) refreshDocs(true).catch(() => {}); });
+    // A picture pasted into the "Ask me anything" box is attached to the question.
+    document.addEventListener('paste', (e) => {
+      if (e.target?.id !== 'MeetMemo-ai-chat-input') return;
+      const files = [...(e.clipboardData?.files || [])].filter((f) => /^image\//.test(f.type));
+      if (!files.length) return;
+      e.preventDefault();
+      addFiles(files);
+    }, true);
     schedule();
   }
 
@@ -976,10 +1248,11 @@
   // the panel keeps the typed or spoken text in the input instead of clearing it.
   self.MEETMEMO_ASSIST = {
     ask: (question) => {
-      if (busy || !String(question || '').trim()) return false;
+      if (busy || (!String(question || '').trim() && !pending.length)) return false;
       ask(question);
       return true;
     },
+    attach: (files) => addFiles(files),
     close: closeAnswer,
   };
 

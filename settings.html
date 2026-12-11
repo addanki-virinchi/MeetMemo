@@ -140,6 +140,13 @@
           <option value="high">High</option>
         </select>
       </div>
+      <div class="setting-row">
+        <div>
+          <label class="label" for="screen-capture">Read the shared screen</label>
+          <div class="hint">While a meeting tab is on screen, MeetMemo checks it every few seconds and, when the picture changes, sends it to Claude to read slides, spreadsheets, charts and dashboards for the Claude tab and Cards. Unchanged frames never leave your browser, pictures are not stored (only what Claude read), and other tabs are never captured. Off by default; also in the Claude tab's “This Meeting” menu.</div>
+        </div>
+        <input type="checkbox" id="screen-capture">
+      </div>
     </section>
 
     <section class="card settings-section" aria-labelledby="h-data">

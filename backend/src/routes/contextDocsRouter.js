@@ -5,6 +5,8 @@ import crypto from 'node:crypto';
 import { asyncHandler, httpError } from '../middleware/error.js';
 import { EXTRACTABLE } from '../ai/assist.js';
 import { extractText } from '../ai/extract.js';
+import { invalidateDocs } from '../ai/context.js';
+import { hit, miss } from '../ai/cacheStats.js';
 
 // Meeting context documents: anything the user wants Claude to know during their calls (client
 // background, requirements, product details, agenda, prepared questions, notes, screenshots).
@@ -141,6 +143,7 @@ export function createContextDocsRouter({
     // The same file again for the same scope: nothing new to store or read.
     const twin = same.find((d) => (d.data().meetingId || null) === meetingId);
     if (twin) {
+      hit('documents', { calls: body.data !== undefined ? 1 : 0 });
       res.status(200).json({ ...publicDoc(twin.id, twin.data()), duplicate: true });
       return;
     }
@@ -168,9 +171,12 @@ export function createContextDocsRouter({
     const reuse = same[0]?.data();
     if (reuse) {
       // Read before (for another scope): reuse its text, no second extraction.
+      hit('documents', { calls: extracted ? 1 : 0 });
       raw = reuse.text;
       extractCut = !!reuse.truncated;
     } else if (extracted) {
+      miss('documents');
+      invalidateDocs(db, req.user.uid); // other views see it as "processing"
       await ref.set({ ...base, status: 'processing', text: '', chars: 0, truncated: false, updatedAt: FieldValue.serverTimestamp() });
       try {
         const r = await extract(body);
@@ -178,6 +184,7 @@ export function createContextDocsRouter({
         extractCut = r.truncated;
       } catch (err) {
         await ref.delete().catch(() => {});
+        invalidateDocs(db, req.user.uid);
         throw err;
       }
     } else {
@@ -197,6 +204,7 @@ export function createContextDocsRouter({
       truncated: truncated || extractCut,
       updatedAt: FieldValue.serverTimestamp(),
     });
+    invalidateDocs(db, req.user.uid); // both AI workflows see the new document on their next call
     const snap = await ref.get();
     res.status(201).json(publicDoc(ref.id, snap.data()));
   }));
@@ -206,6 +214,7 @@ export function createContextDocsRouter({
     const { ref } = await ownedDoc(req);
     if (body.meetingId) await checkMeeting(req.user.uid, body.meetingId);
     await ref.update({ ...body, updatedAt: FieldValue.serverTimestamp() });
+    invalidateDocs(db, req.user.uid); // switched off / moved: never used from a stale list
     const snap = await ref.get();
     res.json(publicDoc(ref.id, snap.data()));
   }));
@@ -213,6 +222,7 @@ export function createContextDocsRouter({
   router.delete('/:docId', asyncHandler(async (req, res) => {
     const { ref } = await ownedDoc(req);
     await ref.delete();
+    invalidateDocs(db, req.user.uid);
     res.status(204).end();
   }));
 

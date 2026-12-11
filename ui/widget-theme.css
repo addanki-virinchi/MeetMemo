@@ -298,10 +298,13 @@ textarea.mm-input:focus-visible { border-color: var(--mm-green-line) !important;
 }
 .mm-composer .mm-send.is-ready { opacity: 1 !important; }
 .mm-composer .mm-send.is-ready:hover { background: #7fe7a8 !important; }
-.mm-composer .top-2.right-2 { top: 10px !important; right: 88px !important; }
+.mm-composer .top-2.right-2 { top: 10px !important; right: 128px !important; }
 
-/* Voice input: mic button left of Send, plus a status/error line above the input. */
-.mm-composer textarea.mm-input { padding-right: 92px !important; }
+/* Voice input: mic button left of Send, plus a status/error line above the input.
+   Attach pictures (sync/assist-dock.js mounts into .mm-attach-host): a button left of the mic and a
+   preview strip just above the input; the host covers the input box and lets clicks through. */
+.mm-composer textarea.mm-input { padding-right: 132px !important; }
+.mm-composer .mm-attach-host { position: absolute !important; inset: 0 !important; display: block !important; pointer-events: none !important; z-index: 1 !important; }
 .mm-composer .mm-mic {
   position: absolute !important;
   top: 6px !important;

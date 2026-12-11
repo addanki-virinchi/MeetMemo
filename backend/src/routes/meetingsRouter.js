@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { asyncHandler, httpError } from '../middleware/error.js';
 import { SCHEMA_VERSION } from '../lib/schema.js';
+import { invalidateDocs, invalidateScreens } from '../ai/context.js';
 import {
   isValidSegmentDocId, isStaleRevision, collapseBatch, encodeCursor, decodeCursor, parsePageLimit,
 } from '../lib/segments.js';
@@ -138,6 +139,8 @@ export function createMeetingsRouter({ db, FieldValue, FieldPath }) {
     // Context documents uploaded for this meeting only go with it.
     const own = await db.collection('users').doc(req.user.uid).collection('contextDocs').where('meetingId', '==', ref.id).get();
     await Promise.all(own.docs.map((d) => d.ref.delete()));
+    invalidateDocs(db, req.user.uid);
+    invalidateScreens(db, ref.id);
     res.status(204).end();
   }));
 

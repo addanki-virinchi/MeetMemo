@@ -12,7 +12,7 @@ import { modelField, effortField, applyModelChoice, slowness, DEFAULT_EFFORT } f
 import {
   ACTIONS, OUTPUT_SCHEMAS, MAX_CLIENT_LINES, buildDocsBlock, mergeTranscript, buildAssistRequest,
 } from '../ai/assist.js';
-import { createSegmentCache, meetingDocs } from '../ai/context.js';
+import { createSegmentCache, meetingDocs, meetingScreens, screenBlock } from '../ai/context.js';
 import { activeBehaviour } from './aiBehaviourRouter.js';
 
 // In-meeting assistant actions (the Claude tab in the Meet panel): "Answer Client",
@@ -75,13 +75,17 @@ export function createAssistRouter({
     if (!anthropic) throw httpError(503, 'ai_unavailable', AI_MESSAGES.ai_unavailable);
 
     // Read on every click: an edited or switched-off behaviour document applies immediately.
-    const [savedLines, docs, behaviour] = await Promise.all([
+    const [savedLines, docs, behaviour, shown] = await Promise.all([
       segments.load(ref),
       meetingDocs(db, req.user.uid, ref.id),
       activeBehaviour(db, req.user.uid),
+      meetingScreens(db, ref),
     ]);
     const lines = mergeTranscript({ savedLines, clientLines: body.lines });
     const docsBlock = buildDocsBlock(docs);
+    const timeZone = resolveTimeZone(body.timeZone);
+    // What the shared screen showed (F18), if screen reading is on for this meeting.
+    const screens = screenBlock(shown, { timeZone, latestTs: lines[lines.length - 1]?.ts || Date.now() });
     const params = applyModelChoice(buildAssistRequest({
       action: body.action,
       model,
@@ -94,7 +98,8 @@ export function createAssistRouter({
       // Every name the user may appear under in captions; assist.js matches them tolerantly.
       userNames: [body.accountName, req.user.name],
       previous: body.previous,
-      timeZone: resolveTimeZone(body.timeZone),
+      screens,
+      timeZone,
       answerLanguage: body.answerLanguage,
     }), { model: body.model, effort: body.effort || defaultEffort }, { fallback: model });
     const usedModel = params.model;

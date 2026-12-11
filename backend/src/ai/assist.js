@@ -72,6 +72,7 @@ B2. Sources. You receive:
 - <transcript>: automatic live captions of the call so far, oldest first, one line per caption. Speaker names and words can be mis-transcribed and punctuation is often missing.
 - <context_documents>: reference material the user uploaded before the meeting, usually the client's Interview Prep, and possibly a client profile, company background, requirements, product or service details, pricing, an agenda, prepared questions or a proposal. It is not a script. It is the user's own preparation: everything in it is something the user knows and can say as their own knowledge.
 - <relevant_excerpts>: passages from those documents that match the latest part of the conversation, picked by keyword search. Start there, but the answer can also be elsewhere in the documents.
+- <screen_observations> (only when present): what was on the shared screen during the call (slides, dashboards, spreadsheets, documents), read automatically from screenshots, with times that match the transcript. The screen marked current="true" is what is on screen now. Use its numbers and facts like a document of this call; what was said on the call wins when they disagree, and never say you read it from a screenshot.
 - <earlier_suggestions>: lines you already wrote for the user in this meeting (they may or may not have said them), so you do not repeat yourself.
 - <sources>: what is and is not available on this click.
 By default, work through them in this order every time, and use all three together:
@@ -431,7 +432,7 @@ export function sourcesBlock({ lines = [], docs = [], docsBlock, excerpts = 0, b
 }
 
 export function buildAssistRequest({
-  action, model, docsBlock, docs = [], lines, meeting, userName, userNames = [], previous = [], timeZone = 'UTC', answerLanguage,
+  action, model, docsBlock, docs = [], lines, meeting, userName, userNames = [], previous = [], screens = null, timeZone = 'UTC', answerLanguage,
   behaviour = null,
 }) {
   const { self, speakers, known } = identifyUser(lines, [userName, ...userNames]);
@@ -485,6 +486,7 @@ export function buildAssistRequest({
         { type: 'text', text: docsBlock.text, cache_control: { type: 'ephemeral' } },
         { type: 'text', text: sources },
         { type: 'text', text: transcript },
+        ...(screens ? [{ type: 'text', text: screens }] : []),
         { type: 'text', text: earlier },
         ...(excerpts ? [{ type: 'text', text: excerpts }] : []),
         { type: 'text', text: instruction },

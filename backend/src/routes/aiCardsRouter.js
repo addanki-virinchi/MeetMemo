@@ -10,7 +10,8 @@ import { isValidSegmentDocId } from '../lib/segments.js';
 import { resolveTimeZone } from '../ai/transcript.js';
 import { AI_MESSAGES, mapAiError } from '../ai/errors.js';
 import { modelField, effortField, applyModelChoice, slowness, costOf } from '../ai/models.js';
-import { createSegmentCache, meetingDocs } from '../ai/context.js';
+import { createSegmentCache, meetingDocs, meetingScreens, screenBlock, screensMark } from '../ai/context.js';
+import { hit, miss } from '../ai/cacheStats.js';
 import { buildDocsBlock, mergeTranscript } from '../ai/assist.js';
 import {
   MIN_SUBSTANCE, ANSWER_PASS_OUTPUT, ASK_PASS_OUTPUT, OPEN_OUTPUT, ASK_OPEN_OUTPUT, OPEN_EFFORT,
@@ -177,13 +178,16 @@ export function createCardsRouter({
 
   async function runPass(req, body, ref, snap) {
     const uid = req.user.uid;
-    const [lines, cards, state, docs] = await Promise.all([loadLines(ref, body.lines), loadCards(ref), loadState(ref), activeDocs(uid, ref.id)]);
+    const [lines, cards, state, docs, shown] = await Promise.all([loadLines(ref, body.lines), loadCards(ref), loadState(ref), activeDocs(uid, ref.id), meetingScreens(db, ref, now())]);
     const names = [body.userName, body.accountName, req.user.name];
     const timeZone = resolveTimeZone(body.timeZone);
     const transcript = transcriptBlock(lines, { names, timeZone, title: snap.data().title });
     const docsBlock = buildDocsBlock(docs);
     const latest = lines[lines.length - 1];
     const latestTs = latest?.ts || now();
+    // What the shared screen showed (F18): context for both passes, and a new reading counts as news.
+    const screens = screenBlock(shown, { timeZone, latestTs });
+    const screenMark = screensMark(shown);
     const tsOf = new Map(lines.map((l) => [l.id, l.ts]));
     const next = withoutRetired(state);
     const ran = { answer: false, ask: false };
@@ -201,10 +205,12 @@ export function createCardsRouter({
     const clientMark = latestClientMark(lines, transcript.self);
     const askDueByTime = !next.lastAskAt || now() - next.lastAskAt >= askEveryMs;
     const unchanged = next.gateOpen && body.force !== 'ask' && !!clientMark && clientMark === next.clientMark
+      && (next.screenMark ?? null) === screenMark
       && (!askDueByTime || next.askMark === clientMark);
     let after = cards;
     if (unchanged) {
       ran.unchanged = true;
+      hit('cards', { calls: 1 });
     } else if (localSubstance < MIN_SUBSTANCE && !next.gateOpen) {
       next.lastPass = passOutcome({ gateOpen: false, substance: localSubstance, by: 'local', at: now() });
     } else if (lastIsUser && next.gateOpen) {
@@ -214,13 +220,15 @@ export function createCardsRouter({
       const answerCards = currentCardsBlock(cards, transcript.segmentToLabel, { kinds: ['answer'] });
       const askCards = currentCardsBlock(cards, transcript.segmentToLabel, { kinds: ['ask'] });
       const asked = askedBlock(cards);
-      const base = { model, docsBlock, transcript, asked, answerLanguage: body.answerLanguage };
+      miss('cards');
+      const base = { model, docsBlock, transcript, screens, asked, answerLanguage: body.answerLanguage };
       const [answerOut, askOut] = await Promise.all([
         callModel(withFormat(thinkParams(buildPassRequest({ ...base, pass: 'answer', cardsBlock: answerCards })), ANSWER_PASS_OUTPUT), passTimeoutMs, 'answer-pass'),
         askDue ? callModel(withFormat(thinkParams(buildPassRequest({ ...base, pass: 'ask', cardsBlock: askCards })), ASK_PASS_OUTPUT), passTimeoutMs, 'ask-pass').catch((err) => { logger.warn({ code: err.code }, 'Ask pass failed'); return null; }) : null,
       ]);
       ran.answer = true;
       next.clientMark = clientMark;
+      next.screenMark = screenMark;
       next.lastAnswerAt = now();
       next.passes = (next.passes || 0) + 1;
       next.substance = answerOut.substantive_client_lines;
@@ -311,13 +319,15 @@ export function createCardsRouter({
     if (isAsk && !anthropic) {
       say = card.question || card.text; // no Claude on this server: the question itself
     } else {
-      const [lines, cards, state, docs] = await Promise.all([loadLines(ref, body.lines), loadCards(ref), loadState(ref), activeDocs(req.user.uid, ref.id)]);
-      const transcript = transcriptBlock(lines, { names: [body.userName, body.accountName, req.user.name], timeZone: resolveTimeZone(body.timeZone), title: snap.data().title });
+      const [lines, cards, state, docs, shown] = await Promise.all([loadLines(ref, body.lines), loadCards(ref), loadState(ref), activeDocs(req.user.uid, ref.id), meetingScreens(db, ref, now())]);
+      const timeZone = resolveTimeZone(body.timeZone);
+      const transcript = transcriptBlock(lines, { names: [body.userName, body.accountName, req.user.name], timeZone, title: snap.data().title });
+      const screens = screenBlock(shown, { timeZone, latestTs: lines[lines.length - 1]?.ts || now() });
       const latest = [...lines].reverse().find((l) => !transcript.self.has(String(l.speaker ?? '').trim())) || null;
       const sourceText = (card.sources || []).map((id) => lines.find((l) => l.id === id)?.text || '').join(' ');
       const priceAsked = (card.type === 'client_question' && isPriceQuestion(`${card.text} ${sourceText}`)) || !!state.priceAsked;
       const out = await callModel(withFormat(applyModelChoice(buildOpenRequest({
-        model, docsBlock: buildDocsBlock(docs), transcript, card, segmentToLabel: transcript.segmentToLabel, latest, answerLanguage: body.answerLanguage,
+        model, docsBlock: buildDocsBlock(docs), transcript, screens, card, segmentToLabel: transcript.segmentToLabel, latest, answerLanguage: body.answerLanguage,
       }), { model: body.model, effort: OPEN_EFFORT }, { fallback: model }), isAsk ? ASK_OPEN_OUTPUT : OPEN_OUTPUT), openTimeoutMs, 'open');
       say = String(out.say || '').trim() || (isAsk ? card.question || card.text : '');
       if (!say) throw httpError(502, 'empty_answer', AI_MESSAGES.empty_answer);

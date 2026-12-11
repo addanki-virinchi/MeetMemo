@@ -297,6 +297,8 @@
   // to the durable queue first (bounded wait), then open this meeting's private transcript,
   // which follows the remaining upload and refreshes as lines are saved.
   self.MEETMEMO_SYNC = {
+    // True while the panel's Pause is on (shared-screen reading waits too, sync/assist-dock.js).
+    isPaused,
     // The meeting this tab is in (null outside a meeting); used by the Claude switch
     // (sync/claude-dock.js) so it addresses the same tab session as transcript sync.
     currentMeeting() {

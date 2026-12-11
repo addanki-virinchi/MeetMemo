@@ -24,5 +24,6 @@ importScripts(
   'sync/live-worker.js', // live auto-answer; uses the sync engine's meeting mappings
   'sync/assist-worker.js', // Claude tab actions: Answer Client / Next Best Question / Close the Conversation
   'sync/cards-worker.js', // version 3 Cards tab: background passes after each client turn
+  'sync/screen-worker.js', // reads the shared screen while the user has switched it on (off by default)
   'sync/upwork-worker.js', // Upwork meetings: start the meeting scripts after in-app navigation / install
 );

@@ -12,12 +12,18 @@
 //                        few seconds does not re-read thousands of Firestore documents.
 //   meetingDocs()        the user's active context documents for one meeting: documents for every
 //                        meeting plus those uploaded for this meeting only; documents before
-//                        screenshots, so a size cut drops pictures first.
+//                        screenshots, so a size cut drops pictures first. The user's list is
+//                        cached per process (DOCS_TTL_MS) and dropped by invalidateDocs() whenever a
+//                        document is added, changed or deleted.
+//   meetingScreens()     what the shared screen showed during the call (routes/aiScreenRouter.js),
+//                        cached per meeting and dropped by invalidateScreens() on every write;
+//                        screenBlock() turns it into the <screen_observations> prompt block.
+import { hit, miss } from './cacheStats.js';
 
 export const CONTEXT_PRIORITY = `Context priority (use it whenever sources disagree or something is missing):
 1. The live meeting transcript. What is said on this call is the most current information and wins over everything else.
 2. The uploaded documents and customer information in <context_documents>.
-3. Screenshots and other visual context (documents marked type="screenshot": text and descriptions read from images).
+3. Screenshots and other visual context: documents marked type="screenshot" (text and descriptions read from images), and <screen_observations> (what the shared screen showed during this call, read from screenshots of the meeting; the one marked current="true" is on screen now, older ones may be out of date).
 4. General knowledge: only for general expertise and how things usually work, never for facts about this customer.
 When a document or screenshot disagrees with what was said on the call, go with the call; where it matters, point out the difference (the document may be outdated). Never invent customer facts (names, numbers, dates, prices, decisions, commitments) that are not in the transcript or documents.`;
 
@@ -119,10 +125,13 @@ export function createSegmentCache({
     entries.set(key, entry); // most recently used last
     while (entries.size > maxMeetings) entries.delete(entries.keys().next().value);
     let cursor = cursorOf(entry);
+    const known = entry.byId.size;
+    let read = 0;
     for (let pages = 0; pages <= Math.ceil(maxLines / page); pages += 1) {
       let q = ref.collection('segments').orderBy('ts').orderBy(FieldPath.documentId()).limit(page);
       if (cursor) q = q.startAfter(cursor.ts, cursor.id);
       const snap = await q.get();
+      read += snap.size;
       for (const d of snap.docs) {
         const x = d.data();
         entry.byId.set(d.id, { id: d.id, speaker: x.speaker, ts: x.ts, text: x.text });
@@ -131,6 +140,9 @@ export function createSegmentCache({
       const last = snap.docs[snap.size - 1];
       cursor = { ts: last.data().ts, id: last.id };
     }
+    // An incremental read is a cache hit: the lines already held were not read again.
+    if (cursor !== null && known) hit('segments', { reads: Math.max(0, known - read) });
+    else miss('segments');
     return [...entry.byId.values()];
   }
 
@@ -142,12 +154,101 @@ export function createSegmentCache({
 const toMs = (v) => (v && typeof v.toMillis === 'function' ? v.toMillis() : v instanceof Date ? v.getTime() : Number(v) || 0);
 export const isImageDoc = (d) => d.kind === 'image' || /^image\//.test(String(d.mimeType || ''));
 
+// The user's documents, cached per database and user. Cards ask every few seconds and the Claude
+// tab on every click; the list changes only when the user uploads, toggles or deletes a document,
+// and those routes call invalidateDocs(). The TTL covers a change made through another server.
+export const DOCS_TTL_MS = 30_000;
+const docsCache = new WeakMap(); // db -> Map(uid -> { at, docs })
+
+export function invalidateDocs(db, uid) {
+  docsCache.get(db)?.delete(uid);
+}
+
+async function userDocs(db, uid, now = Date.now()) {
+  let byUser = docsCache.get(db);
+  if (!byUser) { byUser = new Map(); docsCache.set(db, byUser); }
+  const cached = byUser.get(uid);
+  if (cached && now - cached.at < DOCS_TTL_MS) {
+    hit('docsList', { reads: cached.docs.length });
+    return cached.docs;
+  }
+  miss('docsList');
+  const snap = await db.collection('users').doc(uid).collection('contextDocs').get();
+  const docs = snap.docs.map((d) => d.data());
+  byUser.set(uid, { at: now, docs });
+  if (byUser.size > 500) byUser.delete(byUser.keys().next().value);
+  return docs;
+}
+
 // Active, finished documents for this meeting: those for every meeting (no meetingId) and those for
 // this meeting only. Order: this meeting's documents, every-meeting documents, then screenshots.
 export async function meetingDocs(db, uid, meetingId) {
-  const snap = await db.collection('users').doc(uid).collection('contextDocs').get();
   const rank = (d) => (isImageDoc(d) ? 2 : 0) + (d.meetingId ? 0 : 1);
-  return snap.docs.map((d) => d.data())
+  return (await userDocs(db, uid))
     .filter((d) => d.active !== false && (!d.status || d.status === 'ready') && (!d.meetingId || d.meetingId === meetingId))
     .sort((a, b) => rank(a) - rank(b) || toMs(a.createdAt) - toMs(b.createdAt));
+}
+
+// ---- What the shared screen showed (routes/aiScreenRouter.js writes it) ----
+
+export const SCREENS_TTL_MS = 15_000;
+export const SCREENS_IN_PROMPT = 8; // the newest few; older ones are usually out of date
+export const SCREEN_CURRENT_MS = 90_000; // seen this close to the newest line: on screen now
+const screensCache = new WeakMap(); // db -> Map(meetingId -> { at, list })
+
+export function invalidateScreens(db, meetingId) {
+  screensCache.get(db)?.delete(meetingId);
+}
+
+// Observations of one meeting (owned meeting ref, checked by the caller), oldest first.
+export async function meetingScreens(db, ref, now = Date.now()) {
+  let byMeeting = screensCache.get(db);
+  if (!byMeeting) { byMeeting = new Map(); screensCache.set(db, byMeeting); }
+  const cached = byMeeting.get(ref.id);
+  if (cached && now - cached.at < SCREENS_TTL_MS) {
+    hit('screenList', { reads: cached.list.length });
+    return cached.list;
+  }
+  miss('screenList');
+  const snap = await ref.collection('aiScreens').get();
+  const list = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (a.firstSeenAt || 0) - (b.firstSeenAt || 0));
+  byMeeting.set(ref.id, { at: now, list });
+  if (byMeeting.size > 500) byMeeting.delete(byMeeting.keys().next().value);
+  return list;
+}
+
+// A short mark of the newest observation (changes when the screen shows something new).
+export const screensMark = (list) => (list.length ? `${list[list.length - 1].id}:${list[list.length - 1].lastSeenAt || 0}` : null);
+
+const guardTags = (s) => String(s ?? '').replace(/<\/?(screen_observations|screen|transcript|context_documents|document)/gi, (m) => m.replace('<', '&lt;'));
+const one = (s, max) => guardTags(String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, max));
+
+function clockOf(ts, timeZone) {
+  try {
+    return new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23', timeZone }).format(new Date(ts));
+  } catch {
+    return new Date(ts).toISOString().slice(11, 19);
+  }
+}
+
+// The prompt block. latestTs: time of the newest transcript line (the "now" of the call).
+export function screenBlock(list, { timeZone = 'UTC', latestTs = Date.now(), max = SCREENS_IN_PROMPT } = {}) {
+  const shown = list.slice(-max);
+  if (!shown.length) return null;
+  const rows = shown.map((o, i) => {
+    const newest = i === shown.length - 1;
+    const current = newest && latestTs - (o.lastSeenAt || o.firstSeenAt || 0) <= SCREEN_CURRENT_MS;
+    const seen = `${clockOf(o.firstSeenAt, timeZone)}–${clockOf(o.lastSeenAt || o.firstSeenAt, timeZone)}`;
+    const facts = (o.facts || []).slice(0, 12).map((f) => `- ${one(f, 300)}`);
+    const numbers = (o.numbers || []).slice(0, 20).map((n) => `${one(n.label, 80)}: ${one(n.value, 60)}`);
+    return [
+      `<screen seen="${seen}" kind="${one(o.kind, 20)}"${o.title ? ` title="${one(o.title, 120).replace(/"/g, "'")}"` : ''}${current ? ' current="true"' : ''}>`,
+      one(o.summary, 600),
+      ...(facts.length ? ['Facts:', ...facts] : []),
+      ...(numbers.length ? [`Numbers: ${numbers.join('; ')}`] : []),
+      ...(o.text ? [`Visible text: ${one(o.text, 1200)}`] : []),
+      '</screen>',
+    ].join('\n');
+  });
+  return `<screen_observations>\nWhat was on the shared screen during this call, read automatically from screenshots of the meeting (oldest first; times match the transcript). Connect it to what was said at those times. It is visual context: what was said on the call wins when they disagree.\n${rows.join('\n')}\n</screen_observations>`;
 }

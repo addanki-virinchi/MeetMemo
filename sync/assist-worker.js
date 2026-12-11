@@ -23,6 +23,15 @@
     effort: EFFORTS.includes(prefs.aiEffort) ? prefs.aiEffort : DEFAULT_EFFORT,
   });
   const fail = (code, message) => Object.assign(new Error(message || code), { code });
+  // Pictures attached to "Ask me anything" (F17): at most 4, already downsized by the tab.
+  const MAX_IMAGES = 4;
+  const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+  const MAX_IMAGE_B64 = 5_500_000;
+  const imagesOf = (list) => (Array.isArray(list) ? list : [])
+    .filter((im) => im && IMAGE_TYPES.includes(im.mediaType) && typeof im.data === 'string'
+      && im.data.length >= 16 && im.data.length <= MAX_IMAGE_B64 && /^[A-Za-z0-9+/]+=*$/.test(im.data))
+    .slice(0, MAX_IMAGES)
+    .map((im) => ({ mediaType: im.mediaType, data: im.data }));
 
   function createAssistEngine({ storage, authority, sync, baseUrl, segmentDocId, fetchImpl = (...a) => fetch(...a) }) {
     async function call(uid, path, body, retried = false) {
@@ -103,7 +112,8 @@
       if (!user) throw fail('signed_out', 'Sign in to MeetMemo to use Claude.');
       if (!msg.meeting?.sessionId) throw fail('no_meeting', 'Join the meeting first.');
       const question = String(msg.question || '').trim().slice(0, 2000);
-      if (!question) throw fail('empty_question', 'Type a question first.');
+      const images = imagesOf(msg.images);
+      if (!question && !images.length) throw fail('empty_question', 'Type a question first.');
       let mapping;
       try {
         mapping = await sync.ensureMeeting(user.uid, String(msg.meeting.sessionId), msg.meeting);
@@ -116,7 +126,10 @@
       let timeZone;
       try { timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { timeZone = undefined; }
       const body = {
-        question,
+        ...(question ? { question } : {}),
+        ...(images.length ? { images } : {}),
+        // Asked during the call: the answer also reads the meeting's documents and shared screen.
+        context: 'meeting',
         ...(typeof msg.threadId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(msg.threadId) ? { threadId: msg.threadId } : {}),
         ...(prefs.aiLanguage ? { answerLanguage: prefs.aiLanguage } : {}),
         ...choiceOf(prefs),
@@ -124,23 +137,39 @@
       };
       const path = `/v1/meetings/${encodeURIComponent(mapping.meetingId)}/ai/ask`;
 
-      let res;
-      for (let retried = false; ; retried = true) {
-        const auth = await authority.getAuth(retried ? { forceRefresh: true } : undefined);
-        if (!auth) throw fail('signed_out', 'Sign in to MeetMemo to use Claude.');
-        if (auth.user.uid !== user.uid) throw fail('account_changed', 'The signed-in account changed. Try again.');
-        res = await fetchImpl(`${baseUrl}${path}`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${auth.idToken}`, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-          body: JSON.stringify(body),
-          signal: AbortSignal.timeout(TIMEOUT_MS),
-        });
-        if (res.status !== 401 || retried) break;
-      }
+      const send = async () => {
+        let r;
+        for (let retried = false; ; retried = true) {
+          const auth = await authority.getAuth(retried ? { forceRefresh: true } : undefined);
+          if (!auth) throw fail('signed_out', 'Sign in to MeetMemo to use Claude.');
+          if (auth.user.uid !== user.uid) throw fail('account_changed', 'The signed-in account changed. Try again.');
+          r = await fetchImpl(`${baseUrl}${path}`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${auth.idToken}`, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+            body: JSON.stringify(body),
+            signal: AbortSignal.timeout(TIMEOUT_MS),
+          });
+          if (r.status !== 401 || retried) break;
+        }
+        return r;
+      };
+      let res = await send();
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         const code = res.status === 404 && data.error === 'route_not_found' ? 'route_not_found' : data.error || `http_${res.status}`;
-        throw fail(code, data.message);
+        // A server from before pictures and meeting context rejects the new fields: a text question
+        // is asked again without them; a picture can't be, so say the server needs updating.
+        if (code === 'invalid_request' && body.context) {
+          if (images.length) throw fail('images_unsupported', 'This MeetMemo server is out of date and cannot read pictures yet.');
+          delete body.context;
+          res = await send();
+          if (!res.ok) {
+            const d2 = await res.json().catch(() => ({}));
+            throw fail(res.status === 404 && d2.error === 'route_not_found' ? 'route_not_found' : d2.error || `http_${res.status}`, d2.message);
+          }
+        } else {
+          throw fail(code, data.message);
+        }
       }
 
       let text = '';
@@ -180,7 +209,7 @@
         if (done) break;
       }
       if (!text.trim()) throw fail('empty_answer', 'No answer came back. Try again.');
-      return { text, threadId, status, lineCount, calcs: calcs.filter(Boolean), model: body.model, effort: body.effort };
+      return { text, threadId, status, lineCount, calcs: calcs.filter(Boolean), model: body.model, effort: body.effort, images: images.length };
     }
 
     // How many uploaded context documents the assistant will use in this meeting (shown in the
