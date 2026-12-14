@@ -131,6 +131,8 @@ export function createApiClient({ baseUrl, authProvider, fetchImpl = (...a) => f
     listLiveCards: (meetingId, opts) => request(`/v1/meetings/${id(meetingId)}/ai/live`, opts),
     // Version 3 Cards: every card saved with the meeting ({ cards: ranked open, all: every card }).
     listCards: (meetingId, opts) => request(`/v1/meetings/${id(meetingId)}/ai/cards`, opts),
+    // The meeting's Claude interaction history: Claude-tab button answers and Ask questions with answers.
+    getClaudeLog: (meetingId, opts) => request(`/v1/meetings/${id(meetingId)}/ai/claude-log`, opts),
     // Meeting context documents (Meetings page); the Claude tab's assistant reads the active ones.
     listContextDocs: (opts) => request('/v1/context-docs', opts),
     // PDFs and images are read by Claude on the server, which can take a few minutes for long files.

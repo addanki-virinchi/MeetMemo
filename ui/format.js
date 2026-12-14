@@ -111,27 +111,82 @@
   // transcript: each card's text, kind, source lines, rank, timestamps, and whether it was opened,
   // dismissed or never seen. `items` (the transcript) gives the source lines their times.
   const CARD_TYPES = { client_question: 'client question', worry: 'worry', number: 'number', unanswered: 'unanswered question', promise: 'promise', ask: 'question to ask' };
+  const MODEL_NAMES = { 'claude-haiku-5-5': 'Haiku 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-opus-5-5': 'Opus 5.5' };
+  const modelLabel = (model, effort) => [MODEL_NAMES[model] || model, effort ? `${effort} effort` : null].filter(Boolean).join(', ');
+  const clockAt = (ms) => (ms ? new Date(ms).toLocaleTimeString() : '');
+  // Multi-line model text stays inside its numbered entry.
+  const indent = (t) => String(t || '').trim().replace(/\r?\n/g, '\n      ');
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
   function cardsText(cards, items = []) {
     if (!Array.isArray(cards) || !cards.length) return '';
-    const at = (ms) => (ms ? new Date(ms).toLocaleTimeString() : '');
+    const at = clockAt;
     const tsOf = new Map(items.map((s) => [s.id, s.ts]));
+    const kindOf = (c) => (c.kind === 'ask' ? `Ask${c.best ? ' (best)' : ''}` : `Answer · ${CARD_TYPES[c.type] || c.type}`);
+    // Tapped cards, in the order they were tapped: the card (what the client raised, or the question
+    // to ask) and what Claude wrote to say (F22).
+    const taps = cards.filter((c) => c.spoken?.say).sort((a, b) => (a.openedAt || a.spoken.at || 0) - (b.openedAt || b.spoken.at || 0));
+    const tapNo = new Map(taps.map((c, i) => [c.id, i + 1]));
     const rows = cards.map((c, i) => {
-      const state = c.opened ? 'opened' : c.dismissed ? 'dismissed' : c.seen ? 'seen, not opened' : 'never seen';
-      const kind = c.kind === 'ask' ? `Ask${c.best ? ' (best)' : ''}` : `Answer · ${CARD_TYPES[c.type] || c.type}`;
-      const head = `${i + 1}. [${kind}${(c.mentions || 1) >= 2 ? ` ×${c.mentions}` : ''}] ${c.text}`;
+      const state = c.opened ? `opened${tapNo.has(c.id) ? ` (tap ${tapNo.get(c.id)})` : ''}` : c.dismissed ? 'dismissed' : c.seen ? 'seen, not opened' : 'never seen';
+      const head = `${i + 1}. [${kindOf(c)}${(c.mentions || 1) >= 2 ? ` ×${c.mentions}` : ''}] ${c.text}`;
       const detail = [
         `   ${state} · status ${c.status}${c.rank ? ` · last rank ${c.rank} (${c.points} points)` : ''}`,
         c.question && c.question !== c.text ? `   Question: ${c.question}` : null,
-        c.spoken?.say ? `   Said: ${c.spoken.say}` : null,
-        c.spoken?.ask ? `   Then ask: ${c.spoken.ask}` : null,
-        c.spoken?.why ? `   Why ask: ${c.spoken.why}` : null,
-        c.spoken?.listenFor ? `   Listen for: ${c.spoken.listenFor}` : null,
         c.sources?.length ? `   Source lines: ${c.sources.map((id) => at(tsOf.get(id)) || id).join(', ')}` : null,
         `   Created ${at(c.createdAt)}${c.closedAt ? ` · closed ${at(c.closedAt)}` : ''}${c.reopenedAt ? ` · reopened ${at(c.reopenedAt)}` : ''}${c.openedAt ? ` · opened ${at(c.openedAt)}` : ''}${c.dismissedAt ? ` · dismissed ${at(c.dismissedAt)}` : ''}${c.seenAt ? ` · seen ${at(c.seenAt)}` : ''}`,
       ].filter(Boolean);
       return [head, ...detail].join('\n');
     });
-    return `\nCards (${cards.length})\n\n${rows.join('\n')}\n`;
+    const tapRows = taps.map((c, i) => {
+      const model = modelLabel(c.spoken.model, c.spoken.effort);
+      return [
+        `${i + 1}. [${at(c.openedAt || c.spoken.at) || 'time unknown'}] ${kindOf(c)} card${model ? ` · ${model}` : ''}`,
+        `   Card: ${c.text}`,
+        c.question && c.question !== c.text ? `   Question: ${c.question}` : null,
+        `   Claude: ${indent(c.spoken.say)}`,
+        c.spoken.ask ? `   Then ask: ${c.spoken.ask}` : null,
+        c.spoken.why ? `   Why ask: ${indent(c.spoken.why)}` : null,
+        c.spoken.listenFor ? `   Listen for: ${indent(c.spoken.listenFor)}` : null,
+      ].filter(Boolean).join('\n');
+    });
+    const tapPart = taps.length ? `\nCard taps (${taps.length}): what you opened and what Claude wrote\n\n${tapRows.join('\n\n')}\n` : '';
+    return `\nCards (${cards.length})\n\n${rows.join('\n')}\n${tapPart}`;
+  }
+
+  // The meeting's Claude interaction history (GET /ai/claude-log → entries, oldest first), as a
+  // section after the transcript: every Answer Client / Next Best Question / Close the Conversation
+  // click and every question asked (Ask me anything in the call, Ask Meet Memo on the transcript
+  // page), each with Claude's answer and the model that wrote it. Citations become line times.
+  const ACTION_NAMES = { answer: 'Answer Client', next: 'Next Best Question', close: 'Close the Conversation' };
+  function claudeText(entries, items = []) {
+    if (!Array.isArray(entries) || !entries.length) return '';
+    const tsOf = new Map(items.map((s) => [s.id, s.ts]));
+    const cites = (text, citations = []) => String(text || '').replace(/\s?\[\[cite:(\d+)\]\]/g, (_, n) => {
+      const ts = tsOf.get(citations[Number(n)]);
+      return ts ? ` [${clockAt(ts)}]` : '';
+    });
+    const rows = entries.map((e, i) => {
+      const what = e.kind === 'ask'
+        ? (e.source === 'meeting' ? 'Ask me anything' : e.source === 'transcript' ? 'Ask Meet Memo (transcript page)' : 'Question about this meeting')
+        : ACTION_NAMES[e.kind] || e.kind;
+      const model = modelLabel(e.model, e.effort);
+      const out = [`${i + 1}. [${clockAt(e.at) || 'time unknown'}] ${what}${model ? ` · ${model}` : ''}`];
+      if (e.kind === 'ask') {
+        out.push(`   You asked: ${indent(e.question) || '(pictures only)'}${e.images ? ` (with ${plural(e.images, 'picture')})` : ''}`);
+        if (e.text) {
+          out.push(`   Claude: ${indent(cites(e.text, e.citations))}`);
+          if (e.status && e.status !== 'complete') out.push(`   Status: ${e.status.replace(/_/g, ' ')}`);
+        } else out.push('   Claude: (no answer was saved)');
+      } else {
+        if (e.kind === 'answer') out.push(`   Client asked: ${e.found === false || !e.question ? '(no open client question found)' : indent(e.question)}`);
+        out.push(`   Claude: ${indent(e.text)}`);
+        if (e.why) out.push(`   Why: ${indent(e.why)}`);
+        if (e.nextStep) out.push(`   Next step: ${indent(e.nextStep)}`);
+      }
+      return out.join('\n');
+    });
+    return `\nClaude (${plural(entries.length, 'interaction')})\n\n${rows.join('\n\n')}\n`;
   }
 
   // Several meetings' texts in one file, separated by a rule; footer once at the end.
@@ -155,6 +210,6 @@
 
   self.MeetMemoFormat = {
     PLATFORMS, LANGUAGES, languageName, PREFS_KEY, getPrefs, setPrefs, toDate, meetingHeading, dayLabel, longDate, time, clock, duration, initials, speakerSlot,
-    transcriptLine, transcriptText, cardsText, exportFile, exportFileName, downloadText,
+    transcriptLine, transcriptText, cardsText, claudeText, exportFile, exportFileName, downloadText,
   };
 })();

@@ -332,15 +332,18 @@ export function createCardsRouter({
       const latest = [...lines].reverse().find((l) => !transcript.self.has(String(l.speaker ?? '').trim())) || null;
       const sourceText = (card.sources || []).map((id) => lines.find((l) => l.id === id)?.text || '').join(' ');
       const priceAsked = (card.type === 'client_question' && isPriceQuestion(`${card.text} ${sourceText}`)) || !!state.priceAsked;
-      const out = await callModel(withFormat(applyModelChoice(buildOpenRequest({
+      const params = withFormat(applyModelChoice(buildOpenRequest({
         model, docsBlock: buildDocsBlock(docs), transcript, screens, card, segmentToLabel: transcript.segmentToLabel, latest, answerLanguage: body.answerLanguage,
-      }), { model: body.model, effort: OPEN_EFFORT }, { fallback: model }), isAsk ? ASK_OPEN_OUTPUT : OPEN_OUTPUT), openTimeoutMs, 'open');
+      }), { model: body.model, effort: OPEN_EFFORT }, { fallback: model }), isAsk ? ASK_OPEN_OUTPUT : OPEN_OUTPUT);
+      const out = await callModel(params, openTimeoutMs, 'open');
+      // Which model wrote it, for the interaction history (F22).
+      notes = { model: params.model, effort: OPEN_EFFORT };
       say = String(out.say || '').trim() || (isAsk ? card.question || card.text : '');
       if (!say) throw httpError(502, 'empty_answer', AI_MESSAGES.empty_answer);
       if (isAsk) {
         const why = String(out.why || '').trim().slice(0, 1000);
         const listenFor = String(out.listen_for || '').trim().slice(0, 1000);
-        notes = { ...(why ? { why } : {}), ...(listenFor ? { listenFor } : {}) };
+        notes = { ...notes, ...(why ? { why } : {}), ...(listenFor ? { listenFor } : {}) };
       } else {
         follow = followUpAsk(card, rankCards(cards, lines[lines.length - 1]?.ts || now()), { priceAsked });
       }

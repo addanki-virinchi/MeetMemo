@@ -19,10 +19,13 @@ import { activeBehaviour } from './aiBehaviourRouter.js';
 // "Next Best Question" and "Close the Conversation". Mounted at /v1/meetings/:id/ai/assist behind
 // requireAuth. Reads the meeting (ownership), the whole saved call (through the shared per-meeting
 // segment cache, condensed for long calls by ai/context.js), and the user's active context
-// documents for this meeting; stores nothing. The client sends its newest caption lines, which may not be
+// documents for this meeting. Each answer is saved in meetings/{id}/aiAssist (ASSIST_LOG) for the
+// meeting's interaction history (read by GET /ai/claude-log). The client sends its newest caption lines, which may not be
 // saved yet, and the suggestions it already showed (so "Next Best Question" does not repeat itself).
 
 const TIMEOUT_MS = 45_000;
+// meetings/{id}/aiAssist/{autoId}: { action, at, model, effort, text, question?, found?, why?, nextStep? }
+export const ASSIST_LOG = 'aiAssist';
 
 const lineSchema = z.object({
   id: z.string().refine(isValidSegmentDocId, 'invalid segment id'),
@@ -135,6 +138,18 @@ export function createAssistRouter({
       ? out.skipped.filter((s) => String(s?.instruction || '').trim()).slice(0, 5)
         .map((s) => ({ instruction: String(s.instruction).trim().slice(0, 300), reason: String(s.reason || '').trim().slice(0, 300) }))
       : [];
+    // Interaction history (F22): every answer is kept with the meeting, for the export and for
+    // reviewing answer quality later. A failed write never costs the user the answer.
+    try {
+      await ref.collection(ASSIST_LOG).doc().set({
+        action: body.action, at: Date.now(), model: usedModel, effort: usedEffort, text: String(out.text),
+        ...(body.action === 'answer' ? { found: out.found !== false, question: String(out.question || '') } : {}),
+        ...(body.action === 'next' ? { why: String(out.why || '') } : {}),
+        ...(body.action === 'close' ? { nextStep: String(out.nextStep || '') } : {}),
+      });
+    } catch (err) {
+      logger.warn({ err: { name: err?.name, message: err?.message }, action: body.action }, 'Assist answer not saved');
+    }
     res.json({
       action: body.action,
       ...out,

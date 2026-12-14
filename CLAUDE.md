@@ -112,7 +112,7 @@ Each entry gives what the feature does, where it lives, what must keep working, 
 - Tests: `VIEW-*` (incl. `VIEW-LIVE-01`), `PAGES-*`, `PRIVACY-*`, `UI-*`, `ROUTE-*`.
 
 ### F4. Export (transcript and history download)
-- What: plain-text export of a meeting. **Includes the v3 cards section** (`cardsText`).
+- What: plain-text export of a meeting. **Includes the Claude section (`claudeText`, F22) and the v3 cards section** (`cardsText`, with Card taps).
 - Where: `ui/format.js` (`cardsText(cards, items)` exported), `transcript.js` (`exportText(cards)`, `savedCards()`, async download), `history.js` (`meetingText` appends cards via `api.listCards?.`; on error it uses `[]`).
 - Must keep: export works when the backend has no cards route (errors give an empty list).
 - Tests: `EXPORT-*`, `FORMAT-*`, `CARDS-UI-02`.
@@ -132,7 +132,7 @@ Each entry gives what the feature does, where it lives, what must keep working, 
 
 ### F8. Model picker
 - What: the user picks the Claude model per feature: **Haiku 5.5, Sonnet 5.5, Opus 5.5** (Opus offered again since 2026-12-08; `RETIRED_MODELS` is empty). **Two independent choices since 2026-12-10** (Settings): Claude tab = `aiModel`/`aiEffort` (default **Opus 5.5, medium**; also the in-tab picker, and Ask/Recap once set) and Cards = `cardsModel`/`cardsEffort` (default **Haiku 5.5, high**). Changing one never changes the other. Server fallbacks: `AI_ASSIST_MODEL`/`AI_ASSIST_EFFORT`, `AI_CARDS_MODEL`/`AI_CARDS_EFFORT` (`config.js`). `applyModelChoice` sets effort and `max_tokens` (effort high → at least 16000). Opus 5.5 can't turn thinking off (`thinking` is left out) and its API default effort is medium, so effort is always sent.
-- Must keep: every model list matches: `backend/src/ai/models.js` `MODELS`, `assist-dock.js` `MODELS`, the whitelists in `assist-worker.js`, `cards-worker.js`, `live-worker.js`, `ai/askPanel.js`, `ai/recapPanel.js`, and `settings.html` / `settings.js` (both selects) (checked by `V2-EXT-02`, `DUAL-02`). The Claude-tab defaults are in `assist-worker.js`, `assist-dock.js` and `settings.js`; the Cards defaults in `cards-worker.js` and `settings.js`: change them together.
+- Must keep: every model list matches: `backend/src/ai/models.js` `MODELS`, `assist-dock.js` `MODELS`, `cards-dock.js` `MODELS` (Cards picker, F22), the whitelists in `assist-worker.js`, `cards-worker.js`, `live-worker.js`, `ai/askPanel.js`, `ai/recapPanel.js`, and `settings.html` / `settings.js` (both selects) (checked by `V2-EXT-02`, `DUAL-02`). The Claude-tab defaults are in `assist-worker.js`, `assist-dock.js` and `settings.js`; the Cards defaults in `cards-worker.js` and `settings.js`: change them together.
 - Where: `backend/src/ai/models.js`, settings page.
 - Tests: `MOD-*`, `V2-MOD-*`, `DUAL-01..02`, `CONTEXT-05`, `CARDS-14`.
 
@@ -295,6 +295,16 @@ Each entry gives what the feature does, where it lives, what must keep working, 
 - Must keep: never send a screenshot without the user's Send; one capture path (the original background message); the panel is always shown again.
 - Tests: `SCREENSHOT-01` (runs the dock's screenshot code: original message, panel hidden then shown, attach only, permission/failure notes, 4-picture limit), `SCREENSHOT-02` (wiring, background handler, no second capture path), `V2-EXT-05`.
 
+### F22. AI interaction history in the meeting TXT, and the Cards model picker (2026-12-14)
+- What: every AI interaction is kept with its meeting, for later review and as feedback on answer quality. The meeting's exported TXT has, after the transcript:
+  - **Claude section**: every Answer Client / Next Best Question / Close the Conversation answer, and every question asked with Claude's answer (Ask me anything in the call; Ask Meet Memo on the transcript page). Each entry has its time and the model + effort.
+  - **Cards section**: the card list as before, then **Card taps** in tap order: the card, its question, and what Claude wrote (then ask / why ask / listen for), with the model.
+- Storage: button answers in `meetings/{id}/aiAssist/{autoId}` `{action, at, model, effort, text, question?, found?, why?, nextStep?}` (written by `aiAssistRouter.js` after a successful answer; a failed write never fails the click; failed clicks are not saved). Ask threads were already saved (`aiThreads`); new threads get `source: 'meeting' | 'transcript'` (older threads have none and print as "Question about this meeting"). Card taps already stored `spoken`; it now also stores `model` and `effort`. All are removed by the recursive meeting delete.
+- Read: `GET /v1/meetings/:id/ai/claude-log` → `{entries}` oldest first (owner only, 404 otherwise; healthz feature `ai-claude-log`); `apiClient.getClaudeLog`. Format: `ui/format.js` `claudeText(entries, items)` (citations become line times) and `cardsText` (taps part). Used by `transcript.js` (`savedClaude`) and `history.js` (`meetingText`); an older server gives an empty section.
+- Cards model picker: a "✳ Haiku 5.5 ▾" chip in a sticky row at the top of the Cards tab (`sync/cards-dock.js` `mountPicker`), the same menu as the Claude tab's (models, Low/Medium/High effort, `placeMenu`). It reads and writes **only** `cardsModel`/`cardsEffort` (saves the whole choice, so quick model + effort picks can't undo each other) and follows Settings through `storage.onChanged`. The worker reads it at the next pass. Tapping a card uses the Cards model at medium effort (`OPEN_EFFORT`), as before.
+- Must keep: the Cards picker never touches `aiModel`/`aiEffort` (invariant 13). The picker row's class names must not collide with the list's (`wrap`, `card`, `row`, `body`, `note`, `empty`, `count`).
+- Tests: backend `AI-LOG-01`; extension `AI-LOG-EXT-01`, `CARDS-PICK-01`, `CARDS-UI-02` (taps part).
+
 ### F21. GitHub Actions CI and gated deploy (2026-12-14)
 - What: every push to `main` runs the extension tests (one file at a time, `--test-concurrency=1`), the backend tests and `check:secrets`, then uploads the extension as the artifact `meetmemo-extension-<sha>`. Render deploys the backend only after those checks pass.
 - Where: `.github/workflows/ci.yml`, `render.yaml` (`autoDeployTrigger: checksPass`), `docs/GITHUB_ACTIONS_SETUP.md` (setup steps written for a browser agent).
@@ -331,9 +341,9 @@ npm run test:backend   # backend    (cd backend && npm test; run `npm install` t
 npm run test:all       # both
 ```
 
-Baseline: **extension 167 pass, backend 97 pass, 0 fail** (2026-12-11, Cards start on business intent, Screenshot button). `PLATFORM-04` and `SYNC-01` use real timers and can time out once under a heavily loaded machine (for example during `test:all`); they pass on re-run. A new feature adds tests with a new id prefix and updates the counts here.
+Baseline: **extension 169 pass, backend 98 pass, 0 fail** (2026-12-14, AI interaction history and Cards model picker). Run the extension suite one file at a time (`npm test -- --test-concurrency=1`, as CI does) when timing tests flake. `PLATFORM-04` and `SYNC-01` use real timers and can time out once under a heavily loaded machine (for example during `test:all`); they pass on re-run. A new feature adds tests with a new id prefix and updates the counts here.
 
-Test id prefixes: `SYNC`, `PLATFORM`, `UPWORK`, `ROUTING`, `ROUTE`, `AUTH`, `GOOGLE`, `SHARE`, `VIEW`, `VIEW-LIVE`, `VIEW-AI`, `PAGES`, `PRIVACY`, `UI`, `PANEL-PAUSE`, `PANEL-FOLLOW`, `PANEL-PERF`, `SYNC-PERF`, `BUNDLE`, `EXPORT`, `FORMAT`, `BUGS`, `V2-ASK`, `V2-CALC`, `V2-PROMPT`, `V2-EXT`, `V2-RECAP`, `V2-MOD`, `MOD`, `AI-CLIENT`, `AI-ROUTE`, `ASSIST*`, `CTX`, `BEHAVIOUR*`, `LIVE*`, `CARDS*` (incl. `CARDS-INTERVAL`), `CONTEXT`, `DUAL`, `SCREEN`, `SCREEN-EXT`, `ASK-IMG`, `ASK-IMG-EXT`, `CACHE`, `SCREENSHOT`.
+Test id prefixes: `SYNC`, `PLATFORM`, `UPWORK`, `ROUTING`, `ROUTE`, `AUTH`, `GOOGLE`, `SHARE`, `VIEW`, `VIEW-LIVE`, `VIEW-AI`, `PAGES`, `PRIVACY`, `UI`, `PANEL-PAUSE`, `PANEL-FOLLOW`, `PANEL-PERF`, `SYNC-PERF`, `BUNDLE`, `EXPORT`, `FORMAT`, `BUGS`, `V2-ASK`, `V2-CALC`, `V2-PROMPT`, `V2-EXT`, `V2-RECAP`, `V2-MOD`, `MOD`, `AI-CLIENT`, `AI-ROUTE`, `ASSIST*`, `CTX`, `BEHAVIOUR*`, `LIVE*`, `CARDS*` (incl. `CARDS-INTERVAL`), `CONTEXT`, `DUAL`, `SCREEN`, `SCREEN-EXT`, `ASK-IMG`, `ASK-IMG-EXT`, `CACHE`, `SCREENSHOT`, `AI-LOG`, `AI-LOG-EXT`, `CARDS-PICK`.
 
 ### Manual checks (not covered by automated tests)
 The real panel in a live meeting, and replay runs against the real Claude API, can't be tested here. Before pushing a change to the panel, capture, sync or AI, reload the extension (`chrome://extensions` → Reload), refresh the meeting tab, and on **each platform the change can affect (Meet, Zoom web, Teams, Upwork)** check:
@@ -347,10 +357,12 @@ The real panel in a live meeting, and replay runs against the real Claude API, c
 8. Pictures (F17): in the Claude tab's Ask box, attach two pictures (button and paste), remove one, ask with and without typed text. Thumbnails show above the input, the controls don't overlap the mic or Send, and the answer refers to the picture.
 9. Screen reading (F18), on each platform: switch it on in the "This Meeting" menu, have the other side share slides. Within a few seconds the menu says what it read, and Cards and the Claude tab use the slide's numbers. Switch to another tab and check (service-worker console / network) that nothing is captured. If the status asks to click the toolbar icon, do it once and confirm reading starts. Switch it off and confirm the ticks stop.
 10. Screenshot (F20): with the other side sharing, click the header camera. The first time, if Chrome has not granted the optional "all sites" permission, an Options → Permissions tab opens: allow it, go back and click again. The panel blinks away for a moment, the Claude tab opens with the screenshot as a thumbnail above the Ask box (the panel itself is not in the picture), and nothing is sent. Remove it with ×, take it again, type a question and press Send: the answer refers to the screen. More menu → Open transcript still opens the transcript.
+11. Interaction history and Cards model (F22): in a call, click all three Claude-tab buttons, ask one Ask me anything question, and tap one Answer card and one Ask card. Download the meeting (transcript page Download, or Meetings page export): the TXT has a "Claude (5 interactions)" section with each answer and model, and a "Card taps (2)" part with what Claude wrote. In the Cards tab, the model chip opens a menu that stays inside the panel; switching to Sonnet 5.5 / Low changes Settings → Cards to the same, and the Claude tab's model stays as it was.
 
 ---
 
 ## 5. Change log
+- 2026-12-14: AI interaction history and Cards model picker (F22). Every Claude-tab button answer is saved with the meeting; the meeting TXT has a Claude section (button answers and Ask questions with answers) and a Card taps part (card, question, what Claude wrote), each with its model. The Cards tab has its own model and effort picker, like the Claude tab's.
 - 2026-12-14: GitHub Actions CI, extension packaging and deploy-after-checks on Render (F21).
 - 2026-12-11: The Screenshot button now reuses the original panel screenshot capture (bundled background `MeetMemo.get-current-tab-screenshot`, `<all_urls>` permission flow) instead of a new capture in `screen-worker.js`, which was removed; the picture still only attaches to Ask me anything (F20).
 - 2026-12-11: Cards start on business intent and a Screenshot button (F14, F20).

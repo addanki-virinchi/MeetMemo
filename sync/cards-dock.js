@@ -37,6 +37,26 @@
     answer: { label: 'Answer', bg: 'rgba(138,180,255,.16)', fg: '#8ab4ff' },
     ask: { label: 'Ask', bg: 'rgba(102,221,149,.14)', fg: '#66dd95' },
   };
+  // Model picker for Background AI (F14/F16): the same chip and menu as the Claude tab's, but its
+  // own choice, meetmemo_prefs cardsModel / cardsEffort (also in Settings), never the Claude tab's:
+  // the two workflows stay independent. sync/cards-worker.js reads the choice at every pass.
+  const PREFS_KEY = 'meetmemo_prefs';
+  const MODELS = [
+    { id: 'claude-haiku-5-5', name: 'Haiku 5.5', hint: 'Fastest answers, lowest cost' },
+    { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5', hint: 'Balanced speed and depth' },
+    { id: 'claude-opus-5-5', name: 'Opus 5.5', hint: 'Most capable, slowest' },
+  ];
+  const EFFORTS = [
+    { id: 'low', name: 'Low' },
+    { id: 'medium', name: 'Medium' },
+    { id: 'high', name: 'High' },
+  ];
+  const DEFAULT_MODEL = 'claude-haiku-5-5';
+  const DEFAULT_EFFORT = 'high';
+  const modelName = (id) => MODELS.find((m) => m.id === id)?.name || 'Claude';
+  const effortName = (id) => EFFORTS.find((e) => e.id === id)?.name || '';
+  let choice = { model: DEFAULT_MODEL, effort: DEFAULT_EFFORT };
+
   // Setup problems: the only messages the tab shows (as a grey note, never as an error).
   const ERRORS = {
     route_not_found: 'This MeetMemo server is out of date. Deploy the latest backend to get cards.',
@@ -80,6 +100,36 @@
     .act { min-height: 34px; padding: 0 12px; border: 0; border-radius: 8px; background: none; color: var(--t2); font-size: 13px; }
     .act:hover { background: var(--s3); color: var(--t1); }
     @media (max-width: 320px) { .body { padding-left: 12px; } }
+    /* ---- controls row: the Cards model picker (same look as the Claude tab's) ---- */
+    .bar { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: nowrap; align-items: center; gap: 6px;
+      min-height: 44px; padding: 6px 0; background: var(--mm-bg, #212226); }
+    .bar .label { flex: 1; min-width: 0; color: var(--t2); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .menuwrap { position: relative; display: flex; min-width: 0; }
+    .chip { display: flex; align-items: center; gap: 6px; min-width: 0; height: 32px; padding: 0 10px;
+      border: 1px solid var(--b2); border-radius: 10px; background: var(--mm-surface-2, #2c2e33); color: var(--t1);
+      font-size: 12px; white-space: nowrap; transition: background .12s; }
+    .chip:hover { background: var(--s3); }
+    .pick { flex: none; }
+    .pick b { display: inline-block; width: 9.5ch; font-weight: 600; text-align: left; overflow: hidden; text-overflow: ellipsis; }
+    .pick .spark { color: var(--mm-claude, #d97757); font-size: 15px; line-height: 1; }
+    .chev { width: 12px; height: 12px; color: var(--t3); transition: transform .12s; flex: none; }
+    [aria-expanded="true"] > .chev { transform: rotate(180deg); }
+    .menu { position: fixed; z-index: 2147483000; top: 0; left: 0; width: max-content; min-width: 230px; max-width: 300px;
+      padding: 6px; background: #2a2c31; border: 1px solid var(--b2); border-radius: 12px; box-shadow: 0 14px 32px rgba(0,0,0,.55); }
+    .menu h3 { margin: 4px 8px; color: var(--t3); font-size: 11.5px; font-weight: 500; }
+    .opt { display: grid; grid-template-columns: 1fr 16px; align-items: center; width: 100%; padding: 7px 8px;
+      border: 0; border-radius: 8px; background: transparent; text-align: left; }
+    .opt:hover, .opt:focus-visible { background: var(--s3); }
+    .opt b { font-weight: 500; color: var(--t1); font-size: 13.5px; }
+    .opt small { grid-column: 1; color: var(--t3); font-size: 12px; }
+    .opt .tick { grid-column: 2; grid-row: 1 / span 2; color: var(--g); visibility: hidden; }
+    .opt[aria-checked="true"] .tick { visibility: visible; }
+    .sep { height: 1px; margin: 6px 2px; background: var(--mm-border, #34363b); }
+    .seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; margin: 2px 6px 6px; padding: 2px;
+      background: #1d1e21; border-radius: 8px; }
+    .seg button { padding: 5px 0; border: 0; border-radius: 6px; background: transparent; color: var(--t2); font-size: 12.5px; }
+    .seg button[aria-checked="true"] { background: var(--s3); color: var(--t1); }
+    .menu p { margin: 0 8px 4px; color: var(--t3); font-size: 11.5px; }
     .signin { align-self: flex-start; min-height: 36px; padding: 0 14px; border: 1px solid var(--b2); border-radius: 10px; background: var(--s1); }
   `;
 
@@ -337,6 +387,135 @@
     if (visibleIds.length) markSeen(visibleIds);
   }
 
+  // ---- Cards model picker ----
+  function readChoice(prefs) {
+    const p = prefs && typeof prefs === 'object' ? prefs : {};
+    choice = {
+      model: MODELS.some((m) => m.id === p.cardsModel) ? p.cardsModel : DEFAULT_MODEL,
+      effort: EFFORTS.some((e) => e.id === p.cardsEffort) ? p.cardsEffort : DEFAULT_EFFORT,
+    };
+  }
+  async function saveChoice(patch) {
+    choice = { ...choice, ...patch };
+    updatePickers();
+    try {
+      const prev = (await chrome.storage.local.get(PREFS_KEY))[PREFS_KEY];
+      const next = { ...(prev && typeof prev === 'object' ? prev : {}) };
+      // The whole current choice, so two quick picks (model, then effort) can't undo each other.
+      next.cardsModel = choice.model;
+      next.cardsEffort = choice.effort;
+      await chrome.storage.local.set({ [PREFS_KEY]: next });
+    } catch { /* extension reloaded: the next pass after a refresh uses the saved choice */ }
+  }
+  function updatePickers() { for (const m of mounts) m.picker?.update(); }
+
+  // Same placement as the Claude tab's menus (sync/assist-dock.js placeMenu): position: fixed just
+  // under the trigger, opening to the right, kept inside the panel, corrected for a transformed
+  // ancestor; a short window makes the menu scroll inside.
+  const EDGE = 6;
+  function placeMenu(menu, trigger) {
+    Object.assign(menu.style, { position: 'fixed', left: '0px', top: '0px', right: 'auto', maxWidth: '', minWidth: '', maxHeight: '', overflowY: '' });
+    const host = menu.getRootNode?.()?.host;
+    if (!host?.getBoundingClientRect || !trigger?.getBoundingClientRect) return;
+    const origin = menu.getBoundingClientRect();
+    const transformed = Math.abs(origin.left) > 0.5 || Math.abs(origin.top) > 0.5;
+    const panel = host.getBoundingClientRect();
+    const left = Math.max(0, panel.left) + EDGE;
+    const right = Math.min(innerWidth, panel.right) - EDGE;
+    const room = right - left;
+    if (room > 0) { menu.style.maxWidth = `${Math.min(300, room)}px`; menu.style.minWidth = `${Math.min(230, room)}px`; }
+    const t = trigger.getBoundingClientRect();
+    const r = menu.getBoundingClientRect();
+    const x = Math.max(left, Math.min(t.left, right - r.width));
+    const y = t.bottom + 6;
+    const bottom = (transformed ? Math.min(innerHeight, panel.bottom) : innerHeight) - EDGE;
+    if (r.height > bottom - y) { menu.style.maxHeight = `${Math.max(140, Math.floor(bottom - y))}px`; menu.style.overflowY = 'auto'; }
+    menu.style.left = `${Math.round(x - origin.left)}px`;
+    menu.style.top = `${Math.round(y - origin.top)}px`;
+  }
+
+  const chev = () => {
+    const s = document.createElementNS?.('http://www.w3.org/2000/svg', 'svg') || el('span');
+    s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('fill', 'none'); s.setAttribute('stroke', 'currentColor');
+    s.setAttribute('stroke-width', '2.2'); s.setAttribute('stroke-linecap', 'round'); s.setAttribute('aria-hidden', 'true');
+    s.innerHTML = '<path d="m6 9 6 6 6-6"/>'; // static markup only
+    s.setAttribute('class', 'chev');
+    return s;
+  };
+
+  // "✳ Haiku 5.5 ▾" in a row above the cards; opens a menu of models and effort.
+  function mountPicker(root) {
+    const bar = el('div', 'bar');
+    const label = el('span', 'label', 'Cards model');
+    const pick = btn('chip pick');
+    const spark = el('span', 'spark', '✳');
+    spark.setAttribute('aria-hidden', 'true');
+    const name = el('b');
+    pick.append(spark, name, chev());
+    const menu = el('div', 'menu');
+    menu.hidden = true;
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('aria-label', 'Cards model and effort');
+    const modelOpts = MODELS.map((m) => {
+      const b = btn('opt');
+      b.setAttribute('role', 'menuitemradio');
+      b.dataset.model = m.id;
+      const tick = el('span', 'tick', '✓');
+      tick.setAttribute('aria-hidden', 'true');
+      b.append(el('b', '', m.name), tick, el('small', '', m.hint));
+      b.addEventListener('click', () => saveChoice({ model: m.id }));
+      return b;
+    });
+    const seg = el('div', 'seg');
+    seg.setAttribute('role', 'radiogroup');
+    seg.setAttribute('aria-label', 'Effort');
+    const effortOpts = EFFORTS.map((e) => {
+      const b = btn('', e.name);
+      b.setAttribute('role', 'radio');
+      b.dataset.effort = e.id;
+      b.addEventListener('click', () => saveChoice({ effort: e.id }));
+      seg.append(b);
+      return b;
+    });
+    menu.append(
+      el('h3', '', 'Model'), ...modelOpts, el('div', 'sep'),
+      el('h3', '', 'Effort'), seg,
+      el('p', '', 'Cards are written in the background about every 5 seconds. Higher effort reads the call more deeply: slower and costs more. The next pass uses your choice. Separate from the Claude tab\'s model.'),
+    );
+    const wrap = el('div', 'menuwrap');
+    pick.setAttribute('aria-haspopup', 'true');
+    pick.setAttribute('aria-expanded', 'false');
+    const setOpen = (open) => {
+      menu.hidden = !open;
+      pick.setAttribute('aria-expanded', String(open));
+      if (open) {
+        placeMenu(menu, pick);
+        (modelOpts.find((b) => b.dataset.model === choice.model) || modelOpts[0]).focus?.();
+      }
+    };
+    const follow = () => { if (!menu.hidden && pick.isConnected) placeMenu(menu, pick); };
+    globalThis.addEventListener?.('resize', follow);
+    document.addEventListener('scroll', follow, true);
+    pick.addEventListener('click', () => setOpen(menu.hidden));
+    wrap.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !menu.hidden) { e.stopPropagation(); setOpen(false); pick.focus?.(); }
+    });
+    document.addEventListener('pointerdown', (e) => {
+      if (!menu.hidden && !e.composedPath?.().includes(wrap)) setOpen(false);
+    }, true);
+    wrap.append(pick, menu);
+    bar.append(label, wrap);
+    root.append(bar);
+    const update = () => {
+      name.textContent = modelName(choice.model);
+      pick.title = `Cards model: ${modelName(choice.model)} · ${effortName(choice.effort)} effort. Click to change.`;
+      for (const b of modelOpts) b.setAttribute('aria-checked', String(b.dataset.model === choice.model));
+      for (const b of effortOpts) b.setAttribute('aria-checked', String(b.dataset.effort === choice.effort));
+    };
+    update();
+    return { update, setOpen };
+  }
+
   // ---- mounting into the panel's placeholders ----
   function mount(host, kind) {
     if (host.shadowRoot || host.dataset.meetmemoMounted) return false;
@@ -346,7 +525,7 @@
     const style = el('style');
     style.textContent = CSS;
     root.append(style);
-    mounts.add({ host, kind, root });
+    mounts.add({ host, kind, root, picker: kind === 'list' ? mountPicker(root) : null });
     return true;
   }
 
@@ -366,6 +545,11 @@
   const schedule = () => { if (!scanTimer) scanTimer = setTimeout(scan, 120); };
 
   function start() {
+    // The Cards model choice; Settings or another tab changing it updates the picker here.
+    try {
+      chrome.storage.local.get(PREFS_KEY).then((r) => { readChoice(r[PREFS_KEY]); updatePickers(); }, () => {});
+      chrome.storage.onChanged?.addListener((c, area) => { if (area === 'local' && PREFS_KEY in c) { readChoice(c[PREFS_KEY].newValue); updatePickers(); } });
+    } catch { /* extension reloaded */ }
     new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
     schedule();
     // Meet changes meetings without a page load: follow the URL.

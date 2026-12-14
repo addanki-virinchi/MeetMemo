@@ -264,7 +264,10 @@ async function meetingText(m, uid) {
   // Version 3 cards saved with the meeting; a meeting without cards (or an older server) has none.
   let cards = [];
   try { cards = (await api.listCards?.(m.id, { expectUid: uid }))?.all || []; } catch { cards = []; }
-  return { text: F.transcriptText(m, items, { note }) + F.cardsText(cards, items), complete };
+  // Every Claude-tab answer and Ask question with its answer (F22); an older server has none.
+  let claude = [];
+  try { claude = (await api.getClaudeLog?.(m.id, { expectUid: uid }))?.entries || []; } catch { claude = []; }
+  return { text: F.transcriptText(m, items, { note }) + F.claudeText(claude, items) + F.cardsText(cards, items), complete };
 }
 
 async function downloadMeeting(item, button) {

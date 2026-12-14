@@ -15,7 +15,7 @@ import {
   RECAP_OUTPUT, UPWORK_RECAP_OUTPUT, isUpwork, buildRecapRequest, fromModel, recapEditSchema, cleanEdit,
 } from '../ai/recap.js';
 import { createLiveRouter } from './aiLiveRouter.js';
-import { createAssistRouter } from './aiAssistRouter.js';
+import { createAssistRouter, ASSIST_LOG } from './aiAssistRouter.js';
 import { createCardsRouter } from './aiCardsRouter.js';
 import { createScreenRouter } from './aiScreenRouter.js';
 import { createSegmentCache, meetingDocs, meetingScreens, screenBlock, CONTEXT_PRIORITY } from '../ai/context.js';
@@ -218,6 +218,43 @@ export function createAiRouter({
     });
   }));
 
+  // The meeting's Claude interaction history (F22), oldest first, for the export and for reviewing
+  // answer quality: every Claude-tab button answer (aiAssist) and every question asked with its
+  // answer (Ask me anything in the call, Ask Meet Memo on the transcript page). Citations stay as
+  // [[cite:N]] with their segment ids, so the reader can show times.
+  router.get('/claude-log', asyncHandler(async (req, res) => {
+    const { ref } = await ownedMeeting(req);
+    const [assistSnap, threadSnap] = await Promise.all([
+      ref.collection(ASSIST_LOG).orderBy('at').limit(2000).get(),
+      ref.collection('aiThreads').get(),
+    ]);
+    const entries = assistSnap.docs.map((d) => {
+      const a = d.data();
+      return {
+        kind: a.action, at: a.at ?? null, model: a.model || null, effort: a.effort || null, text: a.text || '',
+        ...(a.question !== undefined ? { question: a.question, found: a.found !== false } : {}),
+        ...(a.why ? { why: a.why } : {}),
+        ...(a.nextStep ? { nextStep: a.nextStep } : {}),
+      };
+    });
+    const threads = await Promise.all(threadSnap.docs.map(async (t) => ({ id: t.id, data: t.data(), messages: await messagesOf(t.ref) })));
+    for (const t of threads) {
+      t.messages.forEach((q, i) => {
+        if (q.role !== 'user') return;
+        const a = t.messages[i + 1]?.role === 'assistant' ? t.messages[i + 1] : null;
+        entries.push({
+          // null: saved before threads recorded where they were asked.
+          kind: 'ask', source: t.data.source || null, threadId: t.id,
+          at: q.seq ?? toMillis(q.createdAt), model: t.data.model || null,
+          question: q.text || '', images: q.images || 0,
+          text: a?.text || '', citations: a?.citations || [], status: a ? a.status || 'complete' : 'no_answer',
+        });
+      });
+    }
+    entries.sort((x, y) => (x.at ?? 0) - (y.at ?? 0));
+    res.json({ entries });
+  }));
+
   router.delete('/threads/:threadId', asyncHandler(async (req, res) => {
     const { ref } = await ownedMeeting(req);
     const thread = await threadOf(ref, req.params.threadId);
@@ -283,6 +320,8 @@ export function createAiRouter({
       threadRef = meetingRef.collection('aiThreads').doc();
       batch.set(threadRef, {
         feature: 'qa', title: question.slice(0, 80), model: body.model || model,
+        // 'meeting': asked in the panel during the call ("Ask me anything"); else the transcript page.
+        source: body.context === 'meeting' ? 'meeting' : 'transcript',
         createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
       });
     } else {

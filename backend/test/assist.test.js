@@ -289,6 +289,42 @@ test('ASSIST-03: ownership, validation and failure mapping', async () => {
   assert.equal(slow.body.error, 'ai_timeout');
 });
 
+test('AI-LOG-01: every Claude-tab answer is saved with the meeting; the history merges Ask questions in time order; owner only; deleted with the meeting', async () => {
+  const id = await meeting('L1');
+  script = { parsed: { found: true, question: 'Is the data kept in the EU?', text: 'Yes, in Frankfurt.' } };
+  assert.equal((await call('L1', 'POST', `/v1/meetings/${id}/ai/assist`, { action: 'answer', model: 'claude-sonnet-5-5', effort: 'high' })).status, 200);
+  script = { parsed: { text: 'Who signs off on the budget?', why: 'Budget owner unknown.', covered: [] } };
+  assert.equal((await call('L1', 'POST', `/v1/meetings/${id}/ai/assist`, { action: 'next' })).status, 200);
+  script = { parsed: { text: 'Shall I send the proposal by Friday?', nextStep: 'Send a proposal' } };
+  assert.equal((await call('L1', 'POST', `/v1/meetings/${id}/ai/assist`, { action: 'close' })).status, 200);
+  script = { stopReason: 'refusal', parsed: null };
+  assert.equal((await call('L1', 'POST', `/v1/meetings/${id}/ai/assist`, { action: 'close' })).status, 422, 'a failed click saves nothing');
+
+  // An "Ask me anything" exchange from the call, saved by /ai/ask (seeded here with its stored shape).
+  const thread = db.collection('meetings').doc(id).collection('aiThreads').doc('t1');
+  await thread.set({ feature: 'qa', title: 'Price?', model: 'claude-opus-5-5', source: 'meeting' });
+  await thread.collection('messages').doc('q1').set({ role: 'user', text: 'What price did they mention?', seq: 1, images: 1 });
+  await thread.collection('messages').doc('a1').set({ role: 'assistant', text: 'They said 1,200 EUR [[cite:0]].', citations: ['m2_s1'], status: 'complete', seq: 2 });
+
+  const log = await call('L1', 'GET', `/v1/meetings/${id}/ai/claude-log`);
+  assert.equal(log.status, 200);
+  const e = log.body.entries;
+  assert.deepEqual(e.map((x) => x.kind), ['ask', 'answer', 'next', 'close'], 'oldest first');
+  assert.deepEqual(e[0], { kind: 'ask', source: 'meeting', threadId: 't1', at: 1, model: 'claude-opus-5-5', question: 'What price did they mention?', images: 1, text: 'They said 1,200 EUR [[cite:0]].', citations: ['m2_s1'], status: 'complete' });
+  assert.equal(e[1].question, 'Is the data kept in the EU?');
+  assert.equal(e[1].text, 'Yes, in Frankfurt.');
+  assert.equal(e[1].found, true);
+  assert.equal(e[1].model, 'claude-sonnet-5-5');
+  assert.equal(e[1].effort, 'high');
+  assert.equal(e[2].why, 'Budget owner unknown.');
+  assert.equal(e[3].nextStep, 'Send a proposal');
+  assert.ok(e.slice(1).every((x) => typeof x.at === 'number'));
+
+  assert.equal((await call('X1', 'GET', `/v1/meetings/${id}/ai/claude-log`)).status, 404, 'another account gets 404');
+  assert.equal((await call('L1', 'DELETE', `/v1/meetings/${id}`)).status, 204);
+  assert.equal((await db.collection('meetings').doc(id).collection('aiAssist').get()).size, 0, 'removed with the meeting');
+});
+
 test('ASSIST-04: helpers bound documents and transcript and neutralize closing tags', () => {
   const big = buildDocsBlock([
     { name: 'a', text: 'x'.repeat(MAX_DOCS_CHARS - 10) },
