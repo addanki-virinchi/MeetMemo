@@ -1,0 +1,88 @@
+# Tests every push to main, then packages the extension. Render deploys the backend only when these
+# checks pass (render.yaml: autoDeployTrigger: checksPass). No secrets are needed.
+# Don't add a `paths:` filter: a commit with no checks is never deployed by Render.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  extension:
+    name: Extension tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+      # One test file at a time: some tests use real timers and fail at random when run in parallel.
+      - run: npm test -- --test-concurrency=1
+
+  backend:
+    name: Backend tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run check:secrets
+
+  package:
+    name: Package extension
+    needs: [extension, backend]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      # Everything in the repo except development files. An exclude list, so a new extension file
+      # is included without editing this workflow.
+      - name: Collect extension files
+        run: |
+          mkdir dist
+          git archive HEAD -- . \
+            ':(exclude).github' ':(exclude).gitattributes' ':(exclude).gitignore' \
+            ':(exclude)backend' ':(exclude)tests' ':(exclude)scripts' ':(exclude)docs' \
+            ':(exclude)_metadata' ':(exclude)*.md' ':(exclude)package.json' \
+            ':(exclude)render.yaml' ':(exclude)MeetMemo Claude Mode Interface.png' \
+            | tar -x -C dist
+      - name: Check every file the manifest names is packaged
+        run: |
+          node -e '
+          const fs = require("fs");
+          const m = JSON.parse(fs.readFileSync("dist/manifest.json", "utf8"));
+          const files = [
+            m.background.service_worker, m.action.default_popup, m.options_page,
+            ...Object.values(m.icons),
+            ...m.content_scripts.flatMap((c) => [...(c.js || []), ...(c.css || [])]),
+            ...m.declarative_net_request.rule_resources.map((r) => r.path),
+          ];
+          const missing = files.filter((f) => !fs.existsSync("dist/" + f));
+          if (missing.length) { console.error("Missing from the package:", missing); process.exit(1); }
+          console.log(files.length + " manifest files present");
+          '
+      - uses: actions/upload-artifact@v7
+        with:
+          name: meetmemo-extension-${{ github.sha }}
+          path: dist
+          if-no-files-found: error
+          retention-days: 30

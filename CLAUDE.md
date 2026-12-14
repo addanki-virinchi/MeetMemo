@@ -295,6 +295,12 @@ Each entry gives what the feature does, where it lives, what must keep working, 
 - Must keep: never send a screenshot without the user's Send; one capture path (the original background message); the panel is always shown again.
 - Tests: `SCREENSHOT-01` (runs the dock's screenshot code: original message, panel hidden then shown, attach only, permission/failure notes, 4-picture limit), `SCREENSHOT-02` (wiring, background handler, no second capture path), `V2-EXT-05`.
 
+### F21. GitHub Actions CI and gated deploy (2026-12-14)
+- What: every push to `main` runs the extension tests (one file at a time, `--test-concurrency=1`), the backend tests and `check:secrets`, then uploads the extension as the artifact `meetmemo-extension-<sha>`. Render deploys the backend only after those checks pass.
+- Where: `.github/workflows/ci.yml`, `render.yaml` (`autoDeployTrigger: checksPass`), `docs/GITHUB_ACTIONS_SETUP.md` (setup steps written for a browser agent).
+- Must keep: no `paths:` filter (Render never deploys a commit with no checks). The package is "everything except development files": add a new dev-only file or folder to the exclude list. No branch protection (commits go straight to `main`). No secrets in the workflow.
+- Tests: none automated; check the Actions run after a push.
+
 ---
 
 ## 3. Invariants (do not break)
@@ -345,6 +351,7 @@ The real panel in a live meeting, and replay runs against the real Claude API, c
 ---
 
 ## 5. Change log
+- 2026-12-14: GitHub Actions CI, extension packaging and deploy-after-checks on Render (F21).
 - 2026-12-11: The Screenshot button now reuses the original panel screenshot capture (bundled background `MeetMemo.get-current-tab-screenshot`, `<all_urls>` permission flow) instead of a new capture in `screen-worker.js`, which was removed; the picture still only attaches to Ask me anything (F20).
 - 2026-12-11: Cards start on business intent and a Screenshot button (F14, F20).
   - Cards no longer wait for 3 substantive client lines: the first business question, concern or need opens them (local check + the answer pass's `business_intent`). Greetings and small talk alone still do not, and repeated passes on unchanged lines are skipped while the gate is closed too.
