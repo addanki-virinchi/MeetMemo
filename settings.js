@@ -73,6 +73,14 @@ async function initPreferences() {
     await F.setPrefs({ screenCapture: e.target.checked });
     flash(e.target.checked ? 'Saved. Claude will read the shared screen while a meeting tab is on screen.' : 'Saved. Claude no longer reads the shared screen.');
   });
+  // How often (seconds); the panel picks a change up at once (sync/assist-dock.js screenInterval).
+  const screenSecs = ['3', '5', '10', '15', '30', '60'];
+  const defaultSec = String(Math.round((Number(self.MEETMEMO_CONFIG?.screenIntervalMs) || 3000) / 1000));
+  $('screen-interval').value = screenSecs.includes(String(prefs.screenIntervalSec)) ? String(prefs.screenIntervalSec) : (screenSecs.includes(defaultSec) ? defaultSec : '3');
+  $('screen-interval').addEventListener('change', async (e) => {
+    await F.setPrefs({ screenIntervalSec: Number(e.target.value) });
+    flash(`Saved. The shared screen will be checked every ${e.target.value} seconds while reading is on.`);
+  });
 
   const support = $('translator-support');
   if (!self.Translator) {

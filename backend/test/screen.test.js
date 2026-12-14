@@ -341,3 +341,47 @@ test('CACHE-01: document lists are cached per user and dropped on every change; 
   assert.equal(s.kinds.screen.hitRate, 0.5);
   assert.ok(Number.isFinite(s.since));
 });
+
+test('SCREEN-06: charts, screen state and presenter focus are read, stored, merged and given to Claude', async () => {
+  // The prompt asks for them, and the structured output requires them.
+  const sr = buildScreenRequest({ model: 'm', mediaType: 'image/png', data: 'abcd' });
+  assert.match(sr.system[0].text, /Read charts as charts/);
+  assert.match(sr.messages[0].content[1].text, /- charts: /);
+  assert.match(sr.messages[0].content[1].text, /- ui: /);
+  assert.match(sr.messages[0].content[1].text, /- focus: /);
+
+  const id = await meeting('S6');
+  const post = (seed, phash) => call('S6', 'POST', `/v1/meetings/${id}/ai/screen`, { image: img(seed), mediaType: 'image/jpeg', phash });
+  const chart = { type: 'line', title: 'Weekly signups', measures: 'Signups per week, Jan to Jun 2026', trend: 'Rising from 120 to 410, dip in April' };
+  screenOut = {
+    ...slide('Growth dashboard', ['Signups up 3x since January'], [{ label: 'Signups (Jun)', value: '410' }]),
+    kind: 'dashboard',
+    charts: [chart, { type: 'pie', title: '', measures: '', trend: '' }],
+    ui: 'Looker dashboard, Overview tab, date range Jan to Jun 2026, segment: EU',
+    focus: 'The cursor is on the April dip',
+  };
+  let r = await post('g1', hash(0));
+  assert.equal(r.body.status, 'added');
+  assert.deepEqual(r.body.observation.charts, [chart], 'an empty chart entry is dropped');
+  assert.match(r.body.observation.ui, /Overview tab/);
+  assert.match(r.body.observation.focus, /April dip/);
+
+  // The same dashboard a bit later: merged; the newest screen state and focus win.
+  clock += 10_000;
+  screenOut = { ...screenOut, charts: [chart], ui: 'Looker dashboard, Overview tab, segment: US', focus: '' };
+  r = await post('g2', hash(120));
+  assert.equal(r.body.status, 'merged');
+  assert.match(r.body.observation.ui, /segment: US/);
+  assert.match(r.body.observation.focus, /April dip/, 'an empty focus keeps the previous one');
+  assert.equal(r.body.observation.charts.length, 1);
+
+  const block = screenBlock((await call('S6', 'GET', `/v1/meetings/${id}/ai/screen`)).body.observations, { timeZone: 'UTC', latestTs: clock });
+  assert.match(block, /Charts:\n- line "Weekly signups" Signups per week, Jan to Jun 2026\. Trend: Rising from 120 to 410, dip in April/);
+  assert.match(block, /Screen state: Looker dashboard, Overview tab, segment: US/);
+  assert.match(block, /Presenter focus: The cursor is on the April dip/);
+
+  // Older observations (and older model output) without the new fields still work.
+  const old = observationOf({ shared_content: true, kind: 'slides', title: 't', summary: 's', facts: [], numbers: [], text: '' });
+  assert.deepEqual([old.charts, old.ui, old.focus], [[], '', '']);
+  assert.doesNotMatch(screenBlock([{ id: 'x', kind: 'slides', title: 't', summary: 's', firstSeenAt: clock, lastSeenAt: clock }], { latestTs: clock }), /Charts:|Screen state:|Presenter focus:/);
+});

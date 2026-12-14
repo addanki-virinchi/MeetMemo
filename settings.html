@@ -147,6 +147,20 @@
         </div>
         <input type="checkbox" id="screen-capture">
       </div>
+      <div class="setting-row">
+        <div>
+          <label class="label" for="screen-interval">Check the screen every</label>
+          <div class="hint">How often the meeting tab is checked while “Read the shared screen” is on. Shorter catches quick slide changes; longer sends fewer pictures. Claude reads at most one changed picture every 6 seconds per meeting. Default: 3 seconds.</div>
+        </div>
+        <select class="input" id="screen-interval">
+          <option value="3">3 seconds</option>
+          <option value="5">5 seconds</option>
+          <option value="10">10 seconds</option>
+          <option value="15">15 seconds</option>
+          <option value="30">30 seconds</option>
+          <option value="60">60 seconds</option>
+        </select>
+      </div>
     </section>
 
     <section class="card settings-section" aria-labelledby="h-data">

@@ -137,6 +137,26 @@ test('SCREEN-EXT-05: wiring: worker loaded, 3 s cadence, switch in Settings and 
   assert.match(css, /\.mm-composer \.mm-attach-host \{[^}]*pointer-events: none/);
 });
 
+test('SCREEN-EXT-06: the check interval is the user choice in Settings, applied without a reload', () => {
+  const dock = read('sync/assist-dock.js');
+  const src = dock.match(/const SCREEN_INTERVALS = \[[^\]]*\];/)[0] + dock.match(/function screenInterval\(p\) \{[\s\S]*?\n  \}/)[0];
+  const make = (cfg) => new Function('self', `${src}; return screenInterval;`)({ MEETMEMO_CONFIG: cfg });
+  const pick = make({ screenIntervalMs: 3000 });
+  assert.equal(pick({ screenIntervalSec: 10 }), 10_000);
+  assert.equal(pick({ screenIntervalSec: 60 }), 60_000);
+  assert.equal(pick({ screenIntervalSec: 7 }), 3000, 'only the offered values');
+  assert.equal(pick({ screenIntervalSec: '0.1' }), 3000);
+  assert.equal(pick(null), 3000, 'no choice: the build default');
+  assert.equal(make({ screenIntervalMs: 100 })(null), 1000, 'never faster than 1 s');
+  // A changed interval restarts the loop while reading is on.
+  assert.match(dock, /else if \(screenOn && screenEveryMs !== wasEvery\) screenLoop\(\);/);
+  assert.match(dock, /const every = screenEveryMs \|\| screenInterval\(null\);/);
+  // Settings offers the same values and saves seconds.
+  const html = read('settings.html');
+  for (const v of [3, 5, 10, 15, 30, 60]) assert.match(html, new RegExp(`<option value="${v}">${v} seconds</option>`));
+  assert.match(read('settings.js'), /F\.setPrefs\(\{ screenIntervalSec: Number\(e\.target\.value\) \}\)/);
+});
+
 function sseResponse(chunks) {
   const enc = new TextEncoder();
   const body = new ReadableStream({ start(c) { for (const s of chunks) c.enqueue(enc.encode(s)); c.close(); } });

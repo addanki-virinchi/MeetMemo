@@ -361,13 +361,16 @@
   let screenStatus = null; // { status, title, at } from the worker
   let screenPort = null;
   let screenTimer = null;
+  let screenEveryMs = 0; // meetmemo_prefs.screenIntervalSec (Settings), else MEETMEMO_CONFIG.screenIntervalMs
   let choice = { model: DEFAULT_MODEL, effort: DEFAULT_EFFORT };
 
   function readChoice(prefs) {
     const p = prefs && typeof prefs === 'object' ? prefs : {};
     const wasOn = screenOn;
     screenOn = p.screenCapture === true;
-    if (screenOn !== wasOn) { screenStatus = null; screenLoop(); }
+    const wasEvery = screenEveryMs;
+    screenEveryMs = screenInterval(p);
+    if (screenOn !== wasOn) { screenStatus = null; screenLoop(); } else if (screenOn && screenEveryMs !== wasEvery) screenLoop();
     choice = {
       model: MODELS.some((m) => m.id === p.aiModel) ? p.aiModel : DEFAULT_MODEL,
       effort: EFFORTS.some((e) => e.id === p.aiEffort) ? p.aiEffort : DEFAULT_EFFORT,
@@ -1189,6 +1192,15 @@
     return screenPort;
   }
 
+  // How often the screen is checked: the user's choice in Settings (seconds, one of SCREEN_INTERVALS),
+  // else the build default. Never faster than 1 s.
+  const SCREEN_INTERVALS = [3, 5, 10, 15, 30, 60];
+  function screenInterval(p) {
+    const sec = Number(p?.screenIntervalSec);
+    if (SCREEN_INTERVALS.includes(sec)) return sec * 1000;
+    return Math.max(1000, Number(self.MEETMEMO_CONFIG?.screenIntervalMs) || 3000);
+  }
+
   // One tick every screenIntervalMs while the switch is on, the tab is visible, a meeting is
   // detected and capture is not paused. Cheap: one message; the worker does the work.
   function screenLoop() {
@@ -1198,7 +1210,7 @@
       if (screenPort) { try { screenPort.disconnect(); } catch { /* gone */ } screenPort = null; }
       return;
     }
-    const every = Math.max(1000, Number(self.MEETMEMO_CONFIG?.screenIntervalMs) || 3000);
+    const every = screenEveryMs || screenInterval(null);
     screenTimer = setInterval(() => {
       if (document.hidden || self.MEETMEMO_SYNC?.isPaused?.()) return;
       const meeting = self.MEETMEMO_SYNC?.currentMeeting?.();

@@ -241,11 +241,15 @@ export function screenBlock(list, { timeZone = 'UTC', latestTs = Date.now(), max
     const seen = `${clockOf(o.firstSeenAt, timeZone)}–${clockOf(o.lastSeenAt || o.firstSeenAt, timeZone)}`;
     const facts = (o.facts || []).slice(0, 12).map((f) => `- ${one(f, 300)}`);
     const numbers = (o.numbers || []).slice(0, 20).map((n) => `${one(n.label, 80)}: ${one(n.value, 60)}`);
+    const charts = (o.charts || []).slice(0, 4).map((c) => `- ${[one(c.type, 40), c.title ? `"${one(c.title, 150)}"` : '', one(c.measures, 300)].filter(Boolean).join(' ')}${c.trend ? `. Trend: ${one(c.trend, 400)}` : ''}`);
     return [
       `<screen seen="${seen}" kind="${one(o.kind, 20)}"${o.title ? ` title="${one(o.title, 120).replace(/"/g, "'")}"` : ''}${current ? ' current="true"' : ''}>`,
       one(o.summary, 600),
       ...(facts.length ? ['Facts:', ...facts] : []),
       ...(numbers.length ? [`Numbers: ${numbers.join('; ')}`] : []),
+      ...(charts.length ? ['Charts:', ...charts] : []),
+      ...(o.ui ? [`Screen state: ${one(o.ui, 400)}`] : []),
+      ...(o.focus ? [`Presenter focus: ${one(o.focus, 400)}`] : []),
       ...(o.text ? [`Visible text: ${one(o.text, 1200)}`] : []),
       '</screen>',
     ].join('\n');

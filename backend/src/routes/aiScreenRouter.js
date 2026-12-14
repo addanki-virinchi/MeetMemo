@@ -30,8 +30,8 @@ import {
 //   DELETE /   forgets every observation of the meeting (the user switched it off, or wants them gone)
 //
 // Storage (deleted with the meeting; never the image):
-//   meetings/{id}/aiScreens/{obsId}      { kind, title, summary, facts, numbers, text, firstSeenAt,
-//                                          lastSeenAt, seen, sha }
+//   meetings/{id}/aiScreens/{obsId}      { kind, title, summary, facts, numbers, text, charts, ui, focus,
+//                                          firstSeenAt, lastSeenAt, seen, sha }
 //   meetings/{id}/aiScreensMeta/state    { recentShas, lastPhash, lastAnalyzedAt, stats }
 
 export const MAX_SCREENS = 40; // per meeting; the oldest go first
@@ -150,6 +150,10 @@ export function createScreenRouter({
           ...last,
           ...(obs.facts.length >= (last.facts || []).length ? { facts: obs.facts } : {}),
           ...(obs.numbers.length >= (last.numbers || []).length ? { numbers: obs.numbers } : {}),
+          ...(obs.charts.length >= (last.charts || []).length ? { charts: obs.charts } : {}),
+          // UI state and focus describe this moment: the newest reading wins when it has one.
+          ...(obs.ui ? { ui: obs.ui } : {}),
+          ...(obs.focus ? { focus: obs.focus } : {}),
           lastSeenAt: Math.max(last.lastSeenAt || 0, at),
           seen: (last.seen || 1) + 1,
         };
