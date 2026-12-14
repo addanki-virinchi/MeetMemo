@@ -63,7 +63,8 @@ test('SCREEN-EXT-03: changed frames are sent once; unchanged frames never leave 
   assert.equal(r.status, 'added');
   assert.equal(r.title, 'Pricing');
   assert.equal(s.log.posts.length, 1);
-  assert.equal(s.log.posts[0].url, 'http://api.test/v1/meetings/m1/ai/screen');
+  // The local time zone rides along as a query (Drive folder and file names, F23); older servers ignore it.
+  assert.equal(s.log.posts[0].url, `http://api.test/v1/meetings/m1/ai/screen?tz=${encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone)}`);
   assert.deepEqual(Object.keys(s.log.posts[0].body).sort(), ['at', 'image', 'mediaType', 'phash']);
   r = await s.engine.tick(7, { meeting }); // 3 bits changed: the same picture
   assert.equal(r.status, 'same');

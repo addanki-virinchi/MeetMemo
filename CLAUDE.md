@@ -254,7 +254,7 @@ Each entry gives what the feature does, where it lives, what must keep working, 
   - Only the meeting tab is captured, and only when it is the active tab of a window that is not minimised, the page is visible and capture is not paused (`MEETMEMO_SYNC.isPaused`).
   - The tab is checked again after the capture; if the user switched away, the frame is dropped.
   - Unchanged frames (dHash distance ≤ `screenChangeBits` = 20 of 256) never leave the browser.
-  - The server never stores the image, only the observation and a 16-character hash prefix.
+  - Firestore never stores the image, only the observation and a 16-character hash prefix. Since 2026-12-14 the image of each **added** reading is also uploaded to the company Google Drive when the server has it set up (F23); nothing else keeps it.
   - A frame with only video tiles (`shared_content: false`) stores nothing. Faces, names on tiles and the MeetMemo panel are ignored by `SCREEN_SYSTEM`.
   - Capturing uses `chrome.tabs.captureVisibleTab`; if Chrome refuses (no permission for this tab), the status asks the user to click the toolbar icon once (grants `activeTab`) and the worker backs off for 30 s. No new manifest permission was added.
 - Server (`routes/aiScreenRouter.js`, `ai/screen.js`, `ai/context.js`):
@@ -272,7 +272,7 @@ Each entry gives what the feature does, where it lives, what must keep working, 
 - Cards: `screensMark` (newest observation id + `lastSeenAt`) is stored as `screenMark`; a new reading counts as news for the "no change, no call" check (F14). The screen block goes after the cached blocks, so the 2 cache breakpoints are unchanged.
 - Claude tab: `ASSIST_SYSTEM` B2 lists `<screen_observations>` (never say it came from a screenshot).
 - Extension: `sync/screen-worker.js` (`createScreenEngine`, pure `dhash`/`hamming`, `encodeFrame` with OffscreenCanvas: 17×16 grey dHash plus a ≤ 1280 px JPEG 0.8), loaded by `service-worker.js` after `cards-worker.js`. `sync/assist-dock.js` sends the ticks (`screenLoop`) and shows the state under the menu switch; the "This Meeting" label gets a green dot while it is on. One frame per tab is in flight at a time; extra ticks are dropped; errors back off 15 s (60 s on `ai_rate_limited`); an older server (`route_not_found`) is not asked again in that tab.
-- Must keep: off unless explicitly `true`; never capture a tab other than the meeting tab; never store images; nothing in the caption path waits on it (invariant 11).
+- Must keep: off unless explicitly `true`; never capture a tab other than the meeting tab; images are kept only in the company Drive (F23), never in Firestore or logs; nothing in the caption path waits on it (invariant 11).
 - Tests: `SCREEN-01..06` (backend; 06 charts/ui/focus), `SCREEN-EXT-01..06` (06 the interval choice). Capture itself needs the manual check below.
 
 ### F19. Caching and cache stats (2026-12-11)
@@ -305,6 +305,14 @@ Each entry gives what the feature does, where it lives, what must keep working, 
 - Must keep: the Cards picker never touches `aiModel`/`aiEffort` (invariant 13). The picker row's class names must not collide with the list's (`wrap`, `card`, `row`, `body`, `note`, `empty`, `count`).
 - Tests: backend `AI-LOG-01`; extension `AI-LOG-EXT-01`, `CARDS-PICK-01`, `CARDS-UI-02` (taps part).
 
+### F23. Company Google Drive for shared-screen screenshots (2026-12-14)
+- What: every user's new shared-screen readings (F18 `added`, so not `cached`, `similar`, `merged`, `throttled` or `none`) are uploaded as JPEGs to **one** Drive folder owned by the company account: `<GDRIVE_FOLDER_ID>/<User name> screenshots/<YYYY-MM-DD HHMM meeting title>/<HHMMSS kind title>.jpg`, description = the reading's summary. Times are in the user's time zone (`?tz=` from `sync/screen-worker.js`, a query so older servers ignore it; else UTC, marked "UTC"). The Screenshot button / Ask pictures are **not** uploaded.
+- How: `backend/src/drive/screenshots.js` (`createDriveUploader`, plain REST over fetch, no Google SDK). The server signs in **as the Drive's owner** with a refresh token (scope `drive`), because the folder is in a personal My Drive (a service account can't own files there). User and meeting folders are found by `appProperties` (`meetmemoUid`, `meetmemoMeeting`), not by name, and cached per process. Uploads run one at a time in the background; `upload()` never rejects; a 401 refreshes the token once; `invalid_grant` turns uploads off until restart with a log telling to rerun `drive:auth`.
+- Config (all four or it's off): `GDRIVE_CLIENT_ID`, `GDRIVE_CLIENT_SECRET` (secret), `GDRIVE_REFRESH_TOKEN` (secret), `GDRIVE_FOLDER_ID`, in Render (`render.yaml`, `sync: false`) and `backend/.env.*`. Status: `GET /v1/ai-stats` → `drive: {enabled, broken, uploaded, failed}`; healthz feature `screen-drive`.
+- Setup: a Google Cloud OAuth client of type **Desktop app** (the extension's Chrome-extension client can't give the server a refresh token), consent screen **In production** (a "Testing" app's refresh tokens expire after 7 days), then `cd backend && npm run drive:auth` signed in as the Drive's owner: prints the refresh token, checks the folder is writable, uploads and deletes a test file.
+- Must keep: the screen reply never waits for Drive; only the owner check passed requests upload; meeting delete does **not** delete Drive copies (they belong to the company folder). Settings and `privacy.html` tell users their screenshots go to the company Drive.
+- Tests: `DRIVE-01..03` (backend), `SCREEN-EXT-03` (`?tz`).
+
 ### F21. GitHub Actions CI and gated deploy (2026-12-14)
 - What: every push to `main` runs the extension tests (one file at a time, `--test-concurrency=1`), the backend tests and `check:secrets`, then uploads the extension as the artifact `meetmemo-extension-<sha>`. Render deploys the backend only after those checks pass.
 - Where: `.github/workflows/ci.yml`, `render.yaml` (`autoDeployTrigger: checksPass`), `docs/GITHUB_ACTIONS_SETUP.md` (setup steps written for a browser agent).
@@ -328,7 +336,7 @@ Each entry gives what the feature does, where it lives, what must keep working, 
 11. **Live transcription is never blocked or starved.** Nothing in the caption path (`sync/content.js`, the adapters, the panel list) waits on AI work, the network or a dock. Dock scans (`sync/*-dock.js` run on every page mutation, i.e. constantly in a meeting) must stay cheap. A refresh must never cancel work that is about to show new lines (F3 live view). A view that stops following must say so on screen (F15 "Back to live", F15 "Paused").
 12. **Same code, same behaviour everywhere**: no machine paths, no reliance on a shell's glob expansion or a Node version above the declared minimum (20), no un-committed files that the extension or tests need.
 13. **The two AI workflows stay independent** (F16): separate model and effort preferences, workers, ports and routes. A Cards change must not alter the Claude tab's model, effort or timing, and the reverse.
-14. **Screen reading is opt-in and narrow** (F18): off unless `screenCapture === true`; only the meeting tab, only while it is shown; unchanged frames stay in the browser; images (screen frames and Ask pictures) are never stored.
+14. **Screen reading is opt-in and narrow** (F18): off unless `screenCapture === true`; only the meeting tab, only while it is shown; unchanged frames stay in the browser; Ask pictures are never stored; screen frames are stored only as the company Drive copy of an added reading (F23), never in Firestore or logs.
 
 ---
 
@@ -341,9 +349,9 @@ npm run test:backend   # backend    (cd backend && npm test; run `npm install` t
 npm run test:all       # both
 ```
 
-Baseline: **extension 170 pass, backend 99 pass, 0 fail** (2026-12-14, screen interval choice and chart/UI/focus reading). Run the extension suite one file at a time (`npm test -- --test-concurrency=1`, as CI does) when timing tests flake. `PLATFORM-04` and `SYNC-01` use real timers and can time out once under a heavily loaded machine (for example during `test:all`); they pass on re-run. A new feature adds tests with a new id prefix and updates the counts here.
+Baseline: **extension 170 pass, backend 102 pass, 0 fail** (2026-12-14, company Drive for screenshots). Run the extension suite one file at a time (`npm test -- --test-concurrency=1`, as CI does) when timing tests flake. `PLATFORM-04` and `SYNC-01` use real timers and can time out once under a heavily loaded machine (for example during `test:all`); they pass on re-run. A new feature adds tests with a new id prefix and updates the counts here.
 
-Test id prefixes: `SYNC`, `PLATFORM`, `UPWORK`, `ROUTING`, `ROUTE`, `AUTH`, `GOOGLE`, `SHARE`, `VIEW`, `VIEW-LIVE`, `VIEW-AI`, `PAGES`, `PRIVACY`, `UI`, `PANEL-PAUSE`, `PANEL-FOLLOW`, `PANEL-PERF`, `SYNC-PERF`, `BUNDLE`, `EXPORT`, `FORMAT`, `BUGS`, `V2-ASK`, `V2-CALC`, `V2-PROMPT`, `V2-EXT`, `V2-RECAP`, `V2-MOD`, `MOD`, `AI-CLIENT`, `AI-ROUTE`, `ASSIST*`, `CTX`, `BEHAVIOUR*`, `LIVE*`, `CARDS*` (incl. `CARDS-INTERVAL`), `CONTEXT`, `DUAL`, `SCREEN`, `SCREEN-EXT`, `ASK-IMG`, `ASK-IMG-EXT`, `CACHE`, `SCREENSHOT`, `AI-LOG`, `AI-LOG-EXT`, `CARDS-PICK`.
+Test id prefixes: `SYNC`, `PLATFORM`, `UPWORK`, `ROUTING`, `ROUTE`, `AUTH`, `GOOGLE`, `SHARE`, `VIEW`, `VIEW-LIVE`, `VIEW-AI`, `PAGES`, `PRIVACY`, `UI`, `PANEL-PAUSE`, `PANEL-FOLLOW`, `PANEL-PERF`, `SYNC-PERF`, `BUNDLE`, `EXPORT`, `FORMAT`, `BUGS`, `V2-ASK`, `V2-CALC`, `V2-PROMPT`, `V2-EXT`, `V2-RECAP`, `V2-MOD`, `MOD`, `AI-CLIENT`, `AI-ROUTE`, `ASSIST*`, `CTX`, `BEHAVIOUR*`, `LIVE*`, `CARDS*` (incl. `CARDS-INTERVAL`), `CONTEXT`, `DUAL`, `SCREEN`, `SCREEN-EXT`, `ASK-IMG`, `ASK-IMG-EXT`, `CACHE`, `SCREENSHOT`, `AI-LOG`, `AI-LOG-EXT`, `CARDS-PICK`, `DRIVE`.
 
 ### Manual checks (not covered by automated tests)
 The real panel in a live meeting, and replay runs against the real Claude API, can't be tested here. Before pushing a change to the panel, capture, sync or AI, reload the extension (`chrome://extensions` → Reload), refresh the meeting tab, and on **each platform the change can affect (Meet, Zoom web, Teams, Upwork)** check:
@@ -361,7 +369,10 @@ The real panel in a live meeting, and replay runs against the real Claude API, c
 
 ---
 
+12. Company Drive (F23): with the four `GDRIVE_*` set in Render, turn on screen reading and have someone share two different slides. Within a minute the Drive folder has `<your name> screenshots/<date time meeting>/` with two JPEGs; `GET /v1/ai-stats` shows `drive.uploaded` ≥ 2 and `failed` 0. Video tiles alone add nothing.
+
 ## 5. Change log
+- 2026-12-14: Company Google Drive for screenshots (F23): each new shared-screen reading is uploaded to one company Drive folder, per user and per meeting, by the server signed in as the Drive's owner (`npm run drive:auth`). Settings and the privacy page say so.
 - 2026-12-14: Shared-screen reading (F18): the check interval is a Settings choice (3–60 s), and each reading now also captures charts (type, measures, trend), the screen's state (tab, filters, date range) and what the presenter points at, all passed to Cards, the Claude tab and Ask. Added `docs/GOOGLE_DRIVE_SETUP.md`, a step-by-step guide for a browser agent to create a private MeetMemo screenshots folder in Google Drive (MeetMemo itself does not upload to Drive).
 - 2026-12-14: AI interaction history and Cards model picker (F22). Every Claude-tab button answer is saved with the meeting; the meeting TXT has a Claude section (button answers and Ask questions with answers) and a Card taps part (card, question, what Claude wrote), each with its model. The Cards tab has its own model and effort picker, like the Claude tab's.
 - 2026-12-14: GitHub Actions CI, extension packaging and deploy-after-checks on Render (F21).

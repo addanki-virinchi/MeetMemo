@@ -34,6 +34,14 @@ services:
         sync: false
       - key: ANTHROPIC_API_KEY         # Claude answers + Ask Meet Memo. Secret; without it they report "not set up"
         sync: false
+      - key: GDRIVE_CLIENT_ID          # company screenshots Drive (F23); all four or none
+        sync: false
+      - key: GDRIVE_CLIENT_SECRET      # secret
+        sync: false
+      - key: GDRIVE_REFRESH_TOKEN      # secret, from `npm run drive:auth`
+        sync: false
+      - key: GDRIVE_FOLDER_ID          # the Drive folder that receives every user's screenshots
+        sync: false
       - key: AI_MODEL
         value: claude-haiku-5-5
       - key: AI_LIVE_MODEL             # live auto-answer model (Claude Haiku)

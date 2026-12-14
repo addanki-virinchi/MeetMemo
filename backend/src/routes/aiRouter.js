@@ -82,7 +82,7 @@ export function createAiRouter({
   liveModel = model, livePerWindow = 60, liveOptions = {},
   assistModel = model, assistPerWindow = 40, assistOptions = {},
   cardsModel = model, cardsPerWindow = 240, cardsOptions = {},
-  screenModel = model, screenPerWindow = 240, screenOptions = {},
+  screenModel = model, screenPerWindow = 240, screenOptions = {}, drive = null,
 }) {
   const router = Router({ mergeParams: true });
   // One cache of saved segments per process, shared by the Claude tab and the Cards passes
@@ -95,7 +95,7 @@ export function createAiRouter({
   // Version 3 Cards tab (aiCardsRouter.js): /v1/meetings/:id/ai/cards
   router.use('/cards', createCardsRouter({ db, FieldPath, anthropic, model: cardsModel, perWindow: cardsPerWindow, windowMs, now, segments, ...cardsOptions }));
   // Customer-screen intelligence (aiScreenRouter.js): /v1/meetings/:id/ai/screen
-  router.use('/screen', createScreenRouter({ db, anthropic, model: screenModel, perWindow: screenPerWindow, windowMs, now, ...screenOptions }));
+  router.use('/screen', createScreenRouter({ db, anthropic, model: screenModel, perWindow: screenPerWindow, windowMs, now, drive, ...screenOptions }));
   const meetings = db.collection('meetings');
   const feature = FEATURES.qa;
 

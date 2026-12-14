@@ -17,7 +17,8 @@ import {
 // Customer-screen intelligence (2026-12-11). Mounted at /v1/meetings/:id/ai/screen behind
 // requireAuth; every route checks meeting ownership first (404 otherwise).
 //
-//   POST /     { image (base64), mediaType, phash?, at? }: one changed frame of the meeting tab.
+//   POST /     { image (base64), mediaType, phash?, at? } (?tz=<IANA zone> for Drive names): one
+//              changed frame of the meeting tab.
 //              Answers { status, observation?, stats } where status is
 //                cached     the same image was read before (sha256): nothing to do
 //                similar    the picture hardly changed since the last reading (phash): nothing to do
@@ -28,6 +29,10 @@ import {
 //                added      a new observation
 //   GET /      { observations, stats } (newest last)
 //   DELETE /   forgets every observation of the meeting (the user switched it off, or wants them gone)
+//
+// Company Drive (F23): when the server has Drive set up (drive.enabled), each "added" reading's
+// image is also uploaded to the company Google Drive folder, in the background (drive/screenshots.js).
+// Nothing else keeps the image, and frames with nothing shared ("none") are never uploaded.
 //
 // Storage (deleted with the meeting; never the image):
 //   meetings/{id}/aiScreens/{obsId}      { kind, title, summary, facts, numbers, text, charts, ui, focus,
@@ -51,7 +56,7 @@ const STAT_KEYS = ['frames', 'cached', 'similar', 'busy', 'throttled', 'none', '
 const blankStats = () => Object.fromEntries(STAT_KEYS.map((k) => [k, 0]));
 
 export function createScreenRouter({
-  db, anthropic, model = 'claude-haiku-5-5', now = () => Date.now(),
+  db, anthropic, model = 'claude-haiku-5-5', now = () => Date.now(), drive = null,
   perWindow = 240, windowMs = 10 * 60_000, minGapMs = MIN_GAP_MS, timeoutMs = TIMEOUT_MS,
 }) {
   const router = Router({ mergeParams: true });
@@ -71,6 +76,7 @@ export function createScreenRouter({
     const ref = meetings.doc(req.params.id);
     const snap = await ref.get();
     if (!snap.exists || snap.data().ownerId !== req.user.uid) throw httpError(404, 'not_found', 'Meeting not found');
+    req.meeting = snap.data();
     return ref;
   }
 
@@ -173,6 +179,16 @@ export function createScreenRouter({
         await batch.commit();
       }
       invalidateScreens(db, ref.id);
+      if (drive?.enabled) {
+        // Background: the reply never waits for Drive, and upload() never rejects.
+        const m = req.meeting || {};
+        const started = m.createdAt?.toMillis?.() ?? (m.createdAt instanceof Date ? m.createdAt.getTime() : Number(m.createdAt) || at);
+        void drive.upload({
+          uid: req.user.uid, user: { name: req.user.name, email: req.user.email }, meetingId: ref.id,
+          meetingTitle: m.title, meetingStartedAt: started, at, timeZone: typeof req.query.tz === 'string' ? req.query.tz : null,
+          kind: obs.kind, title: obs.title, summary: obs.summary, image: body.image, mediaType: body.mediaType,
+        });
+      }
       return reply('added', { observation: { id: doc.id, ...data } });
     } finally {
       running.delete(ref.id);

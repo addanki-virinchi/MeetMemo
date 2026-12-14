@@ -25,9 +25,11 @@ My Drive
     └── README     a Google Doc that explains the layout (created in step 5)
 ```
 
-What it does not do: MeetMemo doesn't upload anything to Google Drive. The extension never saves
-screen images (they're read by Claude and then thrown away). This folder is for screenshots a
-person saves on purpose, or for an upload feature added later.
+How screenshots get here: the MeetMemo server uploads each new shared screen it reads, signed in as
+this Drive's owner, into `<User name> screenshots/<YYYY-MM-DD HHMM meeting title>/` inside the
+folder whose ID is in `GDRIVE_FOLDER_ID` (CLAUDE.md, F23). The server creates those folders itself;
+the Inbox/Meetings/Archive folders here are for files people add by hand. Connecting the server is
+a developer step (`npm run drive:auth`), not part of this guide.
 
 ## Rules
 

@@ -13,7 +13,8 @@
     "check:secrets": "node scripts/check-secrets.js",
     "test": "node --test",
     "eval:behaviour": "node scripts/eval-behaviour.mjs",
-    "replay:cards": "node scripts/replay-cards.mjs"
+    "replay:cards": "node scripts/replay-cards.mjs",
+    "drive:auth": "node scripts/drive-auth.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.14.0",

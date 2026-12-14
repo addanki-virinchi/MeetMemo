@@ -74,6 +74,16 @@ export const config = {
     screenModel: process.env.AI_SCREEN_MODEL?.trim() || 'claude-haiku-5-5',
     screenPerWindow: Number(process.env.AI_SCREEN_RATE_LIMIT_PER_10MIN || 240),
   },
+  // Company Google Drive for shared-screen screenshots (F23, src/drive/screenshots.js). All four
+  // are needed; with any missing, nothing is uploaded. The client is a "Desktop app" OAuth client;
+  // the refresh token comes from `npm run drive:auth`, signed in as the Drive's owner. SECRET:
+  // GDRIVE_CLIENT_SECRET and GDRIVE_REFRESH_TOKEN.
+  drive: {
+    clientId: isPlaceholder(process.env.GDRIVE_CLIENT_ID) ? null : process.env.GDRIVE_CLIENT_ID.trim(),
+    clientSecret: isPlaceholder(process.env.GDRIVE_CLIENT_SECRET) ? null : process.env.GDRIVE_CLIENT_SECRET.trim(),
+    refreshToken: isPlaceholder(process.env.GDRIVE_REFRESH_TOKEN) ? null : process.env.GDRIVE_REFRESH_TOKEN.trim(),
+    folderId: isPlaceholder(process.env.GDRIVE_FOLDER_ID) ? null : process.env.GDRIVE_FOLDER_ID.trim(),
+  },
 };
 
 export function validateConfig() {

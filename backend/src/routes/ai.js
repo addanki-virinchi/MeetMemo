@@ -3,6 +3,11 @@ import { db } from '../firebase.js';
 import { config } from '../config.js';
 import { createAnthropicClient } from '../ai/client.js';
 import { createAiRouter } from './aiRouter.js';
+import { createDriveUploader } from '../drive/screenshots.js';
+import { logger } from '../logger.js';
+
+// Company Google Drive for shared-screen screenshots (F23): off unless all four GDRIVE_* are set.
+export const drive = createDriveUploader({ ...config.drive, logger });
 
 // Route logic lives in aiRouter.js (testable without Firebase or Anthropic credentials).
 export default createAiRouter({
@@ -24,4 +29,5 @@ export default createAiRouter({
   // Reading the shared screen (F18) runs on its own model and limit.
   screenModel: config.ai.screenModel,
   screenPerWindow: config.ai.screenPerWindow,
+  drive,
 });

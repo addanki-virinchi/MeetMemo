@@ -10,7 +10,7 @@ import { errorHandler, notFound } from './middleware/error.js';
 import authRouter from './routes/auth.js';
 import usersRouter from './routes/users.js';
 import meetingsRouter from './routes/meetings.js';
-import aiRouter from './routes/ai.js';
+import aiRouter, { drive } from './routes/ai.js';
 import contextDocsRouter from './routes/contextDocs.js';
 import aiBehaviourRouter from './routes/aiBehaviour.js';
 
@@ -32,7 +32,7 @@ export function createApp() {
   app.use(rateLimit({ windowMs: config.rateLimit.windowMs, limit: config.rateLimit.max, standardHeaders: true, legacyHeaders: false }));
 
   // features lets the extension tell an outdated deployment from a missing meeting.
-  app.get('/healthz', (req, res) => res.json({ ok: true, features: ['ai-ask', 'ai-live', 'ai-assist', 'context-docs', 'ai-behaviour', 'ai-cards', 'ai-screen', 'ai-ask-images', 'ai-stats', 'ai-claude-log'] }));
+  app.get('/healthz', (req, res) => res.json({ ok: true, features: ['ai-ask', 'ai-live', 'ai-assist', 'context-docs', 'ai-behaviour', 'ai-cards', 'ai-screen', 'ai-ask-images', 'ai-stats', 'ai-claude-log', 'screen-drive'] }));
   // Readiness: also proves Firestore is reachable with the configured credentials.
   app.get('/readyz', async (req, res) => {
     const r = await checkFirestore();
@@ -40,8 +40,8 @@ export function createApp() {
   });
   app.use('/v1/auth', authRouter);
   app.use('/v1/users', requireAuth, usersRouter);
-  // Cache hit and miss counts of this server process (F19): no user data.
-  app.get('/v1/ai-stats', requireAuth, (req, res) => res.json(cacheStats()));
+  // Cache hit and miss counts of this server process (F19), and Drive upload counts (F23): no user data.
+  app.get('/v1/ai-stats', requireAuth, (req, res) => res.json({ ...cacheStats(), drive: drive.stats() }));
   app.use('/v1/meetings/:id/ai', requireAuth, aiRouter); // before the meetings router; disjoint paths
   app.use('/v1/meetings', requireAuth, meetingsRouter);
   app.use('/v1/context-docs', requireAuth, contextDocsRouter);

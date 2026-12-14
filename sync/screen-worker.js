@@ -11,7 +11,8 @@
 //   3. computes a 256-bit difference hash; a frame that differs from the last one sent by no more
 //      than screenChangeBits is skipped with no network call;
 //   4. otherwise downsizes it to a JPEG and sends it to POST /v1/meetings/:id/ai/screen, where it
-//      is read once (the server also skips repeats, throttles and never stores the image).
+//      is read once (the server also skips repeats and throttles; when the company Drive is set up
+//      on the server, a new reading's image is saved there, F23).
 // One frame per tab is in flight at a time, and ticks that arrive meanwhile are dropped: nothing
 // here can queue up, and nothing touches the caption path. Replies { type: 'status', ... } to the
 // tab so the Claude tab can show what is happening.
@@ -21,6 +22,9 @@
   const TIMEOUT_MS = 60_000;
   const MAX_SIDE = 1280; // enough to read slide and spreadsheet text; ~100-300 KB as JPEG
   const DEFAULT_CHANGE_BITS = 20; // of 256: below this the picture "hardly changed"
+  const timeZoneQuery = () => {
+    try { const tz = Intl.DateTimeFormat().resolvedOptions().timeZone; return tz ? `?tz=${encodeURIComponent(tz)}` : ''; } catch { return ''; }
+  };
   const fail = (code, message) => Object.assign(new Error(message || code), { code });
 
   // ---- difference hash (pure: tests run it on plain arrays) ----
@@ -150,7 +154,8 @@
         }
         let data;
         try {
-          data = await post(user.uid, `/v1/meetings/${encodeURIComponent(mapping.meetingId)}/ai/screen`, {
+          // ?tz: local time for the Drive folder and file names (F23). A query, so older servers ignore it.
+          data = await post(user.uid, `/v1/meetings/${encodeURIComponent(mapping.meetingId)}/ai/screen${timeZoneQuery()}`, {
             image: frame.data, mediaType: frame.mediaType, phash: frame.phash, at: now(),
           });
         } catch (err) {
