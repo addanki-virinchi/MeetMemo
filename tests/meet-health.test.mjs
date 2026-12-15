@@ -14,6 +14,45 @@ import { read, runClassic, settle } from './harness.mjs';
 
 const loadEngine = () => runClassic(['sync/meet-health.js'], {}).MeetMemoMeetHealth;
 
+test('MEET-HEALTH: prolonged missing peer retries, fresh connection bypasses backoff', () => {
+  const r = call({ minutes: 7, events: {
+    30: w => { w.pc = 'none'; w.cc = 'none'; w.subscribed = false; },
+    330: w => { w.pc = 'connected'; },
+  } });
+  assert.ok(r.recoveries.some(x => x.at < 60000 && x.type === 'meetmemoRebindCaptions'));
+  assert.ok(r.w.captions.includes(331));
+  assert.equal(r.engine.status(), 'transcribing');
+});
+
+test('MEET-HEALTH: stale probes and parsed-only traffic do not mask a delivery failure', () => {
+  let t = 1000;
+  const e = loadEngine().createMeetHealth({ now: () => t });
+  e.setMeeting('abc-defg-hij');
+  e.onSpeech();
+  const probe = () => e.onProbe({ pc: 'connected', cc: 'open', probeId: t, parsed: t });
+  probe();
+  for (let i = 0; i < 60; i++) { t += 5000; probe(); e.tick(); }
+  assert.equal(e.status(), 'interrupted');
+  assert.equal(e.snapshot().reason, 'transcript-stalled');
+  e.onProbe({ pc: 'none', probeId: t - 5000 });
+  assert.equal(e.snapshot().peerConnection, 'connected');
+  e.onSpeech();
+  assert.equal(e.tick(), 'transcribing');
+  t += 20000;
+  assert.equal(e.tick(), 'reconnecting');
+  assert.equal(e.snapshot().reason, 'probe-timeout');
+});
+
+test('MEET-PAGE: recover the Meet peer without attaching to unrelated WebRTC', () => {
+  const page = meetPage();
+  const unrelated = new page.win.RTCPeerConnection();
+  page.win.MeetMemoRtc.RTCPeerConnection = undefined;
+  page.rtc({ type: 'meetmemoRebindCaptions' });
+  assert.equal(page.win.MeetMemoRtc.RTCPeerConnection, page.pc);
+  assert.ok(page.pc.channels.some(c => c.label === 'captions'));
+  assert.equal(unrelated.channels.length, 0);
+});
+
 // ---------------------------------------------------------------- simulated Meet call
 
 function call({
@@ -67,7 +106,7 @@ function call({
       if (w.subscribed && w.cc === 'open' && w.pc === 'connected') {
         w.raw += 1;
         if (w.decodeBroken) w.rejected += 1;
-        else { w.parsed += 1; if (!paused(sec)) w.captions.push(sec); engine.onPacket(); }
+        else { w.parsed += 1; if (!paused(sec)) w.captions.push(sec); engine.onSpeech(); }
       }
     }
     if (w.t >= nextProbe) { nextProbe = w.t + probeMs; engine.onProbe(probe()); }
@@ -259,6 +298,8 @@ test('MEET-HEALTH-24: retry now (header chip) sends a rebind at once; a verified
   assert.equal(e.retryNow(), true);
   assert.deepEqual(sent, ['meetmemoRebindCaptions']);
   t = 1000; e.onPacket();
+  assert.equal(e.snapshot().recoveryAttempts, 1);
+  e.onSpeech();
   assert.equal(e.snapshot().recoveryAttempts, 0);
   e.setPaused(true);
   assert.equal(e.retryNow(), false, 'nothing is sent while paused');
@@ -462,8 +503,16 @@ test('MEET-UI-01: on a Meet tab the monitor registers, probes the page and shows
   clock += 2000;
   msg({ type: 'capture-health', pc: 'connected', cc: 'open', ms: 'open', lang: true, remoteEnergy: 400 * 0.05, localEnergy: 0, raw: 1, parsed: 1, rejected: 0 });
   listeners['MeetMemo-captions-parsed'].forEach((f) => f());
+  msg({ type: 'speech', messages: [{ type: 'chat', text: 'hello' }] });
+  tickFn();
+  assert.equal(chip.hidden, false, 'chat and packet counts cannot verify recovery');
+  msg({ type: 'speech', messages: [{ messageId: 'a', text: 'spoken' }] });
   tickFn();
   assert.equal(chip.hidden, true);
+  clock += 60000;
+  listeners.visibilitychange.forEach(f => f());
+  assert.equal(ctx.MEETMEMO_MEET_HEALTH.snapshot().delayedTicks, 1);
+  assert.equal(rtcSent.at(-1), 'meetmemoHealthProbe');
 });
 
 test('MEET-UI-02: on Zoom and Teams the monitor does nothing', () => {

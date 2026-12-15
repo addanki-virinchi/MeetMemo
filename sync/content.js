@@ -37,6 +37,9 @@
   let stopped = false;
   let dropped = 0;
   let connects = 0; // ports opened to the service worker (1 = never reconnected); diagnostics only
+  let acceptedRevisions = 0, chatMessages = 0, lastAcceptedAt = 0;
+  let cloudState = 'unknown', cloudQueued = 0, lastCloudUpdateAt = 0;
+  let pendingSince = 0, lastPostAt = 0, receiptFailures = 0, workerQueued = 0;
   let lastReceiptAt = 0; // last durable receipt from the worker; diagnostics only
   const drainWaiters = new Set();
 
@@ -91,6 +94,17 @@
       chrome.storage.onChanged.addListener((c, area) => { if (area === 'local' && P.UPWORK_KEY in c) load(c[P.UPWORK_KEY].newValue); });
     } catch { /* storage unavailable (extension reloaded) */ }
   }
+
+  // Track only this session's upload state. Never copy meeting text into diagnostics.
+  if (platform === 'googlemeet') chrome.storage?.onChanged?.addListener((changes, area) => {
+    const key = self.MeetMemoSession?.STATUS_KEY;
+    if (area !== 'local' || !key || !(key in changes) || !heardCaptions) return;
+    const code = meetingCode();
+    const row = code && changes[key].newValue?.meetings?.[sessionId(code)];
+    cloudState = row?.state || 'unknown';
+    cloudQueued = row?.queued || 0;
+    lastCloudUpdateAt = row?.at || 0;
+  });
 
   // The panel's own pause state, read through the bridge exposed by content.js (Fl patch).
   function isPaused() {
@@ -154,6 +168,9 @@
     accepted.set(key, { rev, text, ts, ...(speaker ? { speaker: String(speaker).slice(0, 200) } : {}) });
     cap(accepted, MAX_TRACKED);
     const langId = m.langId ?? m.zoomLanguage;
+    acceptedRevisions++;
+    lastAcceptedAt = Date.now();
+    if (!pending.size) pendingSince = lastAcceptedAt;
     pending.delete(key);
     pending.set(key, {
       sourceId: key,
@@ -190,7 +207,9 @@
       return null;
     }
     port.onMessage.addListener(onReply);
+    const connected = port;
     port.onDisconnect.addListener(() => {
+      if (port !== connected) return;
       void chrome.runtime.lastError;
       port = null;
       if (inFlight) settle(null); // receipt lost; lines stay pending and are resent
@@ -205,10 +224,13 @@
     clearTimeout(req.timer);
     if (reply?.ok) {
       lastReceiptAt = Date.now();
+      workerQueued = reply.queued || 0;
       // Drop only lines that did not change while the batch was in flight.
       for (const [key, line] of req.entries) if (pending.get(key) === line) pending.delete(key);
-    } else if (reply) {
-      console.warn('[MeetMemo sync] could not queue lines:', reply.message || reply.error);
+      pendingSince = pending.size ? lastReceiptAt : 0;
+    } else {
+      receiptFailures++;
+      if (reply) console.warn('[MeetMemo sync] could not queue lines:', reply.message || reply.error);
     }
     if (!pending.size) drainWaiters.forEach((w) => w(true));
     else if (reply?.ok) flush(); // keep going while there is more
@@ -229,7 +251,14 @@
     if (!p) return;
     const entries = [...pending.entries()].slice(0, MAX_BATCH);
     const id = ++seq;
-    inFlight = { id, entries, timer: setTimeout(() => settle(null), REPLY_TIMEOUT_MS) };
+    lastPostAt = Date.now();
+    inFlight = { id, entries, timer: setTimeout(() => {
+      if (inFlight?.id !== id) return;
+      port = null;
+      settle(null);
+      try { p.disconnect(); } catch { /* already gone */ }
+      flush();
+    }, REPLY_TIMEOUT_MS) };
     try {
       post(p, entries, id);
     } catch {
@@ -256,14 +285,20 @@
     switch (d.type) {
       case 'speech': {
         if (isPaused()) { detector?.reset(); return; } // the panel drops captions while paused; so do we
+        if (!Array.isArray(d.messages)) return;
+        const msgs = d.messages.filter(m => m && m.type !== 'chat');
+        chatMessages += d.messages.length - msgs.length;
+        if (!msgs.length) return;
         heardCaptions = true;
         const code = meetingCode();
         if (code !== detectCode) { detector?.reset(); detectCode = code; } // a different meeting
-        const msgs = d.messages || [];
+
         // A burst of many lines at once (or right after load) is a caption replay on reconnect:
         // saved as usual, used as context, but never treated as a newly asked question.
         const history = msgs.length > 5 || (Date.now() - scriptStart < 3000 && msgs.length > 1);
         for (const m of msgs) queue(m, { history });
+        // Incoming data still drives handoff when background timers are delayed.
+        if (platform === 'googlemeet' && (document.hidden || Date.now() - lastPostAt >= FLUSH_MS)) flush();
         break;
       }
       case 'self-device':
@@ -288,14 +323,23 @@
   });
 
   const interval = setInterval(flush, FLUSH_MS);
+  document.addEventListener?.('visibilitychange', flush);
+  document.addEventListener?.('resume', flush);
+  addEventListener('pageshow', flush);
+  addEventListener('online', flush);
   // Best effort only: durability comes from the frequent hand-over above. Sends even while a
   // batch is in flight; duplicates are harmless because writes are idempotent per revision.
-  addEventListener('pagehide', () => {
+  function handoff() {
     if (stopped || !pending.size || !meetingCode()) return;
     const p = getPort();
     if (!p) return;
-    try { post(p, [...pending.entries()].slice(0, MAX_BATCH), ++seq); } catch { /* unloading */ }
-  });
+    const entries = [...pending.entries()];
+    for (let i = 0; i < entries.length; i += MAX_BATCH) {
+      try { post(p, entries.slice(i, i + MAX_BATCH), ++seq); } catch { break; }
+    }
+  }
+  addEventListener('pagehide', handoff);
+  document.addEventListener?.('freeze', handoff);
 
   // Used by extension-auth/links.js for the panel's Share button: hand every captured line
   // to the durable queue first (bounded wait), then open this meeting's private transcript,
@@ -314,7 +358,14 @@
     recentLines,
     userName: () => selfName,
     // Counters only, never caption text (sync/meet-health.js diagnostics, F24).
-    stats: () => ({ pending: pending.size, dropped, inFlight: !!inFlight, workerReconnects: Math.max(0, connects - 1), lastReceiptAt, stopped }),
+    stats: () => ({
+      cloudState, cloudQueued, lastCloudUpdateAt,
+      panelDispatchAt: self.MEETMEMO_PANEL?.lastSpeechDispatchAt || 0,
+      acceptedRevisions, chatMessages, lastAcceptedAt, pending: pending.size, dropped,
+      pendingAgeMs: pendingSince ? Date.now() - pendingSince : 0,
+      inFlight: !!inFlight, workerReconnects: Math.max(0, connects - 1),
+      lastReceiptAt, receiptFailures, queuedAtLastReceipt: workerQueued, stopped,
+    }),
     // Hand every captured line to the durable queue (bounded wait); the Claude tab's
     // "Ask me anything" (sync/assist-dock.js) calls this so the answer sees the latest lines.
     async flush() {

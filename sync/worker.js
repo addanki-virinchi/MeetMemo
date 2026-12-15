@@ -25,7 +25,7 @@
   const Q_PREFIX = 'meetmemo_q:';
   const MAP_PREFIX = 'meetmemo_map:';
   const LEGACY_MAP_KEY = 'meetmemo_sync_meetings'; // storage.session, previous version
-  const MAX_QUEUE_LINES = 5000; // per tab session; overflow drops oldest and is reported
+  const MAX_QUEUE_LINES = 5000; // per tab session; backpressure preserves acknowledged lines
   const MAX_TEXT = 10000; // backend limit per line
   const MAX_BATCH = 400; // backend accepts at most 400 segments per request
   const HELD_RETENTION_MS = 7 * 24 * 3600_000;
@@ -124,10 +124,8 @@
         }
         const ids = Object.keys(q.lines);
         if (ids.length > MAX_QUEUE_LINES) {
-          const drop = ids.sort((a, b) => q.lines[a].ts - q.lines[b].ts).slice(0, ids.length - MAX_QUEUE_LINES);
-          for (const id of drop) delete q.lines[id];
-          q.dropped += drop.length;
-          log.warn(`[MeetMemo sync] queue full: dropped ${drop.length} unsaved line(s)`);
+          // Do not acknowledge or evict anything. The tab retries after drain.
+          throw fail('queue_full', 'Local transcript queue is full. Retrying after sync.');
         }
         q.updatedAt = now();
         await storage.set({ [key]: q });
@@ -367,12 +365,13 @@
       try {
         const r = await engine.receive(msg);
         reply = { ok: true, queued: r.queued, signedIn: r.owner !== ANON };
-        if (r.user) await engine.setStatus(r.user, msg.meeting.sessionId, { meetingCode: msg.meeting.meetingCode, state: 'saving', queued: r.queued, dropped: r.dropped });
+        if (r.user) engine.setStatus(r.user, msg.meeting.sessionId, { meetingCode: msg.meeting.meetingCode, state: 'saving', queued: r.queued, dropped: r.dropped })
+          .catch(() => console.warn('[MeetMemo sync] could not update save status'));
       } catch (err) {
         reply = { ok: false, error: err.code || 'error', message: err.message };
       }
       try { port.postMessage({ type: 'received', id: msg.id, ...reply }); } catch { /* tab went away */ }
-      if (reply.ok) engine.drain();
+      if (reply.ok || reply.error === 'queue_full') engine.drain();
     });
   });
 

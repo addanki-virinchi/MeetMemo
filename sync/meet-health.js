@@ -26,10 +26,11 @@
 //   level 4   : rebind to Meet's current peer connection (meetmemoRebindCaptions)
 //   then      : "Captions stopped" in the panel header (click = retry now); attempts keep going,
 //               alternating levels 1 and 4, at most every backoff cap (5 min).
-// A verified caption resets everything. Pause (panel) stops all recovery.
+// Only a new spoken revision confirms recovery. Pause (panel) stops all recovery.
 (() => {
   const DEFAULTS = {
     tickMs: 2000,
+    probeTimeoutMs: 15000,
     probeMs: 5000,
     stallMs: 8000, // someone is speaking but no caption for this long -> stalled
     voiceWindowMs: 5000, // audio activity counts as "someone is speaking" this long
@@ -55,7 +56,7 @@
     function reset() {
       s = {
         meeting: null, meetingAt: 0, paused: false,
-        started: false, lastPacketAt: 0, lastSpeechEventAt: 0,
+        started: false, lastPacketAt: null, lastSpeechEventAt: null, lastProbeId: 0,
         lastVoiceAt: 0, energyAvailable: false, prevProbe: null, probe: null, probeAt: 0,
         lastKeepaliveAt: 0, keepalives: 0,
         attempts: 0, nextAttemptAt: 0, lastAttemptAt: 0, lastLevel: null, stallSince: 0,
@@ -78,16 +79,18 @@
     }
 
     function onPacket() {
-      if (!s.meeting) return;
+      if (!s.meeting || s.paused) return;
       s.lastPacketAt = now();
       s.started = true;
       s.decodeFailing = false;
-      verified();
     }
 
     function onSpeech() {
+      if (!s.meeting || s.paused) return;
       s.lastSpeechEventAt = now();
       onPacket();
+      s.wasDisconnected = false;
+      verified();
     }
 
     function onConfigCleared() {
@@ -96,7 +99,12 @@
     }
 
     function onProbe(p) {
-      if (!p || !s.meeting) return;
+      if (!p || !s.meeting || (p.probeId && (p.probeId <= s.lastProbeId || p.probeId < s.meetingAt))) return;
+      if (p.probeId) s.lastProbeId = p.probeId;
+      if (s.started && p.pc === 'connected' && s.probe && s.probe.pc !== 'connected') {
+        s.nextAttemptAt = 0;
+        s.wasDisconnected = true;
+      }
       const t = now();
       const prev = s.probe;
       const prevAt = s.probeAt;
@@ -112,7 +120,10 @@
       }
       if (prev) {
         // Captions parsed since the last probe count as data even if the parsed event was missed.
-        if (p.parsed > prev.parsed) onPacket();
+        if (p.parsed > prev.parsed) {
+          // A delayed counter can include the last already delivered sentence.
+          if (s.lastSpeechEventAt == null || s.lastSpeechEventAt < prevAt) onPacket();
+        }
         // Packets arriving but none decoding: Meet changed its caption format (not recoverable here).
         else if (p.raw > prev.raw && p.rejected > prev.rejected) s.decodeFailing = true;
       }
@@ -151,7 +162,17 @@
         return s.status;
       }
       const p = s.probe;
-      const sincePacket = s.lastPacketAt ? t - s.lastPacketAt : Infinity;
+      const sincePacket = t - (s.lastSpeechEventAt ?? s.meetingAt);
+      const missing = s.started && sincePacket >= cfg.stallMs &&
+        (p?.pc === 'none' || t - (s.probeAt || s.meetingAt) >= cfg.probeTimeoutMs);
+      // The page bridge or its peer reference can disappear without a close event.
+      if (missing) {
+        s.reason = p?.pc === 'none' ? 'peer-missing' : 'probe-timeout';
+        if (!s.stallSince) s.stallSince = t;
+        if (t >= s.nextAttemptAt) attempt(t, { channelDown: true });
+        s.status = s.attempts >= cfg.interruptedAfter ? 'interrupted' : 'reconnecting';
+        return s.status;
+      }
 
       // Keepalive: quiet for a while (silence or a lapsed subscription) -> re-send the subscription.
       // Harmless during genuine silence; restores captions within keepaliveMs if it had lapsed.
@@ -179,17 +200,19 @@
       const inCall = p && p.pc === 'connected';
       const channelDown = !!(inCall && s.started && p.cc !== 'open');
       const voiceStall = !!(inCall && voice && sincePacket >= cfg.stallMs && (s.started || t - s.meetingAt >= cfg.startGraceMs));
-      const stalled = channelDown || voiceStall;
+      const deliveryStall = s.lastPacketAt !== null && s.lastPacketAt > (s.lastSpeechEventAt ?? -1)
+        && t - s.lastPacketAt <= cfg.stallMs && sincePacket >= cfg.stallMs;
+      const stalled = channelDown || voiceStall || deliveryStall;
 
       if (stalled) {
         if (!s.stallSince) s.stallSince = t;
-        s.reason = channelDown ? `channel-${p.cc}` : (s.decodeFailing ? 'decode-failing' : 'no-captions-while-speaking');
+        s.reason = deliveryStall ? 'transcript-stalled' : channelDown ? `channel-${p.cc}` : (s.decodeFailing ? 'decode-failing' : 'no-captions-while-speaking');
         if (t >= s.nextAttemptAt) attempt(t, { channelDown });
       }
 
       if (s.attempts >= cfg.interruptedAfter) s.status = 'interrupted'; // sticky until a caption arrives
       else if (stalled && s.attempts > 0) s.status = 'reconnecting';
-      else if (sincePacket <= cfg.healthyMs) s.status = 'transcribing';
+      else if (s.lastSpeechEventAt !== null && sincePacket <= cfg.healthyMs) s.status = 'transcribing';
       else s.status = 'waiting';
       return s.status;
     }
@@ -224,13 +247,14 @@
     // Counts and states only (diagnostics, bug reports): never caption text.
     function snapshot() {
       const t = now();
-      const age = (x) => (x ? t - x : null);
+      const age = (x) => (x == null ? null : t - x);
       const p = s.probe || {};
       return {
         status: s.status,
         meetingDurationMs: s.meeting ? t - s.meetingAt : 0,
         paused: s.paused,
         started: s.started,
+        probeAgeMs: s.probe ? age(s.probeAt) : null,
         lastCaptionAgeMs: age(s.lastPacketAt),
         lastTranscriptEventAgeMs: age(s.lastSpeechEventAt),
         lastSpeechActivityAgeMs: age(s.lastVoiceAt),
@@ -265,7 +289,8 @@
   if (!doc || !loc || loc.host !== 'meet.google.com' || self.MEETMEMO_MEET_HEALTH) return;
 
   const MEETING_RE = /^\/(?:meet\/)?([a-z]+-[a-z]+-[a-z]+)(?:$|[/?#])/i;
-  const meetingCode = () => (MEETING_RE.exec(loc.pathname) || [])[1] || null;
+  let ended = false;
+  const meetingCode = () => ended ? null : (MEETING_RE.exec(loc.pathname) || [])[1] || null;
   const rtc = (type, extra = {}) => {
     try { doc.documentElement.dispatchEvent(new CustomEvent('MeetMemo-rtc', { detail: { type, ...extra } })); } catch { /* page not ready */ }
   };
@@ -291,7 +316,7 @@
 
   // The bundle (content.js) checks this before starting its own watchdog, so only one runs.
   self.MEETMEMO_MEET_HEALTH = {
-    snapshot: () => ({ ...engine.snapshot(), sync: syncStats() }),
+    snapshot: () => ({ ...engine.snapshot(), delayedTicks, hidden: doc.hidden === true, sync: syncStats() }),
     status: engine.status,
     retryNow: engine.retryNow,
   };
@@ -300,20 +325,30 @@
   doc.documentElement.addEventListener('MeetMemo-message', (e) => {
     const d = e.detail;
     if (!d) return;
-    if (d.type === 'speech' && d.messages?.length) engine.onSpeech();
-    else if (d.type === 'capture-health') engine.onProbe(d);
-    else if (d.type === 'captions-config-cleared') engine.onConfigCleared();
+    if (d.type === 'speech' && Array.isArray(d.messages)) {
+      engine.setPaused(self.MEETMEMO_SYNC?.isPaused?.() === true);
+      // sync/content runs first and counts only newly accepted non-chat revisions.
+      const stats = syncStats();
+      if (stats?.acceptedRevisions != null) {
+        if (stats.acceptedRevisions > seen) engine.onSpeech();
+        seen = stats.acceptedRevisions;
+      } else if (d.messages.some(m => m && m.type !== 'chat' && m.text?.trim())) engine.onSpeech();
+    } else if (d.type === 'capture-health') {
+      engine.onProbe(d);
+      if (d.probeId === lastProbe && Date.now() - lastTick < engine.config.tickMs) check(false);
+    } else if (d.type === 'captions-config-cleared') engine.onConfigCleared();
   });
 
   // Header status: shown only when something is wrong (healthy and paused states already show).
   let chip = null;
-  const LABELS = { reconnecting: 'Reconnecting…', interrupted: 'Captions stopped' };
+  const LABELS = { saving: 'Save delayed', reconnecting: 'Reconnecting…', interrupted: 'Captions stopped' };
   const TIPS = {
+    saving: 'Some captions are still in this tab. Keep it open and click to retry saving.',
     reconnecting: 'MeetMemo is reconnecting to the live captions. Lines will continue in a moment.',
     interrupted: 'MeetMemo stopped receiving captions. Click to retry now (it keeps retrying by itself). If they do not come back, refresh the meeting tab.',
   };
   function render(status) {
-    const show = status === 'reconnecting' || status === 'interrupted';
+    const show = status === 'reconnecting' || status === 'interrupted' || status === 'saving';
     if (!show) { if (chip) chip.hidden = true; return; }
     const tools = doc.querySelector('.mm-header-tools');
     if (!tools) return;
@@ -321,7 +356,11 @@
       chip = doc.createElement('button');
       chip.type = 'button';
       chip.className = 'mm-capture-status';
-      chip.addEventListener('click', (ev) => { ev.stopPropagation(); engine.retryNow(); render(engine.tick()); });
+      chip.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        if (chip.dataset.state === 'saving') self.MEETMEMO_SYNC?.flush?.();
+        else { engine.retryNow(); render(engine.tick()); }
+      });
       tools.prepend(chip);
     }
     chip.hidden = false;
@@ -331,16 +370,38 @@
     chip.setAttribute('aria-label', TIPS[status]);
   }
 
-  let lastProbe = 0;
-  setInterval(() => {
+  let lastProbe = 0, lastTick = 0, delayedTicks = 0, seen = 0, waitingForFreshProbe = false;
+  function check(force = false) {
     try {
       engine.setMeeting(meetingCode());
       engine.setPaused(self.MEETMEMO_SYNC?.isPaused?.() === true);
       const t = Date.now();
-      if (t - lastProbe >= engine.config.probeMs) { lastProbe = t; rtc('meetmemoHealthProbe', { probeId: t }); }
-      render(engine.tick());
+      const delayed = lastTick && t - lastTick > engine.config.probeTimeoutMs;
+      if (delayed) delayedTicks++;
+      lastTick = t;
+      if (meetingCode() && t > lastProbe && (force || t - lastProbe >= engine.config.probeMs)) { lastProbe = t; rtc('meetmemoHealthProbe', { probeId: t }); }
+      // After sleep the old probe is stale. Give the new getStats call one tick.
+      if (delayed && !ended && !waitingForFreshProbe) {
+        waitingForFreshProbe = true;
+        return;
+      }
+      waitingForFreshProbe = false;
+      const status = engine.tick();
+      const stats = syncStats();
+      const blocked = stats?.pendingAgeMs >= 10000 || stats?.stopped;
+      render(blocked && ['transcribing', 'waiting'].includes(status) ? 'saving' : status);
     } catch (err) {
       console.info('[MeetMemo capture] monitor tick failed', err?.message || err);
     }
-  }, engine.config.tickMs);
+  }
+  doc.documentElement.addEventListener('MeetMemo-rtc', ({ detail }) => {
+    if (detail?.type === 'reportGoogleMeetCaptureSummary') ended = true;
+    else if (detail?.type === 'configureGoogleMeetRemoteCaptions') ended = false;
+    else return;
+    check(true);
+  });
+  for (const name of ['visibilitychange', 'resume']) doc.addEventListener(name, () => check(true));
+  for (const name of ['pageshow', 'online', 'focus']) self.addEventListener?.(name, () => check(true));
+  check(true);
+  setInterval(check, engine.config.tickMs);
 })();
