@@ -175,7 +175,11 @@ test('DRIVE-03: the screen route uploads each new shared screen once, never vide
   const userDir = [...d.files.values()].find((f) => f.appProperties?.meetmemoUid === 'D1');
   assert.equal(userDir.name, 'Dana Ray screenshots');
   const meetingDir = [...d.files.values()].find((f) => f.appProperties?.meetmemoMeeting === id && f.mimeType.endsWith('folder'));
-  assert.match(meetingDir.name, /^2026-12-14 \d{4} Acme review$/);
+  // The meeting is stamped with the real clock, so its date is today's in the user's zone (was a
+  // fixed date, which failed from the next day on).
+  const londonDay = (ms) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
+  assert.match(meetingDir.name, /^\d{4}-\d{2}-\d{2} \d{4} Acme review$/);
+  assert.ok([londonDay(Date.now()), londonDay(Date.now() - 60_000)].includes(meetingDir.name.slice(0, 10)), meetingDir.name);
 
   // Another user's meeting: 404 before anything is read or uploaded.
   assert.equal((await call('D2', 'POST', `/v1/meetings/${id}/ai/screen`, { image: Buffer.from('x'.repeat(40)).toString('base64'), mediaType: 'image/jpeg' })).status, 404);

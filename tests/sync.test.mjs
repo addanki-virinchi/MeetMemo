@@ -405,3 +405,38 @@ test("SYNC-PERF-01: saving a caption batch never reads the panel's transcript co
   const flat = reads.flatMap((k) => (Array.isArray(k) ? k : [k]));
   assert.ok(!flat.some((k) => String(k).startsWith('store_state_transcript')), 'transcript copies are never read');
 });
+
+// ---------------------------------------------------------------- F24 capture recovery, sync side
+
+test('MEET-SYNC-01: the worker drops the tab port mid-meeting (service worker restart): the tab reconnects, nothing is lost, counters record it', async () => {
+  const browser = createBrowser(); const backend = meetingsBackend();
+  const ports = [];
+  browser.connectListeners.add((p) => ports.push(p));
+  const worker = startWorker(browser, backend); await signIn(worker, 'A');
+  const tab = meetTab(browser);
+  tab.speak('1', 'before'); tab.flush(); await settle(80);
+  assert.deepEqual(texts(backend), ['before']);
+  // Chrome stops the worker: every port to it disconnects.
+  for (const p of ports.filter((x) => x.name === 'meetmemo-sync')) p.disconnect();
+  await settle(5);
+  tab.speak('2', 'during'); tab.speak('3', 'after'); tab.flush(); await settle(80);
+  assert.deepEqual(texts(backend), ['after', 'before', 'during']);
+  const st = tab.ctx.MEETMEMO_SYNC.stats();
+  assert.equal(st.workerReconnects, 1);
+  assert.equal(st.pending, 0);
+  assert.ok(st.lastReceiptAt > 0);
+  assert.equal(JSON.stringify(st).includes('during'), false, 'counters only, no caption text');
+});
+
+test('MEET-SYNC-02: after a channel recovery the same caption can arrive on two channels: it is saved once', async () => {
+  const browser = createBrowser(); const backend = meetingsBackend();
+  const worker = startWorker(browser, backend); await signIn(worker, 'A');
+  const tab = meetTab(browser);
+  tab.speak('7/@d1', 'hello there', 1);
+  tab.speak('7/@d1', 'hello there', 1); // the old and the recreated channel both deliver it
+  tab.speak('7/@d1', 'hello there, how are you', 2);
+  tab.speak('7/@d1', 'hello there, how are you', 2);
+  tab.flush(); await settle(80);
+  assert.equal(backend.all().length, 1);
+  assert.deepEqual(texts(backend), ['hello there, how are you']);
+});

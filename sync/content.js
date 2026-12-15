@@ -36,6 +36,8 @@
   let seq = 0;
   let stopped = false;
   let dropped = 0;
+  let connects = 0; // ports opened to the service worker (1 = never reconnected); diagnostics only
+  let lastReceiptAt = 0; // last durable receipt from the worker; diagnostics only
   const drainWaiters = new Set();
 
   // Which meeting platform this tab is (null on any other page: then nothing is captured).
@@ -182,6 +184,7 @@
     if (port) return port;
     try {
       port = chrome.runtime.connect({ name: PORT_NAME });
+      connects += 1;
     } catch (err) {
       stop(`extension was reloaded (${err.message}); refresh the meeting tab`);
       return null;
@@ -201,6 +204,7 @@
     if (!req) return;
     clearTimeout(req.timer);
     if (reply?.ok) {
+      lastReceiptAt = Date.now();
       // Drop only lines that did not change while the batch was in flight.
       for (const [key, line] of req.entries) if (pending.get(key) === line) pending.delete(key);
     } else if (reply) {
@@ -309,6 +313,8 @@
     // as live context by the Claude tab's assistant actions (sync/assist-dock.js).
     recentLines,
     userName: () => selfName,
+    // Counters only, never caption text (sync/meet-health.js diagnostics, F24).
+    stats: () => ({ pending: pending.size, dropped, inFlight: !!inFlight, workerReconnects: Math.max(0, connects - 1), lastReceiptAt, stopped }),
     // Hand every captured line to the durable queue (bounded wait); the Claude tab's
     // "Ask me anything" (sync/assist-dock.js) calls this so the answer sees the latest lines.
     async flush() {
