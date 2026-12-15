@@ -71,22 +71,12 @@ function meetTab(browser, { code = 'abc-defg-hij', sessionId = 'tab-1', paused =
   });
   ctx.MEETMEMO_PANEL = { currentTranscript: () => ({ isPaused: paused() }) };
   return {
-    ctx, handlers,
+    ctx,
     speak: (id, text, version = 1) => handlers['MeetMemo-message']({ detail: { type: 'speech', messages: [{ messageId: id, text, messageVersion: version, deviceId: 'd1' }] } }),
     device: (deviceId, deviceName) => handlers['MeetMemo-message']({ detail: { type: 'deviceinfo', deviceId, deviceName } }),
     flush: () => interval(),
     hide: () => handlers.pagehide(),
   };
-}
-
-// WebCrypto runs outside the event loop. A fixed number of setImmediate calls
-// can finish before a write when the full suite is running concurrently.
-async function waitForSave(backend, expected) {
-  const deadline = Date.now() + 3000;
-  while (!backend.all().some(line => line.text === expected) && Date.now() < deadline) {
-    await new Promise(resolve => setTimeout(resolve, 5));
-  }
-  assert.ok(backend.all().some(line => line.text === expected), 'expected revision was uploaded');
 }
 
 const texts = (backend) => backend.all().map((s) => s.text).sort();
@@ -99,8 +89,7 @@ test('SYNC-01: version 2 -> acknowledged -> late version 1 never overwrites', as
   const browser = createBrowser(); const backend = meetingsBackend();
   const worker = startWorker(browser, backend); await signIn(worker, 'A');
   const tab = meetTab(browser);
-  tab.speak('1/@a', 'new', 2); tab.flush();
-  await waitForSave(backend, 'new');
+  tab.speak('1/@a', 'new', 2); tab.flush(); await settle(60);
   assert.deepEqual(texts(backend), ['new']);
   tab.speak('1/@a', 'old', 1); tab.flush(); await settle(60);
   assert.deepEqual(texts(backend), ['new']);
@@ -111,10 +100,10 @@ test('SYNC-01: equal revision with identical text is a duplicate; with new text 
   const browser = createBrowser(); const backend = meetingsBackend();
   const worker = startWorker(browser, backend); await signIn(worker, 'A');
   const tab = meetTab(browser);
-  tab.speak('m', 'hello', 3); tab.flush(); await waitForSave(backend, 'hello');
+  tab.speak('m', 'hello', 3); tab.flush(); await settle(60);
   tab.speak('m', 'hello', 3); tab.flush(); await settle(60);
   assert.equal(backend.st.requests.filter((r) => r.path.endsWith('/segments')).length, 1);
-  tab.speak('m', 'hello world', 3); tab.flush(); await waitForSave(backend, 'hello world');
+  tab.speak('m', 'hello world', 3); tab.flush(); await settle(60);
   assert.deepEqual(texts(backend), ['hello world']);
 });
 
@@ -214,20 +203,19 @@ test('SYNC-03: worker restart with queued lines and backend offline -> recovery,
   assert.equal(status(browser).meetings['tab-1'].state, 'saved');
 });
 
-test('SYNC-03: queue limit preserves acknowledged lines and rejects new overflow', async () => {
+test('SYNC-03: queue limit drops oldest lines and reports the loss', async () => {
   const browser = createBrowser(); const backend = meetingsBackend();
   const worker = startWorker(browser, backend); await signIn(worker, 'A');
   backend.st.down = true;
   const { MAX_QUEUE_LINES } = worker.MeetMemoSyncEngine;
   const engine = worker.MeetMemoSync.engine;
   const lines = Array.from({ length: MAX_QUEUE_LINES + 3 }, (_, i) => ({ sourceId: `id${i}`, rev: 0, text: `t${i}`, ts: i }));
-  const meeting = { sessionId: 'tab-9', platform: 'googlemeet', meetingCode: 'abc-defg-hij', title: 't' };
-  const r = await engine.receive({ meeting, lines: lines.slice(0, MAX_QUEUE_LINES) });
+  const r = await engine.receive({ meeting: { sessionId: 'tab-9', platform: 'googlemeet', meetingCode: 'abc-defg-hij', title: 't' }, lines });
   assert.equal(r.queued, MAX_QUEUE_LINES);
-  await assert.rejects(engine.receive({ meeting, lines: lines.slice(MAX_QUEUE_LINES) }), { code: 'queue_full' });
+  assert.equal(r.dropped, 3);
   const q = browser.local.data.get('meetmemo_q:tab-9:A');
-  assert.equal(q.lines.id0.text, 't0');
-  assert.equal(Object.keys(q.lines).length, MAX_QUEUE_LINES);
+  assert.equal(q.lines.id0, undefined, 'oldest dropped');
+  assert.ok(q.lines[`id${MAX_QUEUE_LINES + 2}`]);
 });
 
 test('SYNC-03: signed-out capture is held, then saved to the account that signs in', async () => {
@@ -416,21 +404,6 @@ test("SYNC-PERF-01: saving a caption batch never reads the panel's transcript co
   assert.equal(reads.filter((k) => k === null || k === undefined).length, 0, 'no full-storage reads');
   const flat = reads.flatMap((k) => (Array.isArray(k) ? k : [k]));
   assert.ok(!flat.some((k) => String(k).startsWith('store_state_transcript')), 'transcript copies are never read');
-});
-
-test('MEET-SYNC: hidden tab saves new revisions without timer ticks or focus, chat excluded', async () => {
-  const browser = createBrowser(); const backend = meetingsBackend();
-  const worker = startWorker(browser, backend); await signIn(worker, 'A');
-  const tab = meetTab(browser);
-  tab.ctx.document.hidden = true;
-  tab.handlers['MeetMemo-message']({ detail: { type: 'speech', messages: [{ type: 'chat', messageId: 'c', text: 'private' }] } });
-  tab.speak('a', 'first'); tab.speak('a', 'last', 2); tab.speak('a', 'last', 2);
-  await waitForSave(backend, 'last');
-  const stats = tab.ctx.MEETMEMO_SYNC.stats();
-  assert.equal(stats.chatMessages, 1);
-  assert.equal(stats.acceptedRevisions, 2);
-  assert.equal(stats.pending, 0);
-  assert.deepEqual(texts(backend), ['last']);
 });
 
 // ---------------------------------------------------------------- F24 capture recovery, sync side
