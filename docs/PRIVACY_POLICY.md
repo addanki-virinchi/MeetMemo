@@ -9,10 +9,12 @@ MeetMemo is a browser extension for capturing and organizing meeting transcripts
 - **Account information:** your name, email address, profile picture link, authentication session, and last sign-in time. Password authentication is handled by Google Firebase Authentication; MeetMemo does not store your password.
 - **Meeting information:** live caption text, speaker names as shown by the meeting platform, timestamps, meeting codes, platform, and meeting start/last-saved times. MeetMemo supports Google Meet, Zoom web meetings, Microsoft Teams, and supported Upwork meeting pages. It processes meeting captions rather than storing audio or video recordings.
 - **Browser storage:** transcript lines waiting for server acknowledgement, account session information, and settings. This enables reliable delivery when a connection is temporarily unavailable. A queued transcript belonging to another account is not transferred to the currently signed-in account.
+- **Meeting-related browsing activity:** on supported Upwork pages, MeetMemo identifies supported meeting links and observes clicks on those links and navigation to supported meeting pages for call identification and labeling. The local meeting-link cache records the meeting platform, meeting code and observation time, not unrelated links or message bodies. On update, the cache is pruned to entries from the previous 14 days, up to 200 records.
+- **Network information:** the production API uses IP-derived request identifiers and request counts for rate limiting, abuse prevention and service reliability. This is not GPS or precise location tracking.
 - **Optional AI data:** when you use an AI feature, the applicable question, conversation context, transcript excerpt or transcript, speaker names and times, and any relevant uploaded context or instructions can be processed to provide the requested answer or recap. The answers, recaps and saved instructions are associated with your account.
-- **Optional screen content:** shared-screen reading and screenshot features capture visible screen content only when you enable or invoke the feature. Screenshots from shared-screen reading can be saved to the company's MeetMemo Google Drive folder, where the folder owner may access them. Do not enable this feature for information you are not authorized to capture or share.
+- **Optional screen content:** shared-screen reading and screenshot features capture visible screen content only when you enable or invoke the feature. Screenshots from shared-screen reading can be saved to the company's MeetMemo Google Drive folder, where the folder owner may have technical access. Do not enable this feature for information you are not authorized to capture or share. Human access to specific user data is restricted as described in the Limited Use section below.
 
-MeetMemo does not intentionally collect unrelated browsing activity or meeting chat messages. On supported Upwork pages, it may identify links to meetings for call labeling; it does not save the content of Upwork messages. MeetMemo does not use advertising or analytics trackers. It does not sell your personal information.
+MeetMemo does not intentionally collect unrelated browsing activity or meeting chat messages. It does not save the content of Upwork messages or monitor unrelated clicks. MeetMemo does not use advertising or analytics trackers. It does not sell your personal information.
 
 ## How information is used
 
@@ -25,6 +27,12 @@ The extension communicates with MeetMemo's production service over HTTPS. The se
 For AI features, the server sends the information required for that request to Anthropic's Claude API. For live assistance, MeetMemo checks captions for likely questions on the device, sends the relevant question and recent context when enabled, and stores the resulting answer as applicable. AI is optional and can be switched off. Uploaded behavior-instruction files may be read by Claude to extract their text; the saved extracted instructions are kept with your account. Screen reading may involve screenshots being processed for AI assistance and stored in the company's Google Drive as described above. These providers process data to deliver the corresponding features.
 
 The app uses Chrome's built-in translator for its on-device translation feature. The translation feature does not send transcript text to MeetMemo or Anthropic for translation.
+
+## Google API data and Limited Use
+
+MeetMemo's use of information received from Google APIs adheres to the Chrome Web Store User Data Policy, including the [Limited Use requirements](https://developer.chrome.com/docs/webstore/program-policies/limited-use).
+
+MeetMemo uses and transfers personal or sensitive user data only as necessary for its disclosed meeting-assistance purpose and in other circumstances permitted by those requirements. It does not sell such data, use it for targeted advertising, transfer it to advertising platforms or data brokers, or use it to determine creditworthiness or for lending purposes. Human reading of specific personal or sensitive user data, including screenshots in the company's Google Drive folder, is permitted only with the user's explicit consent to read that specific data or under another Limited Use exception, such as necessary security investigations or legal obligations. Aggregated and anonymized data may be used for permitted internal operations. Folder owners and administrators must restrict access and follow these limitations.
 
 ## Your choices and privacy controls
 
