@@ -55,27 +55,17 @@ is built (step 2).
 
 ---
 
-## 2. Build the store package
+## 2. Build the store package from GitHub
 
-Build it from `main` only, after GitHub Actions has passed for that commit.
+**Do not package or upload until redistribution rights for every bundled component are confirmed (step 0.1).**
 
-1. GitHub → **Actions** → the latest green **CI** run on `main` → **Artifacts** → download
-   `meetmemo-extension-<commit>`. Unzip it into an empty folder.
-2. In that folder, edit `manifest.json`:
-   - **Delete the `"key"` line.** The store does not accept it and gives the item its own id.
-   - **Delete the `"update_url"` line.** The store sets its own.
-   - **Raise `"version"`**: it must be higher than every version uploaded before. The first upload can
-     be `3.2.0`; after that `3.2.1`, `3.2.2`, … Put the same version in the repo's `manifest.json` on `main`.
-3. Check that `meetmemo.config.js` has `apiBaseUrl` set to the **production** API, and that
-   `manifest.json` `host_permissions` lists the production API (`https://<production-api>/*`), not the dev
-   API and not `localhost`.
-4. Check that no `_metadata` folder, `tests`, `backend` or `.env` file is in the folder (the CI package
-   already leaves them out).
-5. Zip the **contents** of the folder, so that `manifest.json` is at the top level of the zip (not inside
-   a subfolder).
-6. Test the zip once: `chrome://extensions` → Developer mode → **Load unpacked** → pick the unzipped
-   folder. Join a Google Meet call and check that captions appear in the panel and that sign-in works.
-   Then remove this copy (it has a different id from the store copy).
+1. Merge tested code into `main`. Before each update, commit a manifest `version` higher than the version already uploaded to the Web Store. Wait for the extension and backend CI checks to pass.
+2. Open GitHub → **Actions** → **Private Chrome Web Store release** → **Run workflow**. Select `main`, confirm `redistribution_authorized` only after permission has been established, and use `package-only` for the first listing.
+3. The workflow reruns the tests and secret scan, checks the production API and required manifest resources, and creates `meetmemo-store.zip` without the legacy manifest `key`, `update_url`, or development files. It does not publish.
+4. Download the workflow's `meetmemo-store-<commit>` artifact and extract its outer archive. Upload the inner `meetmemo-store.zip` as-is. The artifact expires after one day; because this repository is public, authorized workflows may create artifacts accessible to other repository users. Do not treat the artifact as private distribution.
+5. Once rights are confirmed, test an extracted copy with Chrome's Load unpacked using synthetic meeting content, including transcript sync and sign-in. The store extension ID will differ from this unpacked test copy.
+
+Ordinary CI keeps running extension and backend tests. Its legacy package job is disabled unless the repository variable `CWS_REDISTRIBUTION_AUTHORIZED` is explicitly set to `true` and the run is on `main`. Leave that variable unset for the normal manual release path.
 
 ---
 
@@ -142,15 +132,12 @@ Build it from `main` only, after GitHub Actions has passed for that commit.
 - **Privacy policy URL**: the public URL from step 0.2.
 
 **Distribution** tab:
-- **Visibility**:
-  - **Private** if only the company's people should install it. Add their emails (or a Google Group) as
-    testers, or, with Google Workspace, choose "everyone in <domain>".
-  - **Unlisted** if anyone with the link may install it, but it should not appear in search.
-  - **Public** only when it is ready for everyone.
-
-  Start with Private or Unlisted.
-- **Regions**: all, unless there is a legal reason not to.
+- Set **Visibility: Private**, not Public or Unlisted. Unlisted allows anyone who obtains the store link to install.
+- In the Developer Dashboard **Account** settings, add only the owner-approved Google accounts as trusted testers. Verify the entire trusted tester list: this list applies to the publisher account, not only MeetMemo. If other private listings require other testers, resolve isolation before submission. Do not add groups or a Workspace domain unless explicitly approved.
+- **Regions**: select regions where both approved testers need access.
 - **Pricing**: Free (payments, if any, are handled by MeetMemo's own account system).
+
+Private Web Store visibility restricts Store installation, not access to the public GitHub source or the MeetMemo backend.
 
 **Test instructions** (in the Privacy or Distribution tab, "Test instructions"): give the reviewer the test
 account from step 0.4 and the steps: install, sign in, join a Google Meet call (a second person or a second
@@ -160,13 +147,13 @@ browser speaking), open the MeetMemo panel, see the transcript, open the Claude 
 
 ## 6. Submit for review
 
-1. **Submit for review**. Tick "publish automatically after approval" only if the production API is ready.
-2. You get an email when it is approved or rejected. A rejection names the policy; fix it, raise the
-   version if you changed the package, and submit again.
+1. Confirm step 0 blockers are resolved. After the first upload creates the store item ID, complete the backend and Google sign-in configuration in step 7 and verify the reviewer account works.
+2. In the Dashboard verify Private visibility and the exact approved tester list again. Submit for review manually; leave automatic publishing after approval off so the owner can verify the approved listing before making it available.
+3. If rejected, fix the named policy issue; raise the manifest version if the package changes and submit again.
 
 ---
 
-## 7. After the first approval: connect the store id to the backend (once)
+## 7. After the first upload: connect the store id to the backend (once)
 
 The store copy has its own id (shown in the Developer Dashboard and in its store URL,
 `https://chromewebstore.google.com/detail/<name>/<store-id>`). Until the backend knows it, the store copy
@@ -190,15 +177,10 @@ copy can never write to the dev environment.
 
 ## 8. Publishing an update
 
-1. Merge `dev` into `main` only after it has been tested on the dev API.
-2. Wait for the GitHub Actions run on `main` to pass and the production API to deploy (Render).
-3. Build the package as in step 2 with a **higher version**, and commit that version to `main`'s
-   `manifest.json`.
-4. Developer Dashboard → the item → **Package** → **Upload new package** → submit for review.
-5. Chrome updates installed copies by itself within a few hours of approval. If the update needs a newer
-   backend, deploy the backend first: old extension copies keep running for hours after an update is
-   published, so the production API must keep working with the previous version (see invariant 9 in
-   `CLAUDE.md`).
+1. Merge tested changes to `main`, bump the manifest version, wait for GitHub Actions to pass and the production API to deploy. Confirm redistribution authorization still covers the new package.
+2. Use the manual GitHub workflow in step 2. For a manual upload, choose `package-only` and upload the inner ZIP to the existing Dashboard item.
+3. Optional automated **draft upload** (existing item only): configure a GitHub Actions environment named `chrome-web-store` with secrets `CWS_CLIENT_ID`, `CWS_CLIENT_SECRET`, `CWS_REFRESH_TOKEN` and variables `CWS_PUBLISHER_ID`, `CWS_EXTENSION_ID`. Protect access to that environment and never commit credentials to the repository. Choose `upload-draft` when dispatching the workflow. The Chrome Web Store API cannot create the first listing; it uploads updates without publishing them.
+4. Verify the upload finished, the listing remains Private with only authorized testers, and submit for review manually. Verify the approved item again before publishing. Chrome normally updates installed Store copies automatically; keep the backend compatible with the previous version during rollout.
 
 ---
 
