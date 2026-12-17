@@ -18,11 +18,7 @@ Check each one. The submission will be rejected, or the published extension won'
    `manifest.json` still has that extension's `update_url`, and the repo has its `_metadata` folder. Make
    sure the company has a licence that allows publishing it under the MeetMemo name. The Web Store removes
    copied extensions on an intellectual-property complaint, and the developer account can be suspended.
-2. **A public privacy policy URL.** The store needs a web address, not a page inside the extension.
-   Publish the text of `privacy.html` on a public site (for example a Render Static Site, GitHub Pages or
-   the company website) and note the URL. It must say what is collected (meeting captions, screenshots of
-   the shared screen when that is turned on, account email), where it goes (the MeetMemo backend, Anthropic
-   for the AI features, the company Google Drive for screenshots) and how to delete it.
+2. **A public privacy policy URL.** The standalone [MeetMemo Privacy Policy](https://github.com/addanki-virinchi/MeetMemo/blob/main/docs/PRIVACY_POLICY.md) is publicly readable and based on the extension's policy. Use its URL in the listing after verifying the publisher's data-handling claims and contact route. Keep it synchronized with any future privacy or permission changes.
 3. **The production API works.** Open `https://<production-api>/healthz` and check it answers `ok`.
    On Render use a paid plan (Starter or higher) for production: a free instance sleeps after 15 minutes
    and takes about 50 seconds to wake, and the reviewer may give up.
@@ -139,9 +135,21 @@ Ordinary CI keeps running extension and backend tests. Its legacy package job is
 
 Private Web Store visibility restricts Store installation, not access to the public GitHub source or the MeetMemo backend.
 
-**Test instructions** (in the Privacy or Distribution tab, "Test instructions"): give the reviewer the test
-account from step 0.4 and the steps: install, sign in, join a Google Meet call (a second person or a second
-browser speaking), open the MeetMemo panel, see the transcript, open the Claude tab and click "Answer Client".
+**Test instructions** (Developer Dashboard → Test instructions):
+
+Create a dedicated non-admin MeetMemo reviewer account with a unique temporary password and only synthetic data. Enter the credentials in the Dashboard's private test instructions, not the public GitHub repository. Before submission, verify the account works on the Store-assigned extension ID and production API.
+
+Suggested reviewer procedure:
+
+1. Install the submitted MeetMemo build and open its toolbar popup. Sign in with the supplied reviewer test account.
+2. Open a Google Meet test call with a second participant or browser and inform participants that captions will be captured. Use only invented names and sample dialogue.
+3. Open MeetMemo's panel, start capture, and confirm that caption text, speaker names and timestamps appear when a participant speaks. Pause and resume capture, then confirm that only the intended sample content is captured.
+4. Open Meetings and verify the saved sample transcript appears.
+5. Enable the optional Claude feature, ask a synthetic question based on the transcript, and confirm that an answer is shown. Turn the feature off again. Do not use real customer records.
+6. Delete the test meeting and verify it no longer appears. Sign out.
+
+The reviewer account must not grant administrative access, access to another user's transcripts, real meetings, or production credentials. Keep the API responsive and the test account active during review. Disable or rotate the test credentials after review when no longer needed.
+
 
 ---
 
