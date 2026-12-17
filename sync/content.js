@@ -313,7 +313,7 @@
     // as live context by the Claude tab's assistant actions (sync/assist-dock.js).
     recentLines,
     userName: () => selfName,
-    // Counters only, never caption text (sync/meet-health.js diagnostics, F24).
+    // Counters only, never caption text (diagnostics, e.g. from the console when captions seem stuck).
     stats: () => ({ pending: pending.size, dropped, inFlight: !!inFlight, workerReconnects: Math.max(0, connects - 1), lastReceiptAt, stopped }),
     // Hand every captured line to the durable queue (bounded wait); the Claude tab's
     // "Ask me anything" (sync/assist-dock.js) calls this so the answer sees the latest lines.

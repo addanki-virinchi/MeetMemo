@@ -244,29 +244,6 @@
   font: 700 9px/13px var(--mm-font, system-ui, sans-serif) !important; text-align: center !important;
 }
 
-/* Caption capture status (sync/meet-health.js, F24): only shown when captions are not arriving.
-   "Reconnecting…" while automatic recovery runs; "Captions stopped" (click = retry now) after it
-   has not worked yet. Never shown while healthy or paused. */
-.mm-capture-status {
-  display: inline-flex !important; align-items: center !important; gap: 5px !important;
-  height: 28px !important; margin: 0 4px 0 0 !important; padding: 0 9px !important; box-sizing: border-box !important;
-  border: 1px solid rgba(255, 176, 87, 0.55) !important; border-radius: 14px !important;
-  background: rgba(255, 176, 87, 0.12) !important; color: #ffb057 !important;
-  font: 600 12px/1 var(--mm-font, system-ui, sans-serif) !important; white-space: nowrap !important; cursor: pointer !important;
-}
-.mm-capture-status[hidden] { display: none !important; }
-.mm-capture-status::before {
-  content: '' !important; width: 6px !important; height: 6px !important; border-radius: 50% !important; background: currentColor !important;
-}
-.mm-capture-status[data-state="interrupted"] {
-  border-color: rgba(255, 138, 122, 0.6) !important; background: rgba(255, 138, 122, 0.14) !important; color: #ff8a7a !important;
-}
-.mm-capture-status:focus-visible { outline: 2px solid var(--mm-green, #66dd95) !important; outline-offset: 1px !important; }
-@media (prefers-reduced-motion: no-preference) {
-  .mm-capture-status[data-state="reconnecting"]::before { animation: mm-capture-blink 1.2s ease-in-out infinite !important; }
-}
-@keyframes mm-capture-blink { 50% { opacity: 0.3; } }
-
 /* "Back to live": shown when the reader scrolled up and the transcript is not following. */
 .mm-jump-live {
   position: absolute !important;

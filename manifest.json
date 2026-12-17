@@ -123,7 +123,6 @@
     "sync/platforms.js",
     "sync/upwork-captions.js",
     "sync/content.js",
-    "sync/meet-health.js",
     "sync/claude-dock.js",
     "ui/markdown.js",
     "sync/assist-dock.js",
