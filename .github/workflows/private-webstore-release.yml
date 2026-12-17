@@ -1,0 +1,184 @@
+# Manual Chrome Web Store release preparation. Never publishes automatically.
+# Merge this workflow after review. Use main only, with redistribution rights confirmed.
+# First listing: download the GitHub artifact, extract its outer archive, upload
+# meetmemo-store.zip in the Developer Dashboard, and set Private / trusted testers.
+# Later updates: configure the chrome-web-store environment and use upload-draft.
+# The owner must independently confirm Private visibility and the tester list.
+name: Private Chrome Web Store release
+
+on:
+  workflow_dispatch:
+    inputs:
+      redistribution_authorized:
+        description: 'Confirmed permission to redistribute every packaged component'
+        type: boolean
+        required: true
+        default: false
+      mode:
+        description: 'Build the store ZIP, or upload an update without publishing'
+        type: choice
+        required: true
+        default: package-only
+        options:
+          - package-only
+          - upload-draft
+
+permissions:
+  contents: read
+
+concurrency:
+  group: private-webstore-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Test and build the release ZIP
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Confirm release prerequisites
+        env:
+          RIGHTS_CONFIRMED: ${{ inputs.redistribution_authorized }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo 'Release builds are restricted to main.'; exit 1
+          fi
+          if [ "$RIGHTS_CONFIRMED" != "true" ]; then
+            echo 'STOP: redistribution permission has not been confirmed.'; exit 1
+          fi
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Extension tests
+        run: npm test -- --test-concurrency=1
+      - name: Backend tests and secret check
+        working-directory: backend
+        run: |
+          npm ci
+          npm test
+          npm run check:secrets
+      - name: Build and validate store-only package
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import fnmatch, hashlib, json, pathlib, re, subprocess, zipfile
+          root_dirs = {'_locales', 'ai', 'debug', 'extension-auth', 'icons', 'images', 'lang', 'rules', 'sync', 'ui'}
+          root_types = {'.js', '.html', '.css', '.svg', '.png', '.ico'}
+          asset_types = root_types | {'.json', '.jpg', '.jpeg', '.webp', '.woff', '.woff2', '.ttf'}
+          image_allowlist = {'images/logo.png', 'images/meetmemo-mark.png', 'images/tabler-icon-cloud-lock.svg'}
+          tracked = subprocess.check_output(['git', 'ls-files', '-z']).decode().split(chr(0))
+          files = {}
+          for name in sorted(filter(None, tracked)):
+              p = pathlib.Path(name)
+              parts = p.parts
+              if len(parts) == 1:
+                  include = (name == 'manifest.json' or p.suffix.lower() in root_types) and name != 'MeetMemo Claude Mode Interface.png'
+              else:
+                  include = parts[0] in root_dirs and p.suffix.lower() in asset_types
+                  if parts[0] == 'images':
+                      include = name in image_allowlist
+              if include:
+                  if p.is_symlink() or not p.is_file():
+                      raise SystemExit('Unexpected release file: ' + name)
+                  files[name] = p.read_bytes()
+          m = json.loads(files['manifest.json'])
+          assert m.get('manifest_version') == 3, 'Expected Manifest V3'
+          assert re.fullmatch(r'\d+(\.\d+){0,3}', m['version']), 'Invalid version'
+          assert all(0 <= int(n) <= 65535 for n in m['version'].split('.')), 'Invalid version component'
+          # The Web Store assigns the production extension ID and update service.
+          m.pop('key', None)
+          m.pop('update_url', None)
+          files['manifest.json'] = (json.dumps(m, indent=2, ensure_ascii=False) + '\n').encode()
+          prod = 'https://meetmemo-api.onrender.com'
+          assert prod + '/*' in m['host_permissions'], 'Production API host missing'
+          cfg = files['meetmemo.config.js'].decode()
+          assert re.search(r"apiBaseUrl\s*:\s*['\"]" + re.escape(prod) + r"['\"]", cfg), 'Not the production API config'
+          refs = [m['background']['service_worker'], m['action']['default_popup'], m['options_page'], *m['icons'].values(), '_locales/' + m['default_locale'] + '/messages.json']
+          for c in m.get('content_scripts', []):
+              refs += c.get('js', []) + c.get('css', [])
+          for r in m.get('declarative_net_request', {}).get('rule_resources', []):
+              refs.append(r['path'])
+          for w in m.get('web_accessible_resources', []):
+              for ref in w['resources']:
+                  if '*' in ref:
+                      if not any(fnmatch.fnmatch(f, ref) for f in files):
+                          raise SystemExit('Missing resource pattern: ' + ref)
+                  else:
+                      refs.append(ref)
+          missing = sorted(set(refs) - files.keys())
+          if missing:
+              raise SystemExit('Missing manifest resources: ' + ', '.join(missing))
+          # Check obvious private credentials without ever printing matched values.
+          secrets = [rb'-----BEGIN (?:RSA |EC |OPENSSH |ENCRYPTED )?PRIVATE KEY-----', rb'gh[pousr]_[A-Za-z0-9]{25,}', rb'github_pat_[A-Za-z0-9_]{40,}', rb'sk-(?:ant-|proj-)[A-Za-z0-9_-]{25,}', rb'GOCSPX-[A-Za-z0-9_-]{15,}', rb'AKIA[0-9A-Z]{16}', rb'sk_live_[A-Za-z0-9]{15,}']
+          for name, data in files.items():
+              if name.endswith(('.js', '.json', '.html', '.css')) and any(re.search(p, data) for p in secrets):
+                  raise SystemExit('Possible embedded secret in ' + name)
+          out = pathlib.Path('release/meetmemo-store.zip')
+          out.parent.mkdir(exist_ok=True)
+          with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
+              for name, data in sorted(files.items()):
+                  z.writestr(name, data)
+          with zipfile.ZipFile(out) as z:
+              assert z.testzip() is None and 'manifest.json' in z.namelist()
+              assert len(z.namelist()) == len(files)
+          print('Version:', m['version'], 'files:', len(files), 'SHA256:', hashlib.sha256(out.read_bytes()).hexdigest())
+          PY
+      - name: Store the reviewed package for one day
+        uses: actions/upload-artifact@v4
+        with:
+          name: meetmemo-store-${{ github.sha }}
+          path: release/meetmemo-store.zip
+          if-no-files-found: error
+          retention-days: 1
+
+  upload-draft:
+    name: Upload draft only (never publish)
+    needs: build
+    if: inputs.mode == 'upload-draft'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: chrome-web-store
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: meetmemo-store-${{ github.sha }}
+          path: release
+      - name: Upload to an existing private Web Store item
+        env:
+          CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
+          CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
+          CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+          CWS_PUBLISHER_ID: ${{ vars.CWS_PUBLISHER_ID }}
+          CWS_EXTENSION_ID: ${{ vars.CWS_EXTENSION_ID }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re, urllib.error, urllib.parse, urllib.request
+          keys = ['CWS_CLIENT_ID', 'CWS_CLIENT_SECRET', 'CWS_REFRESH_TOKEN', 'CWS_PUBLISHER_ID', 'CWS_EXTENSION_ID']
+          if any(not os.environ.get(k) for k in keys):
+              raise SystemExit('Configure the chrome-web-store environment credentials and IDs first.')
+          publisher = os.environ['CWS_PUBLISHER_ID']
+          item = os.environ['CWS_EXTENSION_ID']
+          if not re.fullmatch(r'[A-Za-z0-9_-]+', publisher) or not re.fullmatch(r'[a-p]{32}', item):
+              raise SystemExit('Invalid publisher or extension ID.')
+          def request_json(req, label):
+              try:
+                  with urllib.request.urlopen(req, timeout=120) as resp:
+                      return json.load(resp)
+              except urllib.error.HTTPError as exc:
+                  raise SystemExit(f'{label} failed with HTTP {exc.code}; check the Dashboard.') from None
+          form = urllib.parse.urlencode({'client_id': os.environ['CWS_CLIENT_ID'], 'client_secret': os.environ['CWS_CLIENT_SECRET'], 'refresh_token': os.environ['CWS_REFRESH_TOKEN'], 'grant_type': 'refresh_token'}).encode()
+          token = request_json(urllib.request.Request('https://oauth2.googleapis.com/token', data=form), 'Token refresh')['access_token']
+          url = f'https://chromewebstore.googleapis.com/upload/v2/publishers/{publisher}/items/{item}:upload'
+          req = urllib.request.Request(url, data=pathlib.Path('release/meetmemo-store.zip').read_bytes(), headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/zip'}, method='POST')
+          result = request_json(req, 'Draft upload')
+          state = result.get('uploadState', 'UNKNOWN')
+          if state not in ('SUCCEEDED', 'IN_PROGRESS'):
+              raise SystemExit('Upload not successful; check the Dashboard. State: ' + str(state))
+          print('Draft upload state:', state)
+          print('No publish request was sent. Verify the package, Private visibility and trusted testers in the Developer Dashboard before manually submitting for review.')
+          PY

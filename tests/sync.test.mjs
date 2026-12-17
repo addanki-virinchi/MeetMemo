@@ -83,13 +83,28 @@ const texts = (backend) => backend.all().map((s) => s.text).sort();
 const status = (browser) => browser.local.data.get('meetmemo_sync_status');
 const queueKeys = (browser) => [...browser.local.data.keys()].filter((k) => k.startsWith('meetmemo_q:'));
 
+// setImmediate ticks alone do not guarantee that WebCrypto and the worker's
+// asynchronous queue drain have finished, particularly on a busy CI runner.
+async function waitFor(predicate, label, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() >= deadline) assert.fail(`Timed out waiting for ${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+const saved = (browser, backend, expected) =>
+  JSON.stringify(texts(backend)) === JSON.stringify(expected) && queueKeys(browser).length === 0;
+const segmentRequests = (backend) => backend.st.requests.filter((r) => r.path.endsWith('/segments'));
+
 // ---------------------------------------------------------------- SYNC-01 revisions
 
 test('SYNC-01: version 2 -> acknowledged -> late version 1 never overwrites', async () => {
   const browser = createBrowser(); const backend = meetingsBackend();
   const worker = startWorker(browser, backend); await signIn(worker, 'A');
   const tab = meetTab(browser);
-  tab.speak('1/@a', 'new', 2); tab.flush(); await settle(60);
+  tab.speak('1/@a', 'new', 2); tab.flush();
+  await waitFor(() => saved(browser, backend, ['new']), 'revision 2 to be saved');
   assert.deepEqual(texts(backend), ['new']);
   tab.speak('1/@a', 'old', 1); tab.flush(); await settle(60);
   assert.deepEqual(texts(backend), ['new']);
@@ -100,10 +115,12 @@ test('SYNC-01: equal revision with identical text is a duplicate; with new text 
   const browser = createBrowser(); const backend = meetingsBackend();
   const worker = startWorker(browser, backend); await signIn(worker, 'A');
   const tab = meetTab(browser);
-  tab.speak('m', 'hello', 3); tab.flush(); await settle(60);
+  tab.speak('m', 'hello', 3); tab.flush();
+  await waitFor(() => saved(browser, backend, ['hello']), 'initial revision to be saved');
   tab.speak('m', 'hello', 3); tab.flush(); await settle(60);
   assert.equal(backend.st.requests.filter((r) => r.path.endsWith('/segments')).length, 1);
-  tab.speak('m', 'hello world', 3); tab.flush(); await settle(60);
+  tab.speak('m', 'hello world', 3); tab.flush();
+  await waitFor(() => saved(browser, backend, ['hello world']), 'changed text with equal revision to be saved');
   assert.deepEqual(texts(backend), ['hello world']);
 });
 
@@ -111,11 +128,17 @@ test('SYNC-01: edits arriving while an upload is in flight are preserved', async
   const browser = createBrowser(); const backend = meetingsBackend();
   const worker = startWorker(browser, backend); await signIn(worker, 'A');
   const tab = meetTab(browser);
-  backend.st.holdSegments = deferred();
-  tab.speak('m', 'v1', 1); tab.flush(); await settle(40);
-  tab.speak('m', 'v2', 2); tab.flush(); await settle(40); // reaches the durable queue during the held upload
-  const hold = backend.st.holdSegments; backend.st.holdSegments = null; hold.resolve();
-  await settle(120);
+  const hold = deferred(); backend.st.holdSegments = hold;
+  try {
+    tab.speak('m', 'v1', 1); tab.flush();
+    await waitFor(() => segmentRequests(backend).length === 1, 'first upload to be in flight');
+    tab.speak('m', 'v2', 2); tab.flush();
+    await waitFor(() => queueKeys(browser).some((key) => browser.local.data.get(key)?.lines?.m?.rev === 2),
+      'revision 2 to reach the durable queue');
+  } finally {
+    backend.st.holdSegments = null; hold.resolve();
+  }
+  await waitFor(() => saved(browser, backend, ['v2']), 'revision 2 to be saved and acknowledged');
   assert.deepEqual(texts(backend), ['v2']);
   assert.deepEqual(queueKeys(browser), []);
 });

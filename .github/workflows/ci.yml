@@ -1,4 +1,5 @@
-# Tests every push to main, then packages the extension. Render deploys the backend only when these
+# Tests every push to main and PR; package artifacts require explicit redistribution authorization.
+# Render deploys the backend only when these
 # checks pass (render.yaml: autoDeployTrigger: checksPass). No secrets are needed.
 # Don't add a `paths:` filter: a commit with no checks is never deployed by Render.
 name: CI
@@ -49,6 +50,9 @@ jobs:
 
   package:
     name: Package extension
+    # Do not create a public-repository artifact while rights are unconfirmed.
+    # The separate private-webstore-release workflow is the normal release path.
+    if: github.ref == 'refs/heads/main' && vars.CWS_REDISTRIBUTION_AUTHORIZED == 'true'
     needs: [extension, backend]
     runs-on: ubuntu-latest
     timeout-minutes: 10
