@@ -1,14 +1,10 @@
-// MEET-CAPTURE-* (F24): Google Meet live captions with native captions (CC) off use the capture path of
-// the third commit (492cea7): MeetMemo's own caption channels + one caption-language subscription on
-// Meet's media-session channel, kept alive by the bundle's original watchdog (dPe).
-// These run the real page adapter (googlemeet.inline.js) in a fake page and the watchdog cut out of the
-// bundle; none of them is a live Google Meet test (see CLAUDE.md, Manual checks 13).
+// The real page adapter and watchdog run against simulated Meet and WebRTC events.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { read, settle } from './harness.mjs';
 
-test('MEET-CAPTURE-01: the original watchdog always runs, the page adapter is the original, no second recovery engine is loaded', () => {
+test('MEET-CAPTURE-01: one meeting-scoped watchdog runs alongside the original capture path', () => {
   const c = read('content.js');
   assert.equal(c.split('captionsSilenceWatchdog=dPe(),').length - 1, 1, 'bundle starts dPe() unconditionally');
   assert.equal(c.split('MEETMEMO_MEET_HEALTH').length - 1, 0);
@@ -18,6 +14,10 @@ test('MEET-CAPTURE-01: the original watchdog always runs, the page adapter is th
     assert.equal(m.split(kept).length - 1, 1, kept);
   }
   const manifest = JSON.parse(read('manifest.json'));
+  const recovery = manifest.content_scripts.find(entry => entry.js.includes('sync/meet-recovery.js'));
+  assert.deepEqual(recovery.matches, ['*://meet.google.com/*-*-*']);
+  assert.equal(recovery.run_at, 'document_start');
+  assert.ok(read('background.js').includes('files:["sync/meet-recovery.js","content.js"]'));
   const all = manifest.content_scripts.flatMap((s) => s.js);
   assert.equal(all.includes('sync/meet-health.js'), false);
   const inj = manifest.content_scripts.find((s) => s.js.includes('rtcinjector.js'));
@@ -25,35 +25,109 @@ test('MEET-CAPTURE-01: the original watchdog always runs, the page adapter is th
   assert.equal(inj.run_at, 'document_start', 'before Meet creates its peer connection');
 });
 
-// ---------------------------------------------------------------- the original watchdog (bundle)
-
-function loadWatchdog() {
-  const c = read('content.js');
-  const start = c.indexOf('function XY({silenceMs:e,');
-  const end = c.indexOf('var sPe=', start);
-  assert.ok(start > 0 && end > start, 'watchdog factory found in the bundle');
-  const ctx = vm.createContext({});
-  vm.runInContext(`${c.slice(start, end)};this.XY=XY;`, ctx);
-  return ctx.XY;
+function session() {
+  const page = meetPage();
+  const { win, document, pc, rtc } = page;
+  let now = 1000000, timer, paused = false, speaking = true;
+  win.location.hostname = 'meet.google.com';
+  win.Date = class extends Date { static now() { return now; } };
+  win.MutationObserver = class { disconnect() {} observe() {} };
+  win.setInterval = fn => { timer = fn; return 1; };
+  win.clearInterval = () => { timer = null; };
+  document.querySelectorAll = () => [];
+  win.MEETMEMO_PANEL = { currentTranscript: () => ({ isPaused: paused }) };
+  pc.getStats = async () => new Map([['audio', {
+    id: 'audio', kind: 'audio', type: 'inbound-rtp', audioLevel: speaking ? 0.1 : 0
+  }]]);
+  vm.runInContext(read('sync/meet-recovery.js'), win);
+  rtc({ type: 'con' });
+  rtc({ type: 'setGoogleMeetLanguage', languageCode: 'en-US', languageId: 1 });
+  const recovery = win.MEETMEMO_MEET_RECOVERY;
+  recovery.start();
+  return {
+    ...page, recovery, stats: recovery.stats,
+    pause(value) { paused = value; },
+    speak(value) { speaking = value; },
+    packet() { document.dispatchEvent({ type: 'MeetMemo-captions-parsed' }); },
+    async advance(seconds) {
+      for (let i = 0; i < seconds; i += 2) {
+        now += 2000;
+        timer?.();
+        await new Promise(resolve => setImmediate(resolve));
+      }
+    }
+  };
 }
 
-test('MEET-CAPTURE-02: the fast watchdog re-sends the subscription after 5 s of speech without captions, never during silence', () => {
-  const XY = loadWatchdog();
-  let t = 0; const recovered = [];
-  // The bundle's fast level (j2): silence 5 s, speaking within 5 s, 2 attempts per episode, 50 per meeting.
-  const w = XY({ silenceMs: 5000, speakingRecencyMs: 5000, maxAttempts: 2, meetingLimits: () => ({ maxRecoveriesPerMeeting: 50, maxEscalationsPerMeeting: 0 }), recover: (ms, n) => recovered.push({ at: t, n }), now: () => t });
-  w.notePacket();
-  for (t = 0; t <= 60000; t += 2000) w.check(); // a minute of silence: nobody speaks
-  assert.equal(recovered.length, 0, 'silence is not a stall');
-  w.notePacket();
-  const from = t;
-  for (; t <= from + 12000; t += 2000) { w.noteSpeaking(); w.check(); } // speech, no captions
-  assert.ok(recovered.length >= 1 && recovered[0].at - from <= 6000, `recovered within ~5 s (${JSON.stringify(recovered)})`);
-  const n = recovered.length;
-  w.notePacket(); // captions back: the episode resets
-  w.noteSpeaking(); w.check();
-  assert.equal(recovered.length, n);
+test('MEET-CAPTURE-02: missing first caption and prolonged outage still recover after three hours', async () => {
+  const p = session();
+  await p.advance(16);
+  assert.ok(p.stats().requests > 0);
+  await p.advance(3 * 3600);
+  const { requests, rebuilds } = p.stats();
+  assert.ok(requests > 50 && rebuilds > 10 && requests + rebuilds < 210);
+  await p.advance(180);
+  assert.ok(p.stats().requests > requests && p.stats().rebuilds > rebuilds);
+  assert.equal(p.pc.channels.filter(c => c.readyState === 'open').length, 2);
+  p.packet();
+  const before = p.stats().requests;
+  await p.advance(14);
+  assert.ok(p.stats().requests > before, 'success resets backoff');
 });
+
+test('MEET-CAPTURE-05: quiet call, speech resumes, pause, resume and leave', async () => {
+  const p = session();
+  p.speak(false);
+  p.packet();
+  await p.advance(600);
+  assert.equal(p.stats().rebuilds, 0);
+  assert.ok(p.stats().requests <= 7);
+  const before = p.stats().requests;
+  p.speak(true);
+  await p.advance(16);
+  assert.ok(p.stats().requests > before);
+  p.pause(true);
+  const count = p.ms.sent.length;
+  await p.advance(600);
+  assert.equal(p.ms.sent.length, count);
+  p.pause(false);
+  await p.advance(12);
+  assert.ok(p.ms.sent.length > count);
+  p.recovery.stop();
+  const stopped = p.stats();
+  p.packet();
+  await p.advance(120);
+  assert.deepEqual(p.stats(), stopped);
+  assert.equal(stopped.active, false);
+});
+
+test('MEET-CAPTURE-06: reconnect replaces missing channels without closing Meet-owned channels', async () => {
+  const p = session();
+  await p.advance(6);
+  p.pc.connectionState = 'disconnected';
+  await p.advance(30);
+  const pc = new p.win.RTCPeerConnection();
+  const media = new p.RTCDataChannel('media-session');
+  pc.dispatchEvent({ type: 'datachannel', channel: media });
+  pc.dispatchEvent({ type: 'datachannel', channel: new p.RTCDataChannel('collections') });
+  await p.advance(26);
+  assert.ok(media.sent.some(bytes => hasText(bytes, 'en-US')));
+  assert.ok(pc.channels.some(c => c.label === 'captions'));
+  const native = pc.createDataChannel('captions');
+  p.rtc({ type: 'recoverGoogleMeetCaptionsChannel', attempt: 1 });
+  p.recovery.stop();
+  assert.equal(native.readyState, 'open');
+});
+
+test('MEET-CAPTURE-07: normal packets for three hours cause no retries even without backend or AI', async () => {
+  const p = session();
+  for (let i = 0; i < 2700; i++) {
+    p.packet();
+    await p.advance(4);
+  }
+  assert.equal(p.stats().requests + p.stats().rebuilds, 0);
+});
+
 
 // ---------------------------------------------------------------- the real page adapter
 
@@ -61,11 +135,12 @@ function meetPage() {
   class ET {
     constructor() { this.l = {}; }
     addEventListener(t, f) { (this.l[t] ??= []).push(f); }
-    removeEventListener() {}
+    removeEventListener(t, f) { this.l[t] = (this.l[t] || []).filter(x => x !== f); }
     dispatchEvent(e) { (this.l[e.type] || []).slice().forEach((f) => f(e)); return true; }
   }
   class RTCDataChannel extends ET {
     constructor(label) { super(); this.label = label; this.readyState = 'open'; this.sent = []; this.id = 0; }
+    close() { this.readyState = 'closed'; }
     send(d) { this.sent.push(new Uint8Array(d)); }
   }
   class RTCPeerConnection extends ET {
@@ -102,7 +177,7 @@ function meetPage() {
   pc.dispatchEvent({ type: 'datachannel', channel: coll });
   const rtc = (detail) => docEl.dispatchEvent(new win.CustomEvent('MeetMemo-rtc', { detail }));
   const runTimers = (maxMs) => { for (const t of timers.splice(0)) if (t.ms <= maxMs) t.f(); };
-  return { pc, ms, events, rtc, runTimers, timers };
+  return { pc, ms, events, rtc, runTimers, timers, win, document, RTCDataChannel };
 }
 
 // Minimal protobuf rewrite: drop every length-delimited field equal to `value`, fixing parent lengths.
@@ -163,4 +238,25 @@ test('MEET-CAPTURE-04: Meet clearing its caption config passes through and MeetM
   page.rtc({ type: 'recoverGoogleMeetCaptionsChannel', silentSeconds: 60, attempt: 1 });
   await settle(5);
   assert.ok(page.pc.channels.slice(n).some((c) => c.label === 'captions'), 'caption channel recreated');
+});
+
+test('MEET-CAPTURE-08: chat cannot mask lost speech and diagnostics separate panel and upload', async () => {
+  const p = session();
+  p.win.MEETMEMO_PANEL.currentTranscript = () => ({ blocks: [{ type: 'transcript' }] });
+  p.win.MEETMEMO_SYNC = { currentMeeting: () => ({ sessionId: 'call' }), stats: () => ({ pending: 3 }) };
+  p.win.MeetMemoSession = { KEY: 'user', STATUS_KEY: 'sync', toUser: x => x, statusFor: x => x };
+  p.win.chrome = { storage: { local: { get: async () => ({
+    sync: { meetings: { call: { state: 'saved', savedAt: 42, meetingCode: 'private' } } }
+  }) } } };
+  for (let i = 0; i < 10; i++) {
+    p.document.documentElement.dispatchEvent({ type: 'MeetMemo-message', detail: {
+      type: 'speech', messages: [{ type: 'chat', text: 'private' }]
+    } });
+    await p.advance(2);
+  }
+  const report = await p.recovery.diagnostics();
+  assert.ok(report.requests > 0 && report.lastPanelUpdateAt > 0);
+  assert.equal(report.sync.pending, 3);
+  assert.equal(report.upload.savedAt, 42);
+  assert.equal(JSON.stringify(report).includes('private'), false);
 });

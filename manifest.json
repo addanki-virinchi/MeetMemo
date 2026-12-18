@@ -69,6 +69,11 @@
  },
  "content_scripts": [
   {
+   "matches": ["*://meet.google.com/*-*-*"],
+   "js": ["sync/meet-recovery.js"],
+   "run_at": "document_start"
+  },
+  {
    "matches": [
     "*://meet.google.com/*-*-*",
     "*://*.zoom.us/*",
