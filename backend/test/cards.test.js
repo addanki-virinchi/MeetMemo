@@ -614,3 +614,48 @@ test('CARDS-14: a pass with nothing new from the client makes no model call; the
   await pass('U1', id, [...SUBSTANCE, ...MORE], { force: 'ask' });
   assert.ok(calls.length > n + 1);
 });
+
+test('Cards preparation is owner-only, is not history, and an open reuses the matching answer', async () => {
+  const id = await meeting('U1');
+  const doc = db.collection('meetings').doc(id).collection('aiCards').doc('kready11');
+  await doc.set({ kind: 'answer', type: 'worry', text: 'What changed?', status: 'open', sources: ['s4'] });
+  const url = '/v1/meetings/' + id + '/ai/cards/kready11/';
+  const body = { lines: SUBSTANCE };
+  script.open = () => ({ say: 'Prepared reply' });
+  assert.equal((await call('U2', 'POST', url + 'prepare', body)).status, 404);
+  assert.equal(calls.length, 0);
+  const r = await call('U1', 'POST', url + 'prepare', body);
+  assert.equal(r.body.draft.spoken.say, 'Prepared reply');
+  assert.equal((await doc.get()).data().spoken, undefined);
+  assert.equal((await doc.get()).data().opened, undefined);
+  assert.equal((await doc.get()).data().seen, undefined);
+  const opened = await call('U1', 'POST', url + 'open', body);
+  assert.equal(opened.body.card.spoken.say, 'Prepared reply');
+  assert.equal((await doc.get()).data().opened, true);
+  assert.equal(calls.length, 1);
+});
+
+test('Cards preparation invalidates on changed context, language, model and expiry', async () => {
+  const id = await meeting('U1');
+  const doc = db.collection('meetings').doc(id).collection('aiCards').doc('kready22');
+  await doc.set({ kind: 'answer', type: 'worry', text: 'What changed?', status: 'open', sources: ['s4'] });
+  const url = '/v1/meetings/' + id + '/ai/cards/kready22/';
+  script.open = () => ({ say: 'Response ' + calls.length });
+  const body = { lines: SUBSTANCE };
+  const prepare = () => call('U1', 'POST', url + 'prepare', body);
+  await Promise.all([prepare(), prepare()]);
+  assert.equal(calls.length, 1);
+  body.lines = [...SUBSTANCE, ...MORE];
+  await prepare();
+  body.answerLanguage = 'fr';
+  await prepare();
+  body.model = 'claude-sonnet-5-5';
+  await prepare();
+  assert.equal(calls.length, 4);
+  const old = clock;
+  try {
+    clock += 91000;
+    const r = await call('U1', 'POST', url + 'open', body);
+    assert.equal(r.body.card.spoken.say, 'Response 5');
+  } finally { clock = old; }
+});

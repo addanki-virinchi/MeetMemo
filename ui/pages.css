@@ -508,3 +508,9 @@ details.faq .answer p:last-child { margin-bottom: 0; }
 .check-quote { display: block; color: var(--ink-2); font-style: italic; font-size: 13px; }
 .check-body { display: grid; gap: 2px; }
 .check-body > p { margin: 4px 0 0; }
+
+.export-picker { width: min(350px, 90vw); padding: 20px; border: 1px solid var(--line); border-radius: 16px; color: var(--ink); background: var(--surface); box-shadow: 0 16px 48px #0002; }
+.export-picker::backdrop { background: #15192366; }
+.export-picker h2 { margin: 0 0 16px; font-size: 17px; overflow-wrap: anywhere; }
+.export-picker .btn { display: flex; justify-content: center; width: 100%; margin-top: 8px; }
+.export-picker .btn.primary { background: var(--accent); color: var(--on-accent); }

@@ -219,13 +219,23 @@
     }
 
     // Writes (or returns) the card's spoken line, and keeps the stored list in step.
-    async function open({ tab, meeting, cardId, lines, userName }) {
+    async function open({ tab, meeting, cardId, lines, userName, prepare = false, meetingId }) {
       const user = await authority.getUser();
       if (!user) throw fail('signed_out');
       const mapping = await mappingFor(user.uid, tab, meeting);
       if (!mapping?.meetingId) throw fail('no_meeting');
+      if (meetingId && mapping.meetingId !== meetingId) throw fail('account_changed');
+      if (prepare) {
+        const prefs = (await storage.get(PREFS_KEY))[PREFS_KEY];
+        if (prefs?.cardsPrepare === false || !(await isOn(user.uid, mapping.meetingId))) return null;
+      }
       const body = { lines: await toLines(lines, mapping.scheme), ...(await commonBody(user, { userName })), model: (await cardsChoice()).model };
       const path = `/v1/meetings/${encodeURIComponent(mapping.meetingId)}/ai/cards/${encodeURIComponent(cardId)}/open`;
+      if (prepare) {
+        const response = await call(user.uid, path.replace(/open$/, 'prepare'), body);
+        if ((await authority.getUser())?.uid !== user.uid || !(await isOn(user.uid, mapping.meetingId))) return null;
+        return response.draft;
+      }
       let data;
       try {
         data = await call(user.uid, path, body);
@@ -323,11 +333,11 @@
         await push(d);
         return;
       }
-      if (!d.tab || !['open', 'dismiss', 'seen'].includes(msg?.type)) return;
+      if (!d.tab || !['prepare', 'open', 'dismiss', 'seen'].includes(msg?.type)) return;
       let reply;
       try {
-        const args = { tab: d.tab, meeting: d.meeting, cardId: String(msg.cardId || ''), lines: msg.lines, userName: msg.userName, ids: msg.ids };
-        const data = msg.type === 'open' ? await cards.open(args) : msg.type === 'dismiss' ? await cards.dismiss(args) : await cards.seen(args);
+        const args = { prepare: msg.type === 'prepare', meetingId: msg.meetingId, tab: d.tab, meeting: d.meeting, cardId: String(msg.cardId || ''), lines: msg.lines, userName: msg.userName, ids: msg.ids };
+        const data = (msg.type === 'open' || args.prepare) ? await cards.open(args) : msg.type === 'dismiss' ? await cards.dismiss(args) : await cards.seen(args);
         reply = { type: 'result', reqId: msg.reqId, ok: true, data };
       } catch (err) {
         const code = err?.name === 'TimeoutError' ? 'timeout' : err instanceof TypeError ? 'network' : err?.code || 'failed';

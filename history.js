@@ -98,9 +98,9 @@ function buildCard(item) {
   del.addEventListener('click', () => removeMeeting(item, del));
   const dl = el('button', 'btn small ghost');
   dl.type = 'button';
-  dl.title = 'Download this transcript as a .txt file';
-  dl.setAttribute('aria-label', `Download meeting ${heading.title} as a text file`);
-  dl.append(svg('<path d="M12 4v12"/><path d="m6 10 6 6 6-6"/><path d="M4 20h16"/>'), '.txt');
+  dl.title = 'Download meeting files';
+  dl.setAttribute('aria-label', `Download meeting ${heading.title} as TXT or ZIP`);
+  dl.append(svg('<path d="M12 4v12"/><path d="m6 10 6 6 6-6"/><path d="M4 20h16"/>'), 'Download');
   dl.addEventListener('click', () => downloadMeeting(item, dl));
   actions.append(open, askAi, recap, dl, del);
 
@@ -258,16 +258,10 @@ function exportStatus(msg, kind = '') {
 
 // The whole saved transcript of one meeting as text. A transcript too long to load completely
 // is exported with what loaded and says so in its header, never passed off as complete.
-async function meetingText(m, uid) {
+async function meetingText(m, uid, kind) {
   const { items, complete } = await api.listAllSegments(m.id, { expectUid: uid });
   const note = complete ? '' : 'Incomplete: this transcript is too long to export completely; only the first part is included.';
-  // Version 3 cards saved with the meeting; a meeting without cards (or an older server) has none.
-  let cards = [];
-  try { cards = (await api.listCards?.(m.id, { expectUid: uid }))?.all || []; } catch { cards = []; }
-  // Every Claude-tab answer and Ask question with its answer (F22); an older server has none.
-  let claude = [];
-  try { claude = (await api.getClaudeLog?.(m.id, { expectUid: uid }))?.entries || []; } catch { claude = []; }
-  return { text: F.transcriptText(m, items, { note }) + F.claudeText(claude, items) + F.cardsText(cards, items), complete };
+  return { text: await F.exportParts(api, m, items, uid, kind, { note }), complete };
 }
 
 async function downloadMeeting(item, button) {
@@ -276,13 +270,15 @@ async function downloadMeeting(item, button) {
   if (!user) return;
   button.disabled = true;
   try {
-    const { text, complete } = await meetingText(item.m, user.uid);
+    const kind = await F.chooseExport(item.heading.title);
+    if (!kind || myGen !== gen) return;
+    const { text, complete } = await meetingText(item.m, user.uid, kind);
     if (myGen !== gen) return;
-    F.downloadText(F.exportFileName(item.heading.title, item.created), F.exportFile([text]));
+    F.downloadParts(item.heading.title, item.created, [text], kind);
     exportStatus(complete ? '' : `${item.heading.title}: only the first part of this long transcript was exported.`, complete ? '' : 'warn');
   } catch (e) {
     if (myGen !== gen || e.code === 'account_changed') return;
-    exportStatus(`Couldn't export the transcript. ${friendly(e)}`, 'error');
+    exportStatus(`Couldn't export the selected files. ${friendly(e)}`, 'error');
   } finally {
     button.disabled = false;
   }
@@ -298,6 +294,8 @@ async function exportAll() {
   exporting = true;
   $('export-all').disabled = true;
   try {
+    const kind = await F.chooseExport('All saved meetings');
+    if (!kind || stale()) return;
     exportStatus('Finding your meetings…');
     const all = [];
     let next;
@@ -318,7 +316,7 @@ async function exportAll() {
       while (at < all.length) {
         const i = at++;
         try {
-          const r = await meetingText(all[i], user.uid);
+          const r = await meetingText(all[i], user.uid, kind);
           texts[i] = r.text;
           if (!r.complete) partial += 1;
         } catch (e) {
@@ -326,14 +324,14 @@ async function exportAll() {
           failed.push(F.meetingHeading(all[i]).title);
         }
         done += 1;
-        if (!stale()) exportStatus(`Exporting transcripts… ${done} of ${all.length}`);
+        if (!stale()) exportStatus(`Preparing files… ${done} of ${all.length}`);
       }
     };
     await Promise.all(Array.from({ length: Math.min(EXPORT_CONCURRENCY, all.length) }, worker));
     if (stale()) return;
     const parts = texts.filter(Boolean);
-    if (!parts.length) { exportStatus(`Couldn't export any transcripts. Try again in a moment.`, 'error'); return; }
-    F.downloadText(F.exportFileName(`${parts.length} meeting${parts.length === 1 ? '' : 's'}`, new Date()), F.exportFile(parts));
+    if (!parts.length) { exportStatus(`Couldn't export the selected files. Try again in a moment.`, 'error'); return; }
+    F.downloadParts(`${parts.length} meeting${parts.length === 1 ? '' : 's'}`, new Date(), parts, kind);
     const notes = [];
     if (partial) notes.push(`${partial} long transcript${partial === 1 ? ' was' : 's were'} only partly included (marked in the file)`);
     if (failed.length) notes.push(`couldn't load ${failed.length === 1 ? `"${failed[0]}"` : `${failed.length} meetings`}; try again to include ${failed.length === 1 ? 'it' : 'them'}`);

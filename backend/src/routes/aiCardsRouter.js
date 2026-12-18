@@ -30,6 +30,7 @@ import {
 //                          nothing new since the last completed pass (`ran.unchanged`). Returns the
 //                          ranked list.
 //   POST /seen             { ids } cards the user has seen in the open tab
+//   POST /:cardId/prepare  short-lived suggestion only, never writes an interaction
 //   POST /:cardId/open     writes the card's spoken line once (later taps return the same line);
 //                          for an Ask card also `why` (what it uncovers) and `listenFor`
 //   POST /:cardId/dismiss  hides the card for good
@@ -317,7 +318,26 @@ export function createCardsRouter({
     res.json({ card: publicCard({ ...card, dismissed: true, dismissedAt: card.dismissedAt || now() }) });
   }));
 
-  async function writeSpoken(req, body, ref, snap, cref, card) {
+  // Share a generation with an overlapping click only when the actual model
+  // inputs match (including merged captions, documents, screens and language).
+  // Firestore remains the source of truth for user-opened cards.
+  const drafts = new Map();
+  function answerFor(key, params, preparing) {
+    const fingerprint = crypto.createHash('sha256').update(JSON.stringify(params)).digest('hex');
+    const cached = drafts.get(key);
+    if (cached?.fingerprint === fingerprint && cached.expires > now()) return cached.job;
+    if (!preparing) return callModel(params, openTimeoutMs, 'open');
+    const entry = { fingerprint, expires: now() + 90_000 };
+    const remove = () => { if (drafts.get(key) === entry) drafts.delete(key); };
+    entry.job = callModel(params, openTimeoutMs, 'prepare').catch(err => { remove(); throw err; });
+    drafts.set(key, entry);
+    setTimeout(remove, 90_000).unref();
+    if (drafts.size > 256) drafts.delete(drafts.keys().next().value);
+    return entry.job;
+  }
+
+  async function writeSpoken(req, body, ref, snap, cref, card, preparing = false) {
+    const cacheKey = JSON.stringify([req.user.uid, ref.id, card.id]);
     let say;
     let follow = null;
     let notes = {};
@@ -335,7 +355,7 @@ export function createCardsRouter({
       const params = withFormat(applyModelChoice(buildOpenRequest({
         model, docsBlock: buildDocsBlock(docs), transcript, screens, card, segmentToLabel: transcript.segmentToLabel, latest, answerLanguage: body.answerLanguage,
       }), { model: body.model, effort: OPEN_EFFORT }, { fallback: model }), isAsk ? ASK_OPEN_OUTPUT : OPEN_OUTPUT);
-      const out = await callModel(params, openTimeoutMs, 'open');
+      const out = await answerFor(cacheKey, params, preparing);
       // Which model wrote it, for the interaction history (F22).
       notes = { model: params.model, effort: OPEN_EFFORT };
       say = String(out.say || '').trim() || (isAsk ? card.question || card.text : '');
@@ -350,9 +370,26 @@ export function createCardsRouter({
     }
     const at = now();
     const spoken = { say: say.slice(0, 2000), ask: follow?.question || null, askCardId: follow?.id || null, ...notes, at };
+    if (preparing) return { id: card.id, spoken };
+    drafts.delete(cacheKey);
     await cref.set({ spoken, opened: true, openedAt: at, seen: true, seenAt: card.seenAt || at }, { merge: true });
     return { ...card, spoken, opened: true, openedAt: at, seen: true, seenAt: card.seenAt || at };
   }
+
+  router.post('/:cardId/prepare', limiter, asyncHandler(async (req, res) => {
+    const body = openSchema.parse(req.body || {});
+    const { ref, snap } = await ownedMeeting(req);
+    const { cref, card } = await cardOf(ref, req.params.cardId);
+    if (card.kind !== 'answer' || card.status !== 'open' || card.dismissed || card.spoken) {
+      res.json({ draft: null });
+      return;
+    }
+    if (!anthropic) throw httpError(503, 'ai_unavailable', AI_MESSAGES.ai_unavailable);
+    const key = [ref.id, card.id].join('/');
+    if (opening.has(key)) { res.json({ draft: null }); return; }
+    const draft = await writeSpoken(req, body, ref, snap, cref, card, true);
+    res.json({ draft });
+  }));
 
   router.post('/:cardId/open', limiter, asyncHandler(async (req, res) => {
     const body = openSchema.parse(req.body || {});

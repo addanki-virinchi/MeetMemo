@@ -198,9 +198,111 @@
     return `MeetMemo ${label} ${stamp}${suffix ? ` ${suffix}` : ''}.txt`.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '-').slice(0, 180);
   }
 
+  const sections = ['Transcript', 'Cards', 'Claude'];
+
+  function chooseExport(label) {
+    return new Promise(resolve => {
+      const dialog = document.createElement('dialog');
+      dialog.className = 'export-picker';
+      dialog.setAttribute('aria-label', 'Download meeting files');
+      const title = document.createElement('h2');
+      title.textContent = label;
+      dialog.append(title);
+      for (const key of [...sections, 'All', 'Cancel']) {
+        const button = document.createElement('button');
+        button.className = key === 'All' ? 'btn primary' : 'btn ghost';
+        button.textContent = key === 'All' ? 'Download all (.zip)' : key === 'Cancel' ? key : key + ' (.txt)';
+        button.addEventListener('click', () => dialog.close(key === 'Cancel' ? '' : key));
+        dialog.append(button);
+      }
+      dialog.addEventListener('close', () => { dialog.remove(); resolve(dialog.returnValue || null); });
+      document.body.append(dialog);
+      dialog.showModal();
+    });
+  }
+
+  // Each section gets its own heading. Never mix the transcript into an AI download.
+  async function exportParts(api, meeting, items, uid, kind, options = {}) {
+    const heading = meetingHeading(meeting);
+    const header = [heading.title, toDate(meeting.createdAt)?.toLocaleString()].filter(Boolean).join('\n');
+    const opts = { expectUid: uid };
+    const parts = {};
+    await Promise.all((kind === 'All' ? sections : [kind]).map(async key => {
+      if (key === 'Transcript') {
+        parts[key] = transcriptText(meeting, items, options);
+      } else if (key === 'Cards') {
+        const { all } = await api.listCards(meeting.id, opts);
+        const answered = all.filter(c => c.spoken?.say);
+        const other = all.filter(c => !c.spoken?.say);
+        const qa = cardsText(answered, items);
+        const remaining = other.length ? '\nSuggestions without saved answers\n' + cardsText(other, items) : '';
+        parts[key] = header + '\n' + (qa + remaining || '\nNo cards were saved.\n');
+      } else {
+        const { entries } = await api.getClaudeLog(meeting.id, opts);
+        parts[key] = header + '\n' + (claudeText(entries, items) || '\nNo Claude interactions were saved.\n');
+      }
+    }));
+    return parts;
+  }
+
+  // ZIP32, stored UTF-8 files. No dependency, upload or extra browser permission.
+  function zipSections(files) {
+    const encoder = new TextEncoder();
+    const table = Uint32Array.from({ length: 256 }, (_, x) => {
+      for (let i = 0; i < 8; i++) x = (x >>> 1) ^ ((x & 1) ? 0xedb88320 : 0);
+      return x;
+    });
+    const chunks = [], directory = [];
+    let offset = 0, size = 0;
+    for (const key of sections) {
+      const name = encoder.encode(key + '.txt'), data = encoder.encode(files[key]);
+      let crc = -1;
+      for (const byte of data) crc = (crc >>> 8) ^ table[(crc ^ byte) & 255];
+      const local = new DataView(new ArrayBuffer(30));
+      local.setUint32(0, 0x04034b50, true);
+      local.setUint16(4, 20, true);
+      local.setUint16(6, 0x800, true);
+      local.setUint16(12, 33, true); // Jan 1, 1980
+      local.setUint32(14, ~crc, true);
+      local.setUint32(18, data.length, true);
+      local.setUint32(22, data.length, true);
+      local.setUint16(26, name.length, true);
+      chunks.push(local, name, data);
+      const entry = new DataView(new ArrayBuffer(46));
+      entry.setUint32(0, 0x02014b50, true);
+      entry.setUint16(4, 20, true);
+      new Uint8Array(entry.buffer, 6).set(new Uint8Array(local.buffer, 4));
+      entry.setUint32(42, offset, true);
+      directory.push(entry, name);
+      offset += 30 + name.length + data.length;
+      size += 46 + name.length;
+      if (offset + size > 0xffffffff) throw new Error('Export too large. Download meetings individually.');
+    }
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true);
+    end.setUint16(8, sections.length, true);
+    end.setUint16(10, sections.length, true);
+    end.setUint32(12, size, true);
+    end.setUint32(16, offset, true);
+    return new Blob([...chunks, ...directory, end], { type: 'application/zip' });
+  }
+
+  function downloadParts(label, date, parts, kind) {
+    const file = key => exportFile(parts.map(p => p[key]));
+    const name = exportFileName(label.slice(0, 125), date, kind === 'All' ? '' : kind);
+    if (kind === 'All') {
+      const archive = zipSections(Object.fromEntries(sections.map(key => [key, file(key)])));
+      downloadBlob(name.replace(/\.txt$/, '.zip'), archive);
+    } else self.MeetMemoFormat.downloadText(name, file(kind));
+  }
+
+
   // Hands a text file to the browser's download flow (extension pages only).
   function downloadText(name, text) {
-    const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+    downloadBlob(name, new Blob([text], { type: 'text/plain;charset=utf-8' }));
+  }
+  function downloadBlob(name, blob) {
+    const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = name;
@@ -210,6 +312,6 @@
 
   self.MeetMemoFormat = {
     PLATFORMS, LANGUAGES, languageName, PREFS_KEY, getPrefs, setPrefs, toDate, meetingHeading, dayLabel, longDate, time, clock, duration, initials, speakerSlot,
-    transcriptLine, transcriptText, cardsText, claudeText, exportFile, exportFileName, downloadText,
+    transcriptLine, transcriptText, cardsText, claudeText, exportFile, exportFileName, downloadText, chooseExport, exportParts, downloadParts, zipSections,
   };
 })();

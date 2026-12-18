@@ -74,6 +74,7 @@ async function openHistory(backend) {
     async getAuth() { const s = browser.local.data.get('meetmemo_session'); return s ? { idToken: `tok-${s.uid}`, user: S.toUser(s) } : null; },
   };
   const F = loadFormat(browser);
+  F.chooseExport = async () => 'Transcript';
   const downloads = [];
   F.downloadText = (name, text) => downloads.push({ name, text }); // the real one needs a browser
   const { els, document } = fakeDom(HISTORY_IDS);
@@ -125,12 +126,12 @@ test('EXPORT-01: a transcript exports as readable plain text with a header and o
 test('EXPORT-01: each meeting card downloads its whole transcript as .txt', async () => {
   const backend = historyBackend([meeting('m1', 'Standup')], { m1: Array.from({ length: 1201 }, (_, i) => seg(i)) });
   const h = await openHistory(backend);
-  const [btn] = cardButton(h.els, 'Download this transcript as a .txt file');
+  const [btn] = cardButton(h.els, 'Download meeting files');
   assert.ok(btn, 'card has a download button');
   await btn.listeners.click();
   await settle(40);
   assert.equal(h.downloads.length, 1);
-  assert.equal(h.downloads[0].name, `MeetMemo Standup ${new Date(1_790_000_000_000).toISOString().slice(0, 10)}.txt`);
+  assert.equal(h.downloads[0].name, `MeetMemo Standup ${new Date(1_790_000_000_000).toISOString().slice(0, 10)} Transcript.txt`);
   const body = h.downloads[0].text.split('\n').filter((l) => /^\[/.test(l));
   assert.equal(body.length, 1201, 'every page of segments is included');
   assert.match(h.downloads[0].text, /^Standup\n/);
@@ -143,12 +144,12 @@ test('EXPORT-01: Export all includes every meeting in the account, not only the 
   const segments = Object.fromEntries(meetings.map((m, k) => [m.id, [seg(k * 10), seg(k * 10 + 1, 'Bo')]]));
   const backend = historyBackend(meetings, segments);
   const h = await openHistory(backend);
-  assert.equal(cardButton(h.els, 'Download this transcript as a .txt file').length, 2, 'only the first page is loaded on screen');
+  assert.equal(cardButton(h.els, 'Download meeting files').length, 2, 'only the first page is loaded on screen');
   await h.els['export-all'].listeners.click();
   await settle(120);
   assert.equal(h.downloads.length, 1);
   const { name, text } = h.downloads[0];
-  assert.match(name, /^MeetMemo 5 meetings \d{4}-\d{2}-\d{2}\.txt$/);
+  assert.match(name, /^MeetMemo 5 meetings \d{4}-\d{2}-\d{2} Transcript\.txt$/);
   const titles = ['One', 'Two', 'Three', 'Four', 'Five'];
   const at = titles.map((t) => text.indexOf(`${t}\n`));
   assert.ok(at.every((i) => i >= 0), 'every meeting is in the file');
@@ -175,7 +176,7 @@ test('EXPORT-01: Export all names a meeting it could not load instead of droppin
 
 test('EXPORT-01: the Meetings page has the Export all control', () => {
   const html = read('history.html');
-  assert.match(html, /id="export-all"[^>]*>[\s\S]*?Export all \(\.txt\)/);
+  assert.match(html, /id="export-all"[^>]*>[\s\S]*?Export all/);
   assert.match(html, /id="export-status"[^>]*role="status"/);
 });
 
@@ -191,4 +192,36 @@ test('PANEL-PAUSE-01: paused shows a resume (play) icon; transcribing shows the 
   // Paused keeps the orange filled circle and its tooltip.
   once('t?"border-[rgba(255,140,0,1)] bg-[rgba(255,140,0,0.9)]":""');
   once('defaultMessage:"Transcript is paused; click again to resume"');
+});
+
+test('Separate TXT files and bulk ZIP contain only their own sections', async () => {
+  const F = runClassic(['ui/format.js'], { Blob }).MeetMemoFormat;
+  const m = meeting('m1', 'Café');
+  const api = {
+    listCards: async () => ({ all: [{ id: 'a', text: 'Price?', kind: 'answer', opened: true,
+      spoken: { say: 'Card reply' } }, { id: 'b', text: 'Untapped', kind: 'ask' }] }),
+    getClaudeLog: async () => ({ entries: [{ kind: 'ask', question: 'How?', text: 'Claude reply' }] })
+  };
+  const p = await F.exportParts(api, m, [seg(1)], 'A', 'All', { texts: ['Transcript only'] });
+  assert.match(p.Transcript, /Transcript only/);
+  assert.doesNotMatch(p.Transcript, /Card reply|Claude reply/);
+  assert.match(p.Cards, /Price\?[\s\S]*Card reply[\s\S]*Suggestions without saved answers[\s\S]*Untapped/);
+  assert.doesNotMatch(p.Cards, /Claude reply|Transcript only/);
+  assert.match(p.Claude, /How\?[\s\S]*Claude reply/);
+  assert.doesNotMatch(p.Claude, /Card reply|Transcript only/);
+  const archive = Buffer.from(await F.zipSections(p).arrayBuffer());
+  let pos = 0;
+  for (const name of ['Transcript', 'Cards', 'Claude']) {
+    assert.equal(archive.readUInt32LE(pos), 0x04034b50);
+    const length = archive.readUInt32LE(pos + 18), n = archive.readUInt16LE(pos + 26);
+    pos += 30;
+    assert.equal(archive.toString('utf8', pos, pos + n), name + '.txt');
+    pos += n;
+    assert.equal(archive.toString('utf8', pos, pos + length), p[name]);
+    pos += length;
+  }
+  assert.equal(archive.readUInt32LE(pos), 0x02014b50);
+  assert.equal(archive.readUInt32LE(archive.length - 22), 0x06054b50);
+  assert.equal(archive.readUInt16LE(archive.length - 12), 3);
+  await assert.rejects(F.exportParts({ listCards: async () => { throw Error('unavailable'); } }, m, [], 'A', 'Cards'), /unavailable/);
 });

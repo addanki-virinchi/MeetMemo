@@ -55,7 +55,7 @@
   const DEFAULT_EFFORT = 'high';
   const modelName = (id) => MODELS.find((m) => m.id === id)?.name || 'Claude';
   const effortName = (id) => EFFORTS.find((e) => e.id === id)?.name || '';
-  let choice = { model: DEFAULT_MODEL, effort: DEFAULT_EFFORT };
+  let choice = { model: DEFAULT_MODEL, effort: DEFAULT_EFFORT, prepare: true };
 
   // Setup problems: the only messages the tab shows (as a grey note, never as an error).
   const ERRORS = {
@@ -174,13 +174,24 @@
       return null;
     }
     port.onMessage.addListener((msg) => {
-      if (msg?.type === 'state') { state = msg; render(); return; }
+      if (msg?.type === 'state') {
+        if (state?.meetingId !== msg.meetingId || !msg.signedIn || !msg.on) {
+          clearPreviews();
+          spoken.clear();
+          expanded = expandedCard = null;
+          nodes.clear();
+        }
+        state = msg;
+        render();
+        return;
+      }
       if (msg?.type === 'result') { const done = waiting.get(msg.reqId); waiting.delete(msg.reqId); done?.(msg); }
     });
     port.onDisconnect.addListener(() => {
       void chrome.runtime.lastError;
       port = null;
       watching = null;
+      clearPreviews();
       for (const done of waiting.values()) done({ ok: false, error: { code: 'network' } });
       waiting.clear();
       if (!dead && mounts.size && !reconnectTimer) reconnectTimer = setTimeout(() => { reconnectTimer = null; watch(); }, 1000);
@@ -193,6 +204,7 @@
     const p = connect();
     if (!p || watching === meeting.sessionId) return;
     if (watching) { expanded = null; expandedCard = null; order = []; nodes.clear(); spoken.clear(); gone.clear(); seenSent.clear(); } // another meeting
+    clearPreviews();
     state = null;
     watching = meeting.sessionId;
     try { p.postMessage({ type: 'watch', meeting }); } catch { port = null; watching = null; }
@@ -213,6 +225,65 @@
   const fresh = () => (state?.cards || []).filter((c) => !gone.has(c.id));
   const copy = (c) => ({ id: c.id, kind: c.kind, type: c.type, text: c.text, question: c.question, mentions: c.mentions || 1, status: c.status });
 
+  // Previews exist only in this tab. An explicit open still goes through
+  // the normal worker path to validate context and save the interaction.
+  const previews = new Map(), attempted = new Map();
+  let preparing = false, disabledRoute = false, epoch = 0, prefsReady = false;
+  function clearPreviews() {
+    epoch++;
+    previews.clear();
+    attempted.clear();
+  }
+  function eligible() {
+    return prefsReady && choice.prepare && !disabledRoute && state?.signedIn && state.on &&
+      state.enabled !== false && state.meetingId && !dead && port &&
+      [...mounts].some(m => m.host.isConnected) && !self.MEETMEMO_SYNC?.isPaused?.() &&
+      self.MEETMEMO_SYNC?.currentMeeting?.()?.sessionId === watching;
+  }
+  const revision = c => JSON.stringify([c.text, c.sources, c.mentions, c.updatedAt, state?.lastPass?.at]);
+  function contextKey(card) {
+    const lines = self.MEETMEMO_SYNC?.recentLines?.(120) || [];
+    return JSON.stringify([watching, state?.meetingId, choice, card.text, card.sources, card.mentions,
+      card.updatedAt, lines.map(l => [l.sourceId, l.text, l.speaker])]);
+  }
+  function preview(card) {
+    const p = previews.get(card.id);
+    return p && eligible() && Date.now() < p.until && p.key === contextKey(card) ? p.words : null;
+  }
+  async function prepareNext() {
+    if (!eligible()) {
+      if (previews.size || attempted.size) clearPreviews();
+      return;
+    }
+    if (preparing || opening.size) return;
+    const candidates = fresh().filter(c => c.kind === 'answer' && !c.opened && !c.dismissed &&
+      c.status === 'open' && !spoken.has(c.id)).slice(0, 2);
+    for (const id of previews.keys()) if (!candidates.some(c => c.id === id)) previews.delete(id);
+    const now = Date.now();
+    for (const [id, at] of attempted) if (now - at >= 60000) attempted.delete(id);
+    // Do not regenerate unchanged answers during a long quiet call. A new
+    // ranked card or changed source can be prepared again after the cooldown.
+    const card = candidates.find(c => !attempted.has(c.id) &&
+      previews.get(c.id)?.revision !== revision(c));
+    if (!card) return;
+    const key = contextKey(card), generation = epoch;
+    previews.delete(card.id);
+    attempted.set(card.id, now);
+    preparing = true;
+    try {
+      const r = await request({ type: 'prepare', meetingId: state.meetingId, cardId: card.id,
+        lines: self.MEETMEMO_SYNC?.recentLines?.(120) || [],
+        userName: self.MEETMEMO_SYNC?.userName?.() || undefined });
+      if (r.error?.code === 'route_not_found') disabledRoute = true;
+      const current = fresh().filter(c => c.kind === 'answer' && !c.opened && !c.dismissed &&
+        c.status === 'open' && !spoken.has(c.id)).slice(0, 2).find(c => c.id === card.id);
+      if (generation !== epoch || !current || !eligible() || spoken.has(card.id) ||
+          !r.data?.spoken?.say || contextKey(current) !== key) return;
+      previews.set(card.id, { key, revision: revision(current), until: now + 75000, words: words(r.data.spoken) });
+    } finally { preparing = false; }
+  }
+
+
   async function toggle(card) {
     if (expanded === card.id) { expanded = null; expandedCard = null; render(); return; }
     expanded = card.id;
@@ -221,27 +292,32 @@
     if (spoken.has(card.id) || opening.has(card.id)) return;
     opening.add(card.id);
     render();
+    const meetingId = state?.meetingId;
     const r = await request({
-      type: 'open', cardId: card.id,
+      type: 'open', meetingId, cardId: card.id,
       lines: self.MEETMEMO_SYNC?.recentLines?.(120) || [],
       userName: self.MEETMEMO_SYNC?.userName?.() || undefined,
     });
     opening.delete(card.id);
+    if (state?.meetingId !== meetingId || !state?.signedIn || !state.on) return;
+    previews.delete(card.id);
     let ok = r.ok && r.data?.spoken;
     if (!ok && r.error?.code !== 'reload' && expanded === card.id) {
       // One quiet retry; a second failure just folds the card again, with no error shown.
       opening.add(card.id);
       render();
-      const again = await request({ type: 'open', cardId: card.id, lines: self.MEETMEMO_SYNC?.recentLines?.(120) || [], userName: self.MEETMEMO_SYNC?.userName?.() || undefined });
+      const again = await request({ type: 'open', meetingId, cardId: card.id, lines: self.MEETMEMO_SYNC?.recentLines?.(120) || [], userName: self.MEETMEMO_SYNC?.userName?.() || undefined });
       opening.delete(card.id);
+      if (state?.meetingId !== meetingId || !state?.signedIn || !state.on) return;
       ok = again.ok && again.data?.spoken;
       if (ok) spoken.set(card.id, words(again.data.spoken));
     } else if (ok) spoken.set(card.id, words(r.data.spoken));
-    if (!ok && expanded === card.id) { expanded = null; expandedCard = null; }
+    if (!ok && card.kind !== 'ask' && expanded === card.id) { expanded = null; expandedCard = null; }
     render();
   }
 
   async function dismiss(card) {
+    previews.delete(card.id);
     gone.add(card.id);
     if (expanded === card.id) { expanded = null; expandedCard = null; }
     render();
@@ -260,7 +336,7 @@
   // A card element is rebuilt only when what it shows changed.
   function cardNode(c, latest) {
     const sig = JSON.stringify([c.kind, c.text, c.question || '', c.mentions || 1, latest, expanded === c.id,
-      opening.has(c.id), spoken.get(c.id) || null]);
+      opening.has(c.id), spoken.get(c.id) || null, expanded === c.id && preview(c)?.say]);
     const had = nodes.get(c.id);
     if (had && had.sig === sig) return had.node;
     const node = renderCard(c, latest);
@@ -290,14 +366,18 @@
     box.append(row);
     if (expanded === c.id) {
       const body = el('div', 'body');
-      const said = spoken.get(c.id);
-      if (opening.has(c.id)) body.append(el('div', 'writing', c.kind === 'ask' ? 'Preparing the question…' : 'Writing what to say…'));
-      else if (said) {
+      const saved = spoken.get(c.id);
+      const said = saved || (c.kind === 'ask' ? { say: c.question || c.text } : preview(c));
+      if (said) {
         body.append(el('div', 'say', said.say));
         const note = (cls, label, text) => { const t = el('div', cls); t.append(el('b', '', label), text); body.append(t); };
         if (said.ask) note('then', 'Then ask ', said.ask);
         if (said.why) note('why', 'Why ask ', said.why);
         if (said.listenFor) note('why', 'Listen for ', said.listenFor);
+      }
+      if (!saved && opening.has(c.id)) {
+        const progress = c.kind === 'ask' ? 'Adding guidance…' : said ? 'Checking latest context…' : 'Writing what to say…';
+        body.append(el('div', 'writing', progress));
       }
       const acts = el('div', 'acts');
       if (said) {
@@ -390,12 +470,17 @@
   // ---- Cards model picker ----
   function readChoice(prefs) {
     const p = prefs && typeof prefs === 'object' ? prefs : {};
+    prefsReady = true;
+    const old = choice;
     choice = {
+      prepare: p.cardsPrepare !== false, language: p.aiLanguage || '',
       model: MODELS.some((m) => m.id === p.cardsModel) ? p.cardsModel : DEFAULT_MODEL,
       effort: EFFORTS.some((e) => e.id === p.cardsEffort) ? p.cardsEffort : DEFAULT_EFFORT,
     };
+    if (old.prepare !== choice.prepare || old.language !== choice.language || old.model !== choice.model || old.effort !== choice.effort) clearPreviews();
   }
   async function saveChoice(patch) {
+    clearPreviews();
     choice = { ...choice, ...patch };
     updatePickers();
     try {
@@ -404,6 +489,7 @@
       // The whole current choice, so two quick picks (model, then effort) can't undo each other.
       next.cardsModel = choice.model;
       next.cardsEffort = choice.effort;
+      next.cardsPrepare = choice.prepare;
       await chrome.storage.local.set({ [PREFS_KEY]: next });
     } catch { /* extension reloaded: the next pass after a refresh uses the saved choice */ }
   }
@@ -477,9 +563,13 @@
       seg.append(b);
       return b;
     });
+    const prepare = btn('chip', '');
+    prepare.setAttribute('role', 'switch');
+    prepare.addEventListener('click', () => saveChoice({ prepare: !choice.prepare }));
     menu.append(
       el('h3', '', 'Model'), ...modelOpts, el('div', 'sep'),
-      el('h3', '', 'Effort'), seg,
+      el('h3', '', 'Effort'), seg, prepare,
+      el('p', '', 'Prepares up to two answers in advance. This can increase AI usage.'),
       el('p', '', 'Cards are written in the background about every 5 seconds. Higher effort reads the call more deeply: slower and costs more. The next pass uses your choice. Separate from the Claude tab\'s model.'),
     );
     const wrap = el('div', 'menuwrap');
@@ -507,6 +597,8 @@
     bar.append(label, wrap);
     root.append(bar);
     const update = () => {
+      prepare.textContent = choice.prepare ? 'Prepare answers · On' : 'Prepare answers · Off';
+      prepare.setAttribute('aria-checked', String(choice.prepare));
       name.textContent = modelName(choice.model);
       pick.title = `Cards model: ${modelName(choice.model)} · ${effortName(choice.effort)} effort. Click to change.`;
       for (const b of modelOpts) b.setAttribute('aria-checked', String(b.dataset.model === choice.model));
@@ -552,6 +644,9 @@
     } catch { /* extension reloaded */ }
     new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
     schedule();
+    // A click always bypasses this low-priority queue.
+    setInterval(prepareNext, 1500);
+    globalThis.addEventListener?.('pagehide', clearPreviews);
     // Meet changes meetings without a page load: follow the URL.
     setInterval(() => {
       if (!mounts.size) return;

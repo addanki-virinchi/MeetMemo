@@ -4,7 +4,7 @@
 // network, browser or account data. The backend's own rules are in backend/test/cards.test.js.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createBrowser, runClassic, json, read } from './harness.mjs';
+import { createBrowser, runClassic, json, read, settle } from './harness.mjs';
 
 // ---------------------------------------------------------------- detector: every finished turn
 
@@ -74,6 +74,8 @@ function backend() {
       return json(200, st.pass ? st.pass(body) : { enabled: true, gateOpen: true, warning: null, cards: [{ id: 'kw1', kind: 'answer', type: 'worry', text: 'Still optimistic?', mentions: 1, status: 'open', rank: 1, points: 70 }] });
     }
     if (tail === '/ai/cards' && !opts.method) return json(200, st.list || { enabled: true, gateOpen: false, cards: [], all: [] });
+    if (tail.endsWith('/prepare')) return st.legacy ? json(404, { error: 'route_not_found' })
+      : json(200, { draft: { id: 'kw1', spoken: { say: 'Suggested' } } });
     const open = tail.match(/^\/ai\/cards\/([^/]+)\/open$/);
     if (open) return json(200, { card: { id: open[1], kind: 'answer', type: 'worry', text: 'Still optimistic?', opened: true, spoken: { say: "Yes, I'm still optimistic.", ask: 'How did the 36 ratings come in?' } } });
     if (/\/ai\/cards\/[^/]+\/dismiss$/.test(tail)) return json(200, { card: { dismissed: true } });
@@ -190,6 +192,14 @@ test('CARDS-E2E-03: the Cards tab port: watch, open (spoken line), dismiss, seen
   assert.equal(st.signedIn, true);
   assert.equal(st.on, true);
 
+  port.postMessage({ type: 'prepare', reqId: 11, meetingId: s.meetingId, cardId: 'kw1', lines: [] });
+  assert.ok(await waitFor(() => got.some(m => m.reqId === 11)));
+  assert.equal(got.find(m => m.reqId === 11).data.spoken.say, 'Suggested');
+  assert.equal(s.state().cards[0].spoken, undefined, 'draft stays out of saved history');
+  s.be.st.legacy = true;
+  port.postMessage({ type: 'prepare', reqId: 12, meetingId: s.meetingId, cardId: 'kw1', lines: [] });
+  assert.ok(await waitFor(() => got.some(m => m.reqId === 12)));
+  assert.equal(got.find(m => m.reqId === 12).error.code, 'route_not_found');
   port.postMessage({ type: 'open', reqId: 1, cardId: 'kw1', lines: [] });
   assert.ok(await waitFor(() => got.some((m) => m.type === 'result' && m.reqId === 1)));
   const opened = got.find((m) => m.reqId === 1);
@@ -310,11 +320,11 @@ test('AI-LOG-EXT-01: the meeting TXT has a Claude section (every button answer a
   ], items);
   assert.match(cards, /Card taps \(2\)[^\n]*\n\n1\. \[[^\]]+\] Answer · client question card\n {3}Card: Price\?\n {3}Claude: It is 1,200 EUR\.\n {3}Then ask: How did the 36 ratings come in\?\n\n2\. \[[^\]]+\] Ask card · Haiku 5\.5, medium effort\n {3}Card: 36 ratings: how\?\n {3}Question: How did the 36 ratings come in\?\n {3}Claude: You said 36\. How\?\n {3}Why ask: Organic or not\.\n {3}Listen for: Organic\./);
 
-  // Both export paths read the history and put the Claude section between the transcript and the cards.
-  assert.match(read('transcript.js'), /F\.transcriptText\(meeting, items, .*\) \+ F\.claudeText\(claude, items\) \+ F\.cardsText\(cards, items\)/);
-  assert.match(read('transcript.js'), /api\.getClaudeLog\(meetingId/);
-  assert.match(read('history.js'), /F\.transcriptText\(m, items, \{ note \}\) \+ F\.claudeText\(claude, items\) \+ F\.cardsText\(cards, items\)/);
-  assert.match(read('history.js'), /api\.getClaudeLog\?\.\(m\.id/);
+  for (const page of ['history.js', 'transcript.js']) {
+    assert.match(read(page), /F\.exportParts\(/);
+    assert.match(read(page), /F\.chooseExport\(/);
+    assert.match(read(page), /F\.downloadParts\(/);
+  }
   assert.match(read('extension-auth/apiClient.js'), /getClaudeLog: \(meetingId, opts\) => request\(`\/v1\/meetings\/\$\{id\(meetingId\)\}\/ai\/claude-log`/);
 });
 
@@ -443,6 +453,7 @@ test('CARDS-UI-03: count while closed; new cards appear in the open list with no
 
   // An Ask card: the question to say, then why to ask it and what to listen for.
   rows()[1].click();
+  assert.match(bodyOf(0).textContent, /Question 2\?/, 'Ask is readable before the worker replies');
   await wait();
   assert.equal(keys()[0], 'Card 2', 'opening another card lets the closed one go');
   const ask = bodyOf(0).textContent;
@@ -673,4 +684,52 @@ test('CARDS-INTERVAL-01: passes run about every 5 s while turns arrive, never ov
   assert.equal(bodies.at(-1).body.model, 'claude-sonnet-5-5');
   assert.equal(bodies.at(-1).body.effort, 'medium');
   release();
+});
+
+test('Cards prepare two answers serially, show a matching preview immediately, and honor opt-out', async () => {
+  const browser = createBrowser(), dom = fakeDom(), sent = [];
+  let port, tick, line = 'original';
+  browser.connectListeners.add(p => {
+    port = p;
+    p.onMessage.addListener(m => { sent.push(m); });
+  });
+  runClassic(['sync/cards-dock.js'], {
+    chrome: browser.chromeFor({ url: 'https://meet.google.com/abc-defg-hij' }),
+    document: dom.document, MutationObserver: dom.MutationObserver,
+    setInterval: (fn, ms) => { if (ms === 1500) tick = fn; },
+    MEETMEMO_SYNC: { currentMeeting: () => ({ sessionId: 'tab' }), recentLines: () => [{ text: line }] },
+  });
+  const list = dom.addHost('[data-meetmemo-cards]');
+  assert.ok(await waitFor(() => port));
+  const cards = [1, 2, 3].map(n => ({ id: 'k' + n, kind: 'answer', text: 'Question ' + n, status: 'open' }));
+  port.postMessage({ type: 'state', meetingId: 'm1', signedIn: true, on: true, cards });
+  const rows = () => list.shadowRoot.querySelectorAllByClass('row');
+  assert.ok(await waitFor(() => rows().length === 3));
+  const drafts = () => sent.filter(m => m.type === 'prepare');
+  for (let i = 0; i < 2; i++) {
+    const pending = tick();
+    assert.ok(await waitFor(() => drafts().length > i));
+    await tick();
+    assert.equal(drafts().length, i + 1);
+    port.postMessage({ type: 'result', reqId: drafts()[i].reqId, ok: true, data: { spoken: { say: 'Draft ' + i } } });
+    await pending;
+  }
+  await tick();
+  assert.equal(drafts().length, 2);
+  assert.equal(sent.some(m => m.type === 'open'), false);
+  rows()[0].click();
+  assert.match(list.shadowRoot.querySelector('.body').textContent, /Draft 0/);
+  line = 'new context';
+  rows()[1].click();
+  assert.doesNotMatch(list.shadowRoot.querySelector('.body').textContent, /Draft 1/);
+  assert.ok(await waitFor(() => sent.filter(m => m.type === 'open').length === 2));
+  for (const m of sent.filter(m => m.type === 'open')) {
+    port.postMessage({ type: 'result', reqId: m.reqId, ok: true, data: { spoken: { say: 'Fresh reply' } } });
+  }
+  assert.ok(await waitFor(() => list.shadowRoot.querySelector('.body').textContent.includes('Fresh reply')));
+  await browser.local.set({ meetmemo_prefs: { cardsPrepare: false } });
+  await settle();
+  await tick();
+  await settle();
+  assert.equal(drafts().length, 2);
 });
