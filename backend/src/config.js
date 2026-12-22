@@ -70,6 +70,9 @@ export const config = {
     // request names one (the extension sends the user's Cards choice from Settings).
     cardsModel: process.env.AI_CARDS_MODEL?.trim() || 'claude-haiku-5-5',
     cardsEffort: ['low', 'medium', 'high', 'xhigh'].includes(process.env.AI_CARDS_EFFORT?.trim()) ? process.env.AI_CARDS_EFFORT.trim() : 'high',
+    // Cards usefulness sort (F27): a quick background call after each client turn, low effort and no
+    // thinking, independent of the Cards model choice.
+    cardsSortModel: process.env.AI_CARDS_SORT_MODEL?.trim() || 'claude-haiku-5-5',
     // Customer-screen reading (F18): one vision call per changed frame, at low effort.
     screenModel: process.env.AI_SCREEN_MODEL?.trim() || 'claude-haiku-5-5',
     screenPerWindow: Number(process.env.AI_SCREEN_RATE_LIMIT_PER_10MIN || 240),

@@ -57,7 +57,7 @@ A `speech` event with more than 5 messages (or more than 1 in the first 3 s) is 
 | `meetmemo-sync` | `sync/content.js` ↔ `sync/worker.js` (+ `live-worker`, `cards-worker` listen) | Segments, meeting mapping, `turn` messages for live detection and Cards |
 | `meetmemo-claude` | `sync/claude-dock.js` | Claude switch state |
 | `meetmemo-assist` | `sync/assist-dock.js` ↔ `sync/assist-worker.js` | Three Claude-tab buttons + Ask me anything |
-| `meetmemo-cards` | `sync/cards-dock.js` ↔ `sync/cards-worker.js` | `watch` / `open` / `dismiss` / `seen` → `{type:'result', reqId, ok, data|error}` and state pushes |
+| `meetmemo-cards` | `sync/cards-dock.js` ↔ `sync/cards-worker.js` | `watch` / `open` (+ `position`) / `dismiss` / `seen` / `used` (Copy, F27) → `{type:'result', reqId, ok, data|error}` and state pushes |
 | `meetmemo-screen` | `sync/assist-dock.js` ↔ `sync/screen-worker.js` | `tick {meeting}` every `screenIntervalMs` while screen reading is on and the tab is visible → `{type:'status', status, title?}` (F18) |
 | (one-shot message) `MeetMemo.get-current-tab-screenshot` | `content.js` (original `gpe`) and `sync/assist-dock.js` (Screenshot button, F20) → bundled `background.js` `iK` | → `{success, screenshot: dataUrl \| undefined}`; `undefined` = the optional `<all_urls>` permission is missing (the background opened Options → Permissions) |
 | `meetmemo-open`, `meetmemo-auth`, `meetmemo-upwork-meeting` | pages / Upwork | Open pages, auth bridge, Upwork in-app navigation |
@@ -69,7 +69,7 @@ A `speech` event with more than 5 messages (or more than 1 in the first 3 s) is 
 - `meetmemo_live:<uid>:…`: live auto-answer cards (legacy and default off).
 - `meetmemo_claude:<uid>:…`: Claude-tab answers. `meetmemo_q:…`: queued questions.
 - `meetmemo_cards:<uid>:<meetingId>`: v3 Cards state.
-- `meetmemo_prefs` (local): includes `aiModel`/`aiEffort` (Claude tab, Immediate AI) and `cardsModel`/`cardsEffort` (Cards, Background AI); they are independent (F8, F16). `screenCapture` (shared-screen reading, F18): only `true` turns it on; missing = off. `screenIntervalSec` (F18): 3, 5, 10, 15, 30 or 60; anything else = `screenIntervalMs` from config. `cardsEnabled` (F25): only `false` turns Cards off for every meeting; missing = on. Efforts are `low`/`medium`/`high`/`xhigh` ("Extra high"). Also `meetmemo_sync_status`, `meetmemo_sync_meetings`, `meetmemo_upwork_calls`, `meetmemo_teams_call`.
+- `meetmemo_prefs` (local): includes `aiModel`/`aiEffort` (Claude tab, Immediate AI) and `cardsModel`/`cardsEffort` (Cards, Background AI); they are independent (F8, F16). `screenCapture` (shared-screen reading, F18): only `true` turns it on; missing = off. `screenIntervalSec` (F18): 3, 5, 10, 15, 30 or 60; anything else = `screenIntervalMs` from config. `cardsEnabled` (F25): only `false` turns Cards off for every meeting; missing = on. `cardsPrepare` (F27, "Prepare answers" in the Cards picker): only `false` stops ready answers; missing = on. Efforts are `low`/`medium`/`high`/`xhigh` ("Extra high"). Also `meetmemo_sync_status`, `meetmemo_sync_meetings`, `meetmemo_upwork_calls`, `meetmemo_teams_call`.
 
 ### Backend routes (all behind `requireAuth` except `/v1/auth`)
 | Mount | File | Notes |
@@ -77,11 +77,11 @@ A `speech` event with more than 5 messages (or more than 1 in the first 3 s) is 
 | `/v1/auth` | `routes/auth.js` | |
 | `/v1/users` | `routes/users.js` | |
 | `/v1/meetings` | `routes/meetingsRouter.js` | Meetings + segments (paged, `after` cursor, max 1000/page). DELETE is recursive and removes every AI subcollection. |
-| `/v1/meetings/:id/ai` | `routes/aiRouter.js` | `ask` (SSE), `threads`, `recap`, `/live` (`aiLiveRouter.js`), `/assist` (`aiAssistRouter.js`), `/cards` (`aiCardsRouter.js`), `/screen` (`aiScreenRouter.js`, F18). Mounted **before** the meetings router, with its own 24 MB JSON limit (pictures and frames). |
+| `/v1/meetings/:id/ai` | `routes/aiRouter.js` | `ask` (SSE), `threads`, `recap`, `/live` (`aiLiveRouter.js`), `/assist` (`aiAssistRouter.js`), `/cards` (`aiCardsRouter.js`; F27 adds `/cards/sort`, `/cards/ready`, `GET /cards/log`, `/cards/:cardId/used`), `/screen` (`aiScreenRouter.js`, F18). Mounted **before** the meetings router, with its own 24 MB JSON limit (pictures and frames). |
 | `/v1/context-docs` | `routes/contextDocsRouter.js` | `users/{uid}/contextDocs/{docId}`: `kind`, `status`, `hash` (dedup), `meetingId` (null = every meeting) (F10) |
 | `/v1/ai-behaviour` | `routes/aiBehaviourRouter.js` | Per-account behaviour document + `/check` |
 | `/v1/ai-stats` | `app.js` | Cache hit/miss counts of this server process (`ai/cacheStats.js`, F19). Counts only, no user data. |
-| `/healthz` | `app.js` | `features` list (includes `'ai-cards'`, `'ai-screen'`, `'ai-ask-images'`, `'ai-stats'`) |
+| `/healthz` | `app.js` | `features` list (includes `'ai-cards'`, `'ai-cards-sort'`, `'ai-cards-ready'`, `'ai-cards-log'`, `'ai-screen'`, `'ai-ask-images'`, `'ai-stats'`) |
 
 Routers are factories that take `db`, `anthropic`, `now` and limits as arguments (the Claude tab and Cards routers also share one `segments` cache, `ai/context.js`), so tests can run them on `backend/test/fakeFirestore.js`. Model choice and prices are in `backend/src/ai/models.js` (`applyModelChoice`, `costOf`, `PRICES`). Config is in `backend/src/config.js`.
 
@@ -112,9 +112,9 @@ Each entry gives what the feature does, where it lives, what must keep working, 
 - Tests: `VIEW-*` (incl. `VIEW-LIVE-01`), `PAGES-*`, `PRIVACY-*`, `UI-*`, `ROUTE-*`.
 
 ### F4. Export (transcript and history download)
-- What: plain-text export of a meeting. **Includes the Claude section (`claudeText`, F22) and the v3 cards section** (`cardsText`, with Card taps).
+- What: plain-text export of a meeting. **Includes the Claude section (`claudeText`, F22) and the v3 cards section** (`cardsText`, with Card taps). Files: Transcript, Cards, Claude and **Learning log** (`learningText`, F27; "Download all" zips the four).
 - Where: `ui/format.js` (`cardsText(cards, items)` exported), `transcript.js` (`exportText(cards)`, `savedCards()`, async download), `history.js` (`meetingText` appends cards via `api.listCards?.`; on error it uses `[]`).
-- Must keep: export works when the backend has no cards route (errors give an empty list).
+- Must keep: export works when the backend has no cards route (errors give an empty list) and when it has no Learning Log route (`apiClient.getCardsLog`: `route_not_found` → empty).
 - Tests: `EXPORT-*`, `FORMAT-*`, `CARDS-UI-02`.
 
 ### F5. Bug tracker / diagnostics
@@ -131,7 +131,7 @@ Each entry gives what the feature does, where it lives, what must keep working, 
 - Tests: `V2-RECAP-*`.
 
 ### F8. Model picker
-- What: the user picks the Claude model per feature: **Haiku 5.5, Sonnet 5.5, Opus 5.5** (Opus offered again since 2026-12-08; `RETIRED_MODELS` is empty). Efforts: **Low, Medium, High, Extra high** (`xhigh`, since 2026-12-22; all three models accept it; at `xhigh` a thinking-off route keeps thinking on, because Haiku refuses `disabled` and Sonnet refuses `between_tools` above high). The Claude-tab picker is in the Ask box's + menu (F25), model names only. **Two independent choices since 2026-12-10** (Settings): Claude tab = `aiModel`/`aiEffort` (default **Opus 5.5, medium**; also the in-tab picker, and Ask/Recap once set) and Cards = `cardsModel`/`cardsEffort` (default **Haiku 5.5, high**). Changing one never changes the other. Server fallbacks: `AI_ASSIST_MODEL`/`AI_ASSIST_EFFORT`, `AI_CARDS_MODEL`/`AI_CARDS_EFFORT` (`config.js`). `applyModelChoice` sets effort and `max_tokens` (effort high → at least 16000). Opus 5.5 can't turn thinking off (`thinking` is left out) and its API default effort is medium, so effort is always sent.
+- What: the user picks the Claude model per feature: **Haiku 5.5, Sonnet 5.5, Sonnet 5.6, Opus 5.5, Opus 5.6** (Opus offered again since 2026-12-08; the 5.6 models since 2026-12-22, defaults unchanged; `RETIRED_MODELS` is empty). Sonnet 5.6 and Opus 5.6 only think adaptively (`disabled` and `between_tools` are both a 400, per `GET /v1/models`), so `applyModelChoice` leaves `thinking` out for them at every effort; `between_tools` is sent to Sonnet 5.5 only. They have no `PRICES` entry yet, so their log lines carry no cost. Efforts: **Low, Medium, High, Extra high** (`xhigh`, since 2026-12-22; all three models accept it; at `xhigh` a thinking-off route keeps thinking on, because Haiku refuses `disabled` and Sonnet refuses `between_tools` above high). The Claude-tab picker is in the Ask box's + menu (F25), model names only. **Two independent choices since 2026-12-10** (Settings): Claude tab = `aiModel`/`aiEffort` (default **Opus 5.5, medium**; also the in-tab picker, and Ask/Recap once set) and Cards = `cardsModel`/`cardsEffort` (default **Haiku 5.5, high**). Changing one never changes the other. Server fallbacks: `AI_ASSIST_MODEL`/`AI_ASSIST_EFFORT`, `AI_CARDS_MODEL`/`AI_CARDS_EFFORT` (`config.js`). `applyModelChoice` sets effort and `max_tokens` (effort high → at least 16000). Opus 5.5 can't turn thinking off (`thinking` is left out) and its API default effort is medium, so effort is always sent.
 - Must keep: every model list and every effort list (`low`/`medium`/`high`/`xhigh`) matches: `backend/src/ai/models.js` `MODELS`/`EFFORTS` (+ `config.js` env whitelists), `assist-dock.js` `MODELS`, `cards-dock.js` `MODELS` (Cards picker, F22), the whitelists in `assist-worker.js`, `cards-worker.js`, `live-worker.js`, `ai/askPanel.js`, `ai/recapPanel.js`, and `settings.html` / `settings.js` (both selects) (checked by `V2-EXT-02`, `DUAL-02`). The Claude-tab defaults are in `assist-worker.js`, `assist-dock.js` and `settings.js`; the Cards defaults in `cards-worker.js` and `settings.js`: change them together.
 - Where: `backend/src/ai/models.js`, settings page.
 - Tests: `MOD-*` (incl. `MOD-05` xhigh), `V2-MOD-*`, `DUAL-01..02`, `CONTEXT-05`, `CARDS-14`, `V2-EXT-03`.
@@ -174,7 +174,7 @@ Each entry gives what the feature does, where it lives, what must keep working, 
 - Panel / bundle: `content.js` anchors `y()))},YF=lTt;` (tab button with `data-meetmemo-cards-count` badge) and `m=mmBodyH();if(i==="AskMeetMemoAI"){` (the Cards view, `<div data-meetmemo-cards className="mm-cards-host">`). CSS: `.mm-tab-count`, `.mm-cards-host`, tighter tab padding for three tabs.
 - Dock (`sync/cards-dock.js`, in `manifest.json` after `assist-dock.js`):
   - **Live list, no extra clicks** (2026-12-08): new and changed cards appear in rank order as state arrives. There is no "N new" marker and no "N more" (every card shows and the panel scrolls). Card elements are cached by id + what they show (`cardNode`) and placed with `reconcile()`, so unchanged cards keep their DOM node and Chrome's scroll anchoring holds the reader's place. The open card stays on screen where it was even if a pass closes or drops it, until it is collapsed or another card is opened. "×N" appears when mentions ≥ 2.
-  - Tapping a card opens it **once**: "Writing what to say…" ("Preparing the question…" for Ask), then the spoken line, then "Then ask …". An Ask card shows "Why ask …" and "Listen for …". Copy and Dismiss buttons. The body is indented to line up with the key words.
+  - Tapping a card opens it **once**: the ready answer at once when the server prepared one (F27), otherwise "Writing what to say…" ("Adding guidance…" for Ask), then the spoken line, then "Then ask …". An Ask card shows "Why ask …" and "Listen for …". Copy and Dismiss buttons. The body is indented to line up with the key words.
   - Seen ids are sent once.
   - Off and sign-in states. **No red errors** (2026-12-08): a failed pass shows nothing (the cards and the last good status stay), and a failed tap retries once quietly, then folds the card. Only setup problems (`ai_unavailable`, `route_not_found`) show, as a grey note with `data-status="setup"`. **An empty list always says why** (`data-status`): `waiting` (gate closed: only greetings and small talk so far), `processing` (gate open, no completed pass), `none` (a pass completed with nothing to act on).
 - Worker (`sync/cards-worker.js`, `createCardsEngine`):
@@ -202,7 +202,7 @@ Each entry gives what the feature does, where it lives, what must keep working, 
     - Who said what comes only from caption speakers.
     - With no relevant document, Claude works from the transcript alone, and the ask test `tests_theory` can pass from the client's own words.
     - **There is no "who are the documents for" call and no wrong-person warning** (removed 2026-12-06). `withoutRetired` drops the old `person`/`personFor`/`warning` state fields, and `GET` never returns them. Do not reintroduce a name match that blocks or warns.
-  - **Points** (`POINTS`): client_question 100, worry 40 + 20 per extra mention, best ask 70, number 50, unanswered 45, promise 30, ask 20, plus 10 if the card was raised within 2 min (inclusive) of the newest line. Sort: points, then newer `lastAt`.
+  - **Points** (`POINTS`): client_question 100, worry 40 + 20 per extra mention, best ask 70, number 50, unanswered 45, promise 30, ask 20, plus 10 if the card was raised within 2 min (inclusive) of the newest line. Sort: points, then newer `lastAt`. Since F27 this is only the starting order: once a Haiku sort exists, `orderCards` ranks by it (see F27).
   - **Answer pass** every client turn. **Ask pass** every 60 s, or right away when the gate first opens; it runs in parallel with the answer pass.
     - Answer-pass merge rules: opened or dismissed cards are frozen. Cards with no valid source lines are dropped. `addressed` → closed. A closed card raised again reopens with a higher count.
     - Ask-pass quality (`ASK_PASS_INSTRUCTION`): expert-level, one level deeper than what the client said (mechanism, cause, number, tool, threshold), linking facts, never generic discovery questions. **Five tests**: `ten_seconds`, `tests_theory`, `client_words`, `not_asked`, `specific` (names a concrete detail and could only be asked on this call).
@@ -348,6 +348,39 @@ Each entry gives what the feature does, where it lives, what must keep working, 
 - Must keep: every control is still reachable (live answers, documents, AI behaviour, screen switch, Screenshot, model/effort, pictures, mic). The menu never makes more than the throttled docs request. `notifyMenu()` runs in `render()`/`scan()` and must stay cheap (string compare; invariant 11). The logo has no `<text>`.
 - Tests: `V2-EXT-03` (no controls row, + menu has no Screenshot, Xhigh), `V2-EXT-05` (logo in header and `gNe`, logo files, Screenshot placeholder beside ⋯, "This meeting" section rendering, switch, dedupe), `SCREENSHOT-02` (placement), `BEHAVIOUR-EXT-01` (AI behaviour in the menu), `CARDS-PICK-01` (no taglines, Xhigh). Look and placement: manual check 15.
 
+### F27. Card sorting, ready answers and the Learning Log (2026-12-22)
+- What: Cards feel instant and the important ones come first.
+  - **Sort** (`POST /ai/cards/sort`): after every pass that read new client words (`ran.answer || ran.ask`), the worker asks the server to score each open card 0–10 with **Haiku 5.5** (`AI_CARDS_SORT_MODEL`, `config.ai.cardsSortModel`; effort low, thinking off, `max_tokens` 3000; transcript + card list only, no documents or screens). It also flags `duplicate` / `covered` / `stale` (no longer relevant) and names the client's latest question. The result is saved at `meetings/{id}/aiCardsMeta/sort` `{at, mark, latestTs, scores, topId, model}`.
+    - It runs only when there is new context: `sortMark` = newest client line + open card versions (`cardRev`); the same mark → `ran.unchanged`, no call. With fewer than 2 open cards it skips (`ran.skipped: 'few'`).
+    - A timeout (`SORT_TIMEOUT_MS` 25 s) or a failure keeps the last sort and its order.
+  - **Order** (`orderCards`, `backend/src/ai/cards.js`):
+    1. The answer card for the client's latest question (`topId`), or any unflagged newer `client_question`.
+    2. Ask cards scoring ≥ 5.
+    3. Other cards scoring ≥ 5, and cards not scored yet.
+    4. Cards scoring < 5.
+    5. Flagged cards.
+    - Within a tier: score, then points, then newest. Without a sort the order is the old `rankCards` one. Each card carries `score`, `flag` and `rank`. The dock shows a small grey tag for a flag (Duplicate / Covered / Older).
+  - **Ready answers** (`POST /ai/cards/ready`, when "Prepare answers" is on, `cardsPrepare !== false`): after the sort, the server writes the spoken words of the **top 3** cards (`DRAFT_TOP`) that are open, unopened and without a valid draft, using the same request as a tap (Cards model, `OPEN_EFFORT` medium).
+    - Drafts are stored at `meetings/{id}/aiCardDrafts/{cardId}` `{say, why?, listenFor?, rev, model, effort, lang, at}`. A draft is valid while the card's `cardRev`, the Cards model and the language match and it is under 10 minutes old (`draftValid`), so new captions don't throw it away (the old tab-side previews were keyed on the whole transcript and almost never matched).
+    - A pass with `prepare: true` also starts the draft of a new top `client_question` card right away, without waiting.
+    - In-flight drafts are shared, so a tap during drafting waits for that job (`source: 'waited'`) and never makes a second call.
+    - The list carries `card.draft` (view only, never exported). On a tap the dock shows it **immediately**. The open call then saves it as `spoken`, adds "Then ask" and makes no model call (`source: 'ready'`).
+  - **No jumping**: the dock keeps the order it shows while a card is open, and for 4 s (`HOLD_MS`) after pointer, wheel, touch, key or focus activity on the list. New cards slot in right after the card ranked above them. The new order is applied when the reader stops.
+  - **Worker** (`sync/cards-worker.js`): sort then ready run on a **second lane per meeting** (`follows`; one in flight, coalesced). Passes never wait for them.
+    - Each reply carries the server time `at`; the session state keeps `viewAt`, and an older view is ignored (a slow sort can't undo a newer pass).
+    - `route_not_found` / `invalid_request` turns that step off for the meeting (older server).
+    - `open` sends `position` (where the card was shown; stripped on `invalid_request`). `used` (Copy) → `POST /:cardId/used`, ignored on an older server. The tab-side `prepare` message and the 1.5 s preview loop are gone; the server keeps `POST /:cardId/prepare` for tabs on the previous version.
+  - **Learning Log**: `meetings/{id}/aiCardsLog/{auto}`, written fire-and-forget (a failed write never fails a request). Entries:
+    - `sort`: time, model, ms, top card, and per card id, text, score, flag, `dupOf`, `from` → `to` position.
+    - `open`: card, position, rank, `source` (`ready` | `waited` | `live` | `saved` | `question`), ms.
+    - `copy` and `dismiss`.
+    - `GET /ai/cards/log` → `{entries}` (owner only, 404 otherwise). It is exported as the "Learning log" TXT (`learningText`) and removed by the meeting delete.
+    - The Google Sheet "MeetMemo Learning Log" integration exists only on the unmerged `feat/one-workflow` branch; these entries have the fields it needs.
+- Cost: one Haiku sort per client turn with new words (small: card list + cached transcript), and up to 3 drafts per changed top card on the Cards model at medium effort. The drafts are the bigger cost; switch "Prepare answers" off to stop them.
+- Must keep: sorting and drafting never block a pass, a tap, the Claude tab or captions (invariant 11); the Cards model/effort is never the Claude tab's (invariant 13); a failed sort keeps the last order; an open card never moves; drafts and scores never go into the Cards export, only the Learning log file.
+- Where: `backend/src/ai/cards.js` (`SORT_*`, `buildSortRequest`, `sortMark`, `applySort`, `orderCards`, `sortLogEntry`, `cardRev`, `draftValid`, `draftTargets`), `backend/src/routes/aiCardsRouter.js`, `backend/src/config.js`, `sync/cards-worker.js`, `sync/cards-dock.js`, `ui/format.js`, `extension-auth/apiClient.js`.
+- Tests: backend `CARDS-16..19` (ordering and pure logic, sort route, ready answers + tap + log + delete, pass-started draft); extension `CARDS-SORT-EXT-01`, `CARDS-READY-UI-01`, `CARDS-E2E-03` (position, used), `LEARN-01` (in `tests/export.test.mjs`). The real ordering quality and the "instant" feel need manual check 16.
+
 ### F21. GitHub Actions CI and gated deploy (2026-12-14)
 - What: every push to `main` runs the extension tests (one file at a time, `--test-concurrency=1`), the backend tests and `check:secrets`, then uploads the extension as the artifact `meetmemo-extension-<sha>`. Render deploys the backend only after those checks pass.
 - Where: `.github/workflows/ci.yml`, `render.yaml` (`autoDeployTrigger: checksPass`), `docs/GITHUB_ACTIONS_SETUP.md` (setup steps written for a browser agent).
@@ -384,9 +417,9 @@ npm run test:backend   # backend    (cd backend && npm test; run `npm install` t
 npm run test:all       # both
 ```
 
-Baseline: **extension 183 pass, backend 105 pass, 0 fail** (2026-12-22, logo and ⋯ menu, F26). Run the extension suite one file at a time (`npm test -- --test-concurrency=1`, as CI does) when timing tests flake. `PLATFORM-04` and `SYNC-01` use real timers and can time out once under a heavily loaded machine (for example during `test:all`); they pass on re-run. A new feature adds tests with a new id prefix and updates the counts here.
+Baseline: **extension 184 pass, backend 110 pass, 0 fail** (2026-12-22, card sorting and ready answers, F27). Run the extension suite one file at a time (`npm test -- --test-concurrency=1`, as CI does) when timing tests flake. `PLATFORM-04` and `SYNC-01` use real timers and can time out once under a heavily loaded machine (for example during `test:all`); they pass on re-run. A new feature adds tests with a new id prefix and updates the counts here.
 
-Test id prefixes: `SYNC`, `PLATFORM`, `UPWORK`, `ROUTING`, `ROUTE`, `AUTH`, `GOOGLE`, `SHARE`, `VIEW`, `VIEW-LIVE`, `VIEW-AI`, `PAGES`, `PRIVACY`, `UI`, `PANEL-PAUSE`, `PANEL-FOLLOW`, `PANEL-PERF`, `SYNC-PERF`, `BUNDLE`, `EXPORT`, `FORMAT`, `BUGS`, `V2-ASK`, `V2-CALC`, `V2-PROMPT`, `V2-EXT`, `V2-RECAP`, `V2-MOD`, `MOD`, `AI-CLIENT`, `AI-ROUTE`, `ASSIST*`, `CTX`, `BEHAVIOUR*`, `LIVE*`, `CARDS*` (incl. `CARDS-INTERVAL`), `CONTEXT`, `DUAL`, `SCREEN`, `SCREEN-EXT`, `ASK-IMG`, `ASK-IMG-EXT`, `CACHE`, `SCREENSHOT`, `AI-LOG`, `AI-LOG-EXT`, `CARDS-PICK`, `CARDS-OFF`, `DRIVE`, `MEET-CAPTURE`, `MEET-SYNC`.
+Test id prefixes: `SYNC`, `PLATFORM`, `UPWORK`, `ROUTING`, `ROUTE`, `AUTH`, `GOOGLE`, `SHARE`, `VIEW`, `VIEW-LIVE`, `VIEW-AI`, `PAGES`, `PRIVACY`, `UI`, `PANEL-PAUSE`, `PANEL-FOLLOW`, `PANEL-PERF`, `SYNC-PERF`, `BUNDLE`, `EXPORT`, `FORMAT`, `BUGS`, `V2-ASK`, `V2-CALC`, `V2-PROMPT`, `V2-EXT`, `V2-RECAP`, `V2-MOD`, `MOD`, `AI-CLIENT`, `AI-ROUTE`, `ASSIST*`, `CTX`, `BEHAVIOUR*`, `LIVE*`, `CARDS*` (incl. `CARDS-INTERVAL`), `CONTEXT`, `DUAL`, `SCREEN`, `SCREEN-EXT`, `ASK-IMG`, `ASK-IMG-EXT`, `CACHE`, `SCREENSHOT`, `AI-LOG`, `AI-LOG-EXT`, `CARDS-PICK`, `CARDS-OFF`, `DRIVE`, `MEET-CAPTURE`, `MEET-SYNC`, `CARDS-SORT-EXT`, `CARDS-READY-UI`, `LEARN`.
 
 ### Manual checks (not covered by automated tests)
 The real panel in a live meeting, and replay runs against the real Claude API, can't be tested here. Before pushing a change to the panel, capture, sync or AI, reload the extension (`chrome://extensions` → Reload), refresh the meeting tab, and on **each platform the change can affect (Meet, Zoom web, Teams, Upwork)** check:
@@ -412,7 +445,21 @@ The real panel in a live meeting, and replay runs against the real Claude API, c
 
 15. Logo and ⋯ menu (F26), on each platform: the header shows the new MeetMemo mark (two green circles with white M letters, crisp, not stretched), then the camera button, ⋯ and collapse. The toolbar icon, the popup and the sign-in page show the same mark. ⋯ → "This meeting": the documents item says "Using N documents" and opens the Meetings page for this meeting; AI behaviour shows On/Off and opens its page; All live answers opens the live transcript; switching Read the shared screen on shows its status and a green dot on ⋯, and off stops the ticks. The camera button: capture, the thumbnail appears in the Ask box, nothing is sent until Send. The Claude tab has no controls row. The Cards tab's model chip shows only models and Low / Medium / High / Xhigh. Captions keep flowing the whole time.
 
+16. Card sorting and ready answers (F27), in a real call of at least 15 minutes with many cards:
+    - After the client asks a question, within a few seconds the answer card for it is first, Ask cards come next, and repeats or answered points sink with a grey tag.
+    - Tapping one of the top cards shows the answer at once (no "Writing…").
+    - With a card open, or while moving the mouse over the list, nothing moves; the new order appears a few seconds after you stop.
+    - Download the meeting (all files): "Learning log.txt" lists each sort with scores and moves and each tap (with "ready answer" and the position) and copy.
+    - Cards picker → Prepare answers Off: taps write as before and the Learning Log shows `written on tap`.
+    - Captions keep flowing the whole time.
+
 ## 5. Change log
+- 2026-12-22: Claude Sonnet 5.6 and Claude Opus 5.6 added to every model picker (Claude tab + menu, Cards picker, Settings, Ask/Recap) and to the server whitelist (F8). Defaults unchanged. Thinking-off routes leave `thinking` out for both (they accept only adaptive thinking), so Sonnet 5.6 never gets `between_tools`. Test `MOD-06`.
+- 2026-12-22: Card sorting, ready answers and the Learning Log (F27).
+  - After each client turn with new words, Haiku 5.5 scores the open cards 0–10 and flags duplicates, covered and outdated ones. The answer to the client's latest question goes first, then the questions to ask; flagged cards go last.
+  - The top 3 cards get their spoken words ready in the background (tied to the card's version, not the whole transcript), so a tap shows them at once. Taps during drafting share the job.
+  - The list doesn't move while a card is open or the list is in use.
+  - Every sort and every tap, copy and dismiss goes to a per-meeting Learning Log, exported as a fourth TXT.
 - 2026-12-22: Logo and menus (F26). The new MeetMemo mark (circles with M letters) replaces the logo in the panel header, the bundle's mark, the icons and the wordmark. The Cards model picker shows only models and efforts, with "Xhigh" (also in the + menu and Settings). This Meeting, the documents, AI behaviour and Read the shared screen moved from the Claude tab's controls row into a "This meeting" section of the ⋯ menu. Screenshot left the + menu and is a camera button beside ⋯ again (same capture code).
 - 2026-12-22: Compact panel (F25). Header is only the M M mark, the More menu and collapse; Pause/Resume transcription and Privacy moved into the More menu (a paused transcript still shows "Paused"). The Ask box has one + button with the model, effort (new **Extra high**, `xhigh`, server and Settings too), Attach pictures, Screenshot and Voice input. The Cards switch left the Claude tab: Settings → Cards (on by default) for every meeting, and the Cards tab offers the meeting's switch while Cards are off. Compact answer header, no privacy tagline, header and tabs 40px each.
 - 2026-12-17: Google Meet live transcription with CC off: the Meet capture path is back to the third commit (`492cea7`), where it worked (confirm with Manual checks 13). The original page adapter and the bundle's original watchdog (`dPe`) are restored; the 2026-12-15 replacement monitor (`sync/meet-health.js`), its re-subscribe-on-clear hook (`mmCleared`), header chip and tests are removed (F24). New tests `MEET-CAPTURE-01..04`.

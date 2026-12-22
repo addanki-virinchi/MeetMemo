@@ -132,6 +132,9 @@ export function createApiClient({ baseUrl, authProvider, fetchImpl = (...a) => f
     // Version 3 Cards: every card saved with the meeting ({ cards: ranked open, all: every card }).
     listCards: (meetingId, opts) => request(`/v1/meetings/${id(meetingId)}/ai/cards`, opts),
     // The meeting's Claude interaction history: Claude-tab button answers and Ask questions with answers.
+    // Cards Learning Log (F27); an older server has no route: an empty log.
+    getCardsLog: (meetingId, opts) => request(`/v1/meetings/${id(meetingId)}/ai/cards/log`, opts)
+      .catch((err) => { if (err?.code === 'route_not_found') return { entries: [] }; throw err; }),
     getClaudeLog: (meetingId, opts) => request(`/v1/meetings/${id(meetingId)}/ai/claude-log`, opts),
     // Meeting context documents (Meetings page); the Claude tab's assistant reads the active ones.
     listContextDocs: (opts) => request('/v1/context-docs', opts),

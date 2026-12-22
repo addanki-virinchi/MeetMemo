@@ -18,6 +18,14 @@
 //   - tapping a card writes the spoken line once (bridge, substance, then "Then ask" with the top
 //     Ask question; none after a price question). An Ask card shows the question to say, "Why ask"
 //     and "Listen for". After that the card never changes;
+//   - ready answers (F27): the server prepares the top cards' words in the background and sends
+//     them with the list (`card.draft`); a tap shows them at once, and the open call then only saves
+//     them and adds "Then ask". Without a ready answer the tap writes it as before;
+//   - order (F27): the server ranks the cards (Haiku scores 0-10 after each client turn: the answer
+//     to the client's latest question first, then the questions to ask, duplicates and covered
+//     cards last, with a small grey tag). While a card is open, or for a few seconds after the
+//     pointer, wheel or keyboard was used on the list, cards keep their places and new ones slot in;
+//     the new order is applied once the reader is done;
 //   - with no cards, one status line saying why (data-status on the element):
 //       waiting     the client hasn't raised anything of business substance yet (greetings, small
 //                   talk and audio checks don't count); one business line is enough
@@ -44,7 +52,9 @@
   const MODELS = [
     { id: 'claude-haiku-5-5', name: 'Haiku 5.5' },
     { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5' },
+    { id: 'claude-sonnet-5-6', name: 'Sonnet 5.6' },
     { id: 'claude-opus-5-5', name: 'Opus 5.5' },
+    { id: 'claude-opus-5-6', name: 'Opus 5.6' },
   ];
   const EFFORTS = [
     { id: 'low', name: 'Low' },
@@ -57,6 +67,9 @@
   const modelName = (id) => MODELS.find((m) => m.id === id)?.name || 'Claude';
   const effortName = (id) => EFFORTS.find((e) => e.id === id)?.name || '';
   let choice = { model: DEFAULT_MODEL, effort: DEFAULT_EFFORT, prepare: true };
+  const FLAGS = { duplicate: 'Duplicate', covered: 'Covered', stale: 'Older' };
+  // How long the order stays put after the reader last used the list (pointer, wheel, keys).
+  const HOLD_MS = 4000;
 
   // Setup problems: the only messages the tab shows (as a grey note, never as an error).
   const ERRORS = {
@@ -70,6 +83,7 @@
       --g: var(--mm-green, #66dd95); --s1: var(--mm-surface, #26282c); --s3: var(--mm-surface-3, #34363c);
       --b2: var(--mm-border-strong, #45484e); --t1: var(--mm-text, #f2f3f5); --t2: var(--mm-text-2, #c4c7cc);
       --t3: var(--mm-text-3, #8f939a); --danger: var(--mm-danger, #ff8a7a); }
+    .tag { flex: none; padding: 1px 6px; border-radius: 6px; background: var(--s3); color: var(--t3); font-size: 11px; }
     :host([data-kind="count"]) { display: inline-flex; }
     * { box-sizing: border-box; }
     [hidden] { display: none !important; }
@@ -166,6 +180,8 @@
   const spoken = new Map(); // card id -> { say, ask } (kept even if the card leaves the list)
   const gone = new Set(); // dismissed here
   const seenSent = new Set();
+  let activeUntil = 0; // the order stays as shown until then (the reader is using the list)
+  let holdTimer = null;
 
   // ---- worker connection ----
   function connect() {
@@ -179,7 +195,6 @@
     port.onMessage.addListener((msg) => {
       if (msg?.type === 'state') {
         if (state?.meetingId !== msg.meetingId || !msg.signedIn || !msg.on) {
-          clearPreviews();
           spoken.clear();
           expanded = expandedCard = null;
           nodes.clear();
@@ -194,7 +209,6 @@
       void chrome.runtime.lastError;
       port = null;
       watching = null;
-      clearPreviews();
       for (const done of waiting.values()) done({ ok: false, error: { code: 'network' } });
       waiting.clear();
       if (!dead && mounts.size && !reconnectTimer) reconnectTimer = setTimeout(() => { reconnectTimer = null; watch(); }, 1000);
@@ -207,7 +221,6 @@
     const p = connect();
     if (!p || watching === meeting.sessionId) return;
     if (watching) { expanded = null; expandedCard = null; order = []; nodes.clear(); spoken.clear(); gone.clear(); seenSent.clear(); } // another meeting
-    clearPreviews();
     state = null;
     watching = meeting.sessionId;
     try { p.postMessage({ type: 'watch', meeting }); } catch { port = null; watching = null; }
@@ -228,67 +241,39 @@
   const fresh = () => (state?.cards || []).filter((c) => !gone.has(c.id));
   const copy = (c) => ({ id: c.id, kind: c.kind, type: c.type, text: c.text, question: c.question, mentions: c.mentions || 1, status: c.status });
 
-  // Previews exist only in this tab. An explicit open still goes through
-  // the normal worker path to validate context and save the interaction.
-  const previews = new Map(), attempted = new Map();
-  let preparing = false, disabledRoute = false, epoch = 0, prefsReady = false;
-  function clearPreviews() {
-    epoch++;
-    previews.clear();
-    attempted.clear();
-  }
-  function eligible() {
-    return prefsReady && choice.prepare && !disabledRoute && state?.signedIn && state.on &&
-      state.enabled !== false && state.meetingId && !dead && port &&
-      [...mounts].some(m => m.host.isConnected) && !self.MEETMEMO_SYNC?.isPaused?.() &&
-      self.MEETMEMO_SYNC?.currentMeeting?.()?.sessionId === watching;
-  }
-  const revision = c => JSON.stringify([c.text, c.sources, c.mentions, c.updatedAt, state?.lastPass?.at]);
-  function contextKey(card) {
-    const lines = self.MEETMEMO_SYNC?.recentLines?.(120) || [];
-    return JSON.stringify([watching, state?.meetingId, choice, card.text, card.sources, card.mentions,
-      card.updatedAt, lines.map(l => [l.sourceId, l.text, l.speaker])]);
-  }
-  function preview(card) {
-    const p = previews.get(card.id);
-    return p && eligible() && Date.now() < p.until && p.key === contextKey(card) ? p.words : null;
-  }
-  async function prepareNext() {
-    if (!eligible()) {
-      if (previews.size || attempted.size) clearPreviews();
-      return;
-    }
-    if (preparing || opening.size) return;
-    const candidates = fresh().filter(c => c.kind === 'answer' && !c.opened && !c.dismissed &&
-      c.status === 'open' && !spoken.has(c.id)).slice(0, 2);
-    for (const id of previews.keys()) if (!candidates.some(c => c.id === id)) previews.delete(id);
-    const now = Date.now();
-    for (const [id, at] of attempted) if (now - at >= 60000) attempted.delete(id);
-    // Do not regenerate unchanged answers during a long quiet call. A new
-    // ranked card or changed source can be prepared again after the cooldown.
-    const card = candidates.find(c => !attempted.has(c.id) &&
-      previews.get(c.id)?.revision !== revision(c));
-    if (!card) return;
-    const key = contextKey(card), generation = epoch;
-    previews.delete(card.id);
-    attempted.set(card.id, now);
-    preparing = true;
-    try {
-      const r = await request({ type: 'prepare', meetingId: state.meetingId, cardId: card.id,
-        lines: self.MEETMEMO_SYNC?.recentLines?.(120) || [],
-        userName: self.MEETMEMO_SYNC?.userName?.() || undefined });
-      if (r.error?.code === 'route_not_found') disabledRoute = true;
-      const current = fresh().filter(c => c.kind === 'answer' && !c.opened && !c.dismissed &&
-        c.status === 'open' && !spoken.has(c.id)).slice(0, 2).find(c => c.id === card.id);
-      if (generation !== epoch || !current || !eligible() || spoken.has(card.id) ||
-          !r.data?.spoken?.say || contextKey(current) !== key) return;
-      previews.set(card.id, { key, revision: revision(current), until: now + 75000, words: words(r.data.spoken) });
-    } finally { preparing = false; }
-  }
+  // A ready answer the server prepared for this card (F27), as the tap will show it.
+  const ready = (c) => (c.draft?.say ? words(c.draft) : null);
 
+  // The reader is using the list: hold the order (and re-apply it once they stop).
+  function hold() {
+    activeUntil = Date.now() + HOLD_MS;
+    if (!holdTimer) holdTimer = setTimeout(release, HOLD_MS + 50);
+  }
+  function release() {
+    holdTimer = null;
+    const left = activeUntil - Date.now();
+    if (left > 0) { holdTimer = setTimeout(release, left + 50); return; }
+    render();
+  }
+  const holding = () => !!expanded || Date.now() < activeUntil;
+
+  // While holding: the cards already shown keep their order; a new card goes in right after the
+  // card ranked just above it (or first). Otherwise the server's order as it is.
+  function placed(live) {
+    if (!holding() || !order.length) return live;
+    const out = live.filter((c) => order.includes(c.id)).sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+    live.forEach((c, i) => {
+      if (order.includes(c.id)) return;
+      const above = live.slice(0, i).reverse().find((x) => out.includes(x));
+      out.splice(above ? out.indexOf(above) + 1 : 0, 0, c);
+    });
+    return out;
+  }
 
   async function toggle(card) {
     if (expanded === card.id) { expanded = null; expandedCard = null; render(); return; }
+    const at = order.indexOf(card.id);
+    const position = at >= 0 ? at + 1 : undefined; // where the reader found it (Learning Log)
     expanded = card.id;
     expandedCard = copy(card);
     render();
@@ -297,13 +282,12 @@
     render();
     const meetingId = state?.meetingId;
     const r = await request({
-      type: 'open', meetingId, cardId: card.id,
+      type: 'open', meetingId, cardId: card.id, position,
       lines: self.MEETMEMO_SYNC?.recentLines?.(120) || [],
       userName: self.MEETMEMO_SYNC?.userName?.() || undefined,
     });
     opening.delete(card.id);
     if (state?.meetingId !== meetingId || !state?.signedIn || !state.on) return;
-    previews.delete(card.id);
     let ok = r.ok && r.data?.spoken;
     if (!ok && r.error?.code !== 'reload' && expanded === card.id) {
       // One quiet retry; a second failure just folds the card again, with no error shown.
@@ -320,7 +304,6 @@
   }
 
   async function dismiss(card) {
-    previews.delete(card.id);
     gone.add(card.id);
     if (expanded === card.id) { expanded = null; expandedCard = null; }
     render();
@@ -339,7 +322,7 @@
   // A card element is rebuilt only when what it shows changed.
   function cardNode(c, latest) {
     const sig = JSON.stringify([c.kind, c.text, c.question || '', c.mentions || 1, latest, expanded === c.id,
-      opening.has(c.id), spoken.get(c.id) || null, expanded === c.id && preview(c)?.say]);
+      opening.has(c.id), spoken.get(c.id) || null, c.flag || '', expanded === c.id && (c.draft?.say || '')]);
     const had = nodes.get(c.id);
     if (had && had.sig === sig) return had.node;
     const node = renderCard(c, latest);
@@ -363,6 +346,7 @@
     pill.style.background = mark.bg;
     pill.style.color = mark.fg;
     row.append(pill, el('span', 'key', c.text));
+    if (FLAGS[c.flag]) row.append(el('span', 'tag', FLAGS[c.flag]));
     if ((c.mentions || 1) >= 2) row.append(el('span', 'count', `×${c.mentions}`));
     row.title = c.kind === 'ask' ? (c.question || c.text) : 'Tap for what to say';
     row.addEventListener('click', () => toggle(c));
@@ -370,7 +354,8 @@
     if (expanded === c.id) {
       const body = el('div', 'body');
       const saved = spoken.get(c.id);
-      const said = saved || (c.kind === 'ask' ? { say: c.question || c.text } : preview(c));
+      const draft = saved ? null : ready(c);
+      const said = saved || draft || (c.kind === 'ask' ? { say: c.question || c.text } : null);
       if (said) {
         body.append(el('div', 'say', said.say));
         const note = (cls, label, text) => { const t = el('div', cls); t.append(el('b', '', label), text); body.append(t); };
@@ -378,15 +363,16 @@
         if (said.why) note('why', 'Why ask ', said.why);
         if (said.listenFor) note('why', 'Listen for ', said.listenFor);
       }
-      if (!saved && opening.has(c.id)) {
-        const progress = c.kind === 'ask' ? 'Adding guidance…' : said ? 'Checking latest context…' : 'Writing what to say…';
-        body.append(el('div', 'writing', progress));
+      // A ready answer is shown as it is while the open saves it; nothing to wait for.
+      if (!saved && !draft && opening.has(c.id)) {
+        body.append(el('div', 'writing', c.kind === 'ask' ? 'Adding guidance…' : 'Writing what to say…'));
       }
       const acts = el('div', 'acts');
       if (said) {
         const cp = btn('act', 'Copy', 'Copy what to say');
         cp.addEventListener('click', async () => {
-          try { await navigator.clipboard.writeText(said.ask ? `${said.say} ${said.ask}` : said.say); cp.textContent = 'Copied'; setTimeout(() => { cp.textContent = 'Copy'; }, 1500); } catch { /* blocked */ }
+          try { await navigator.clipboard.writeText(said.ask ? `${said.say} ${said.ask}` : said.say); cp.textContent = 'Copied'; setTimeout(() => { cp.textContent = 'Copy'; }, 1500); } catch { return; /* blocked */ }
+          request({ type: 'used', cardId: c.id, action: 'copy' }); // Learning Log: these words were used
         });
         acts.append(cp);
       }
@@ -401,7 +387,13 @@
 
   function renderList(root) {
     let wrap = root.querySelector('.wrap');
-    if (!wrap) { wrap = el('section', 'wrap'); wrap.setAttribute('aria-label', 'Claude cards'); root.append(wrap); }
+    if (!wrap) {
+      wrap = el('section', 'wrap');
+      wrap.setAttribute('aria-label', 'Claude cards');
+      // Using the list holds its order (passive: never delays scrolling).
+      for (const t of ['pointermove', 'pointerdown', 'wheel', 'touchstart', 'keydown', 'focusin']) wrap.addEventListener(t, hold, { passive: true });
+      root.append(wrap);
+    }
     const parts = [];
     if (!state) { wrap.replaceChildren(el('p', 'empty', 'Connecting…')); return []; }
     if (!state.signedIn) {
@@ -436,7 +428,7 @@
 
     const live = fresh();
     const latest = new Map(live.map((c) => [c.id, c]));
-    const shown = [...live];
+    const shown = placed(live);
     // The open card stays on screen where it was, even after a pass closed or replaced it.
     if (expanded && !latest.has(expanded) && expandedCard && !gone.has(expanded)) {
       shown.splice(Math.min(Math.max(order.indexOf(expanded), 0), shown.length), 0, expandedCard);
@@ -487,17 +479,13 @@
   // ---- Cards model picker ----
   function readChoice(prefs) {
     const p = prefs && typeof prefs === 'object' ? prefs : {};
-    prefsReady = true;
-    const old = choice;
     choice = {
       prepare: p.cardsPrepare !== false, language: p.aiLanguage || '',
       model: MODELS.some((m) => m.id === p.cardsModel) ? p.cardsModel : DEFAULT_MODEL,
       effort: EFFORTS.some((e) => e.id === p.cardsEffort) ? p.cardsEffort : DEFAULT_EFFORT,
     };
-    if (old.prepare !== choice.prepare || old.language !== choice.language || old.model !== choice.model || old.effort !== choice.effort) clearPreviews();
   }
   async function saveChoice(patch) {
-    clearPreviews();
     choice = { ...choice, ...patch };
     updatePickers();
     try {
@@ -582,7 +570,7 @@
     });
     const prepare = btn('chip', '');
     prepare.setAttribute('role', 'switch');
-    prepare.title = 'Prepares up to two answers in advance. This can increase AI usage.';
+    prepare.title = 'Gets the top three cards ready in the background, so a tap shows the answer at once. Uses more AI.';
     prepare.addEventListener('click', () => saveChoice({ prepare: !choice.prepare }));
     menu.append(
       el('h3', '', 'Model'), ...modelOpts, el('div', 'sep'),
@@ -660,9 +648,6 @@
     } catch { /* extension reloaded */ }
     new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
     schedule();
-    // A click always bypasses this low-priority queue.
-    setInterval(prepareNext, 1500);
-    globalThis.addEventListener?.('pagehide', clearPreviews);
     // Meet changes meetings without a page load: follow the URL.
     setInterval(() => {
       if (!mounts.size) return;

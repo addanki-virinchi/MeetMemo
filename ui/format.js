@@ -111,7 +111,7 @@
   // transcript: each card's text, kind, source lines, rank, timestamps, and whether it was opened,
   // dismissed or never seen. `items` (the transcript) gives the source lines their times.
   const CARD_TYPES = { client_question: 'client question', worry: 'worry', number: 'number', unanswered: 'unanswered question', promise: 'promise', ask: 'question to ask' };
-  const MODEL_NAMES = { 'claude-haiku-5-5': 'Haiku 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-opus-5-5': 'Opus 5.5' };
+  const MODEL_NAMES = { 'claude-haiku-5-5': 'Haiku 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-sonnet-5-6': 'Sonnet 5.6', 'claude-opus-5-5': 'Opus 5.5', 'claude-opus-5-6': 'Opus 5.6' };
   const modelLabel = (model, effort) => [MODEL_NAMES[model] || model, effort ? `${effort} effort` : null].filter(Boolean).join(', ');
   const clockAt = (ms) => (ms ? new Date(ms).toLocaleTimeString() : '');
   // Multi-line model text stays inside its numbered entry.
@@ -189,6 +189,34 @@
     return `\nClaude (${plural(entries.length, 'interaction')})\n\n${rows.join('\n\n')}\n`;
   }
 
+  // The Cards Learning Log (GET /ai/cards/log → entries, oldest first, F27): every sort with each
+  // card's score (0-10), flag and move, and every tap, copy and dismiss with where the card was shown,
+  // so what was ranked first can be compared with what was used.
+  const FLAG_NAMES = { duplicate: 'duplicate', covered: 'already covered', stale: 'no longer relevant' };
+  const SOURCE_NAMES = { ready: 'ready answer', waited: 'answer that was being prepared', live: 'written on tap', saved: 'already written', question: 'the question itself' };
+  function learningText(entries) {
+    if (!Array.isArray(entries) || !entries.length) return '';
+    const secs = (ms) => (ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`);
+    const cardKind = (e) => (e.kind === 'ask' ? 'Ask' : 'Answer');
+    const rows = entries.map((e, i) => {
+      const when = clockAt(e.at) || 'time unknown';
+      if (e.event === 'sort') {
+        const cards = (e.cards || []).map((c) => {
+          const move = c.from ? (c.from === c.to ? `stays ${c.to}` : `${c.from} → ${c.to}`) : `new → ${c.to}`;
+          const flag = FLAG_NAMES[c.flag] ? ` · ${FLAG_NAMES[c.flag]}` : '';
+          return `   ${move}. [${cardKind(c)} · score ${c.score ?? '–'}${flag}] ${c.text}`;
+        });
+        return [`${i + 1}. [${when}] Sorted ${plural((e.cards || []).length, 'card')}${e.model ? ` · ${MODEL_NAMES[e.model] || e.model}` : ''}${e.ms ? ` · ${secs(e.ms)}` : ''}`,
+          e.top ? `   Top card: ${e.top.text}` : null, ...cards].filter(Boolean).join('\n');
+      }
+      const what = e.event === 'open' ? 'Opened' : e.event === 'copy' ? 'Copied' : e.event === 'dismiss' ? 'Dismissed' : e.event;
+      const where = e.position ? ` · shown at ${e.position}` : '';
+      const how = e.event === 'open' && SOURCE_NAMES[e.source] ? ` · ${SOURCE_NAMES[e.source]}${e.ms != null ? `, ${secs(e.ms)}` : ''}` : '';
+      return `${i + 1}. [${when}] ${what} [${cardKind(e)}]${where}${how} ${e.text || ''}`.trimEnd();
+    });
+    return `\nLearning log (${plural(entries.length, 'entry').replace(/entrys$/, 'entries')})\n\n${rows.join('\n\n')}\n`;
+  }
+
   // Several meetings' texts in one file, separated by a rule; footer once at the end.
   const exportFile = (parts) => `${parts.join(`\n${'='.repeat(60)}\n\n`)}\nExported from MeetMemo\n`;
 
@@ -198,7 +226,7 @@
     return `MeetMemo ${label} ${stamp}${suffix ? ` ${suffix}` : ''}.txt`.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '-').slice(0, 180);
   }
 
-  const sections = ['Transcript', 'Cards', 'Claude'];
+  const sections = ['Transcript', 'Cards', 'Claude', 'Learning log'];
 
   function chooseExport(label) {
     return new Promise(resolve => {
@@ -237,6 +265,10 @@
         const qa = cardsText(answered, items);
         const remaining = other.length ? '\nSuggestions without saved answers\n' + cardsText(other, items) : '';
         parts[key] = header + '\n' + (qa + remaining || '\nNo cards were saved.\n');
+      } else if (key === 'Learning log') {
+        // An older server has no log: an empty section, never a failed download.
+        const entries = api.getCardsLog ? (await api.getCardsLog(meeting.id, opts).catch(() => ({ entries: [] }))).entries : [];
+        parts[key] = header + '\n' + (learningText(entries) || '\nNo card sorting or card use was logged.\n');
       } else {
         const { entries } = await api.getClaudeLog(meeting.id, opts);
         parts[key] = header + '\n' + (claudeText(entries, items) || '\nNo Claude interactions were saved.\n');
@@ -312,6 +344,6 @@
 
   self.MeetMemoFormat = {
     PLATFORMS, LANGUAGES, languageName, PREFS_KEY, getPrefs, setPrefs, toDate, meetingHeading, dayLabel, longDate, time, clock, duration, initials, speakerSlot,
-    transcriptLine, transcriptText, cardsText, claudeText, exportFile, exportFileName, downloadText, chooseExport, exportParts, downloadParts, zipSections,
+    transcriptLine, transcriptText, cardsText, claudeText, learningText, exportFile, exportFileName, downloadText, chooseExport, exportParts, downloadParts, zipSections,
   };
 })();

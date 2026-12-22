@@ -74,8 +74,13 @@ function backend() {
       return json(200, st.pass ? st.pass(body) : { enabled: true, gateOpen: true, warning: null, cards: [{ id: 'kw1', kind: 'answer', type: 'worry', text: 'Still optimistic?', mentions: 1, status: 'open', rank: 1, points: 70 }] });
     }
     if (tail === '/ai/cards' && !opts.method) return json(200, st.list || { enabled: true, gateOpen: false, cards: [], all: [] });
-    if (tail.endsWith('/prepare')) return st.legacy ? json(404, { error: 'route_not_found' })
-      : json(200, { draft: { id: 'kw1', spoken: { say: 'Suggested' } } });
+    if (tail === '/ai/cards/sort' || tail === '/ai/cards/ready') {
+      const which = tail.endsWith('sort') ? 'sort' : 'ready';
+      if (st[`no_${which}`]) return json(404, { error: 'route_not_found' });
+      if (st[`${which}Gate`]) await st[`${which}Gate`];
+      return json(200, st[which] ? st[which](body) : { enabled: true, gateOpen: true, cards: [], at: Date.now() });
+    }
+    if (/\/ai\/cards\/[^/]+\/used$/.test(tail)) return st.no_used ? json(404, { error: 'route_not_found' }) : json(200, { ok: true });
     const open = tail.match(/^\/ai\/cards\/([^/]+)\/open$/);
     if (open) return json(200, { card: { id: open[1], kind: 'answer', type: 'worry', text: 'Still optimistic?', opened: true, spoken: { say: "Yes, I'm still optimistic.", ask: 'How did the 36 ratings come in?' } } });
     if (/\/ai\/cards\/[^/]+\/dismiss$/.test(tail)) return json(200, { card: { dismissed: true } });
@@ -192,18 +197,25 @@ test('CARDS-E2E-03: the Cards tab port: watch, open (spoken line), dismiss, seen
   assert.equal(st.signedIn, true);
   assert.equal(st.on, true);
 
-  port.postMessage({ type: 'prepare', reqId: 11, meetingId: s.meetingId, cardId: 'kw1', lines: [] });
-  assert.ok(await waitFor(() => got.some(m => m.reqId === 11)));
-  assert.equal(got.find(m => m.reqId === 11).data.spoken.say, 'Suggested');
-  assert.equal(s.state().cards[0].spoken, undefined, 'draft stays out of saved history');
-  s.be.st.legacy = true;
-  port.postMessage({ type: 'prepare', reqId: 12, meetingId: s.meetingId, cardId: 'kw1', lines: [] });
-  assert.ok(await waitFor(() => got.some(m => m.reqId === 12)));
-  assert.equal(got.find(m => m.reqId === 12).error.code, 'route_not_found');
-  port.postMessage({ type: 'open', reqId: 1, cardId: 'kw1', lines: [] });
+  port.postMessage({ type: 'open', reqId: 1, cardId: 'kw1', lines: [], position: 3 });
   assert.ok(await waitFor(() => got.some((m) => m.type === 'result' && m.reqId === 1)));
   const opened = got.find((m) => m.reqId === 1);
   assert.equal(opened.ok, true);
+  const openReq = s.be.st.requests.find((r) => r.path.endsWith('/ai/cards/kw1/open'));
+  assert.equal(openReq.body.position, 3, 'where the card was shown goes to the Learning Log');
+  assert.equal(openReq.body.model, 'claude-haiku-5-5', 'the Cards model');
+  // Copy: the words were used (Learning Log only); an older server without the route is fine.
+  port.postMessage({ type: 'used', reqId: 4, cardId: 'kw1', action: 'copy' });
+  assert.ok(await waitFor(() => got.some((m) => m.reqId === 4)));
+  assert.equal(got.find((m) => m.reqId === 4).ok, true);
+  assert.deepEqual(s.be.st.requests.find((r) => r.path.endsWith('/ai/cards/kw1/used')).body, { action: 'copy' });
+  s.be.st.no_used = true;
+  port.postMessage({ type: 'used', reqId: 5, cardId: 'kw1', action: 'copy' });
+  assert.ok(await waitFor(() => got.some((m) => m.reqId === 5)));
+  assert.equal(got.find((m) => m.reqId === 5).ok, true, 'no route: ignored');
+  port.postMessage({ type: 'prepare', reqId: 6, cardId: 'kw1' });
+  await new Promise((r) => setTimeout(r, 100));
+  assert.ok(!got.some((m) => m.reqId === 6), 'the old tab-side prepare message is gone');
   assert.equal(opened.data.spoken.ask, 'How did the 36 ratings come in?');
   assert.ok(await waitFor(() => s.state().cards[0].spoken?.say === "Yes, I'm still optimistic."), 'the stored list keeps the spoken line');
 
@@ -574,7 +586,7 @@ test('CARDS-PICK-01: the Cards tab has its own model and effort picker: default 
   pick.click();
   assert.equal(menu.hidden, false, 'opens on click');
   const opts = root.querySelectorAllByClass('opt');
-  assert.deepEqual(opts.map((b) => b.dataset.model), ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5']);
+  assert.deepEqual(opts.map((b) => b.dataset.model), ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5-6', 'claude-opus-5-5', 'claude-opus-5-6']);
   assert.equal(opts[0].getAttribute('aria-checked'), 'true');
   opts[1].click();
   root.querySelector('.seg').children.find((b) => b.dataset.effort === 'low').click();
@@ -600,7 +612,7 @@ test('CARDS-PICK-01: the Cards tab has its own model and effort picker: default 
 
   const dock = read('sync/cards-dock.js');
   assert.doesNotMatch(dock, /aiModel|aiEffort/, 'Cards never read or write the Claude tab choice');
-  for (const id of ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5']) assert.match(dock, new RegExp(id));
+  for (const id of ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5-6', 'claude-opus-5-5', 'claude-opus-5-6']) assert.match(dock, new RegExp(id));
   // F26: only the model and effort choices, no taglines or paragraphs; Extra high shows as "Xhigh".
   assert.doesNotMatch(dock, /hint: '|el\('p', ''/);
   assert.match(dock, /\{ id: 'xhigh', name: 'Xhigh' \}/);
@@ -690,52 +702,151 @@ test('CARDS-INTERVAL-01: passes run about every 5 s while turns arrive, never ov
   release();
 });
 
-test('Cards prepare two answers serially, show a matching preview immediately, and honor opt-out', async () => {
-  const browser = createBrowser(), dom = fakeDom(), sent = [];
-  let port, tick, line = 'original';
-  browser.connectListeners.add(p => {
-    port = p;
-    p.onMessage.addListener(m => { sent.push(m); });
+// ---------------------------------------------------------------- F27: sort, ready answers, order hold
+
+test('CARDS-SORT-EXT-01: after a pass that read new client words the worker sorts, then gets answers ready, on its own lane; an older reply never undoes a newer one; old servers and the opt-out are respected', async () => {
+  const s = await setup();
+  const card = (id, extra = {}) => ({ id, kind: 'answer', type: 'worry', text: `Card ${id}`, mentions: 1, status: 'open', ...extra });
+  let at = 1000;
+  s.be.st.pass = () => ({ enabled: true, gateOpen: true, ran: { answer: true }, at: ++at, cards: [card('ka'), card('kb')] });
+  let releaseSort;
+  s.be.st.sortGate = new Promise((r) => { releaseSort = r; });
+  s.be.st.sort = () => ({ enabled: true, gateOpen: true, at: ++at, cards: [card('kb', { score: 9 }), card('ka', { score: 2, flag: 'covered' })] });
+  s.be.st.ready = (b) => ({ enabled: true, gateOpen: true, at: ++at, model: b.model, cards: [card('kb', { score: 9, draft: { say: 'Ready words' } }), card('ka', { score: 2, flag: 'covered' })] });
+  const calls = (name) => s.be.st.requests.filter((r) => r.path.endsWith(`/ai/cards/${name}`));
+
+  s.tab.speak('cap/1', 'What would the budget look like for the second warehouse?', 1, 'Munirah');
+  assert.ok(await waitFor(() => calls('sort').length === 1), 'a sort follows the pass');
+  assert.equal(calls('pass')[0].body.prepare, true, 'Prepare answers is on by default: the pass may start the top answer');
+  assert.deepEqual(s.state().cards.map((c) => c.id), ['ka', 'kb'], 'the pass list is shown while the sort runs');
+  // A pass while the sort is still running is not held up by it.
+  s.tab.speak('cap/2', 'And how long does the switch over take?', 1, 'Munirah');
+  assert.ok(await waitFor(() => calls('pass').length === 2), 'passes keep their own lane');
+  releaseSort();
+  assert.ok(await waitFor(() => calls('ready').length >= 1), 'then the ready answers');
+  assert.equal(calls('ready')[0].body.model, 'claude-haiku-5-5', 'ready answers use the Cards model');
+  assert.ok(Array.isArray(calls('sort')[0].body.lines) && calls('sort')[0].body.lines.length >= 1);
+  assert.ok(await waitFor(() => s.state().cards[0]?.draft?.say === 'Ready words'));
+  assert.deepEqual(s.state().cards.map((c) => c.id), ['kb', 'ka'], 'sorted order');
+  assert.equal(s.state().cards[1].flag, 'covered');
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(calls('sort').length <= 2, 'the second pass coalesces into at most one more sort');
+
+  // A reply older than what is stored (a slow sort after a newer pass) is ignored.
+  const key = `meetmemo_cards:A:${s.meetingId}`;
+  const before = s.state();
+  s.be.st.sort = () => ({ enabled: true, gateOpen: true, at: 5, cards: [card('kz')] });
+  s.be.st.ready = () => ({ enabled: true, gateOpen: true, at: 6, cards: [card('kz')] });
+  s.be.st.pass = () => ({ enabled: true, gateOpen: true, ran: { answer: true }, at: before.viewAt, cards: before.cards });
+  const sorts = calls('sort').length;
+  s.tab.speak('cap/3', 'Could we start in March instead?', 1, 'Munirah');
+  assert.ok(await waitFor(() => calls('sort').length > sorts));
+  await new Promise((r) => setTimeout(r, 300));
+  assert.deepEqual(s.browser.session.data.get(key).cards.map((c) => c.id), ['kb', 'ka'], 'stale view ignored');
+
+  // Older server: no sort route, then not asked again; Prepare answers off: no ready answers.
+  s.be.st.no_sort = true;
+  await s.browser.local.set({ meetmemo_prefs: { cardsPrepare: false } });
+  s.be.st.pass = () => ({ enabled: true, gateOpen: true, ran: { answer: true }, at: ++at, cards: [card('kc')] });
+  const readies = calls('ready').length;
+  s.tab.speak('cap/4', 'What happens to orders during the switch?', 1, 'Munirah');
+  assert.ok(await waitFor(() => s.state().cards[0]?.id === 'kc'));
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(calls('pass').at(-1).body.prepare, undefined, 'opt-out: the pass does not prepare');
+  assert.equal(calls('ready').length, readies, 'opt-out: no ready answers');
+  const sortsNow = calls('sort').length;
+  s.tab.speak('cap/5', 'Do we keep the same SKUs?', 1, 'Munirah');
+  await new Promise((r) => setTimeout(r, 1600));
+  assert.equal(calls('sort').length, sortsNow, 'route_not_found: no sort again for this meeting');
+
+  // A pass that read nothing new (ran.unchanged) never asks for a sort.
+  s.be.st.pass = () => ({ enabled: true, gateOpen: true, ran: { unchanged: true }, at: ++at, cards: [card('kc')] });
+  const passes = calls('pass').length;
+  const requests = s.be.st.requests.length;
+  s.tab.speak('cap/6', 'Okay.', 1, 'Munirah');
+  assert.ok(await waitFor(() => calls('pass').length > passes));
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(s.be.st.requests.slice(requests).every((r) => !/\/ai\/cards\/(sort|ready)$/.test(r.path)), 'unchanged: no sort, no ready answers');
+});
+
+test('CARDS-READY-UI-01: a ready answer shows at once on tap (no waiting text), the open carries the card position, Copy is logged, flags show as a tag, and the order holds while a card is open or the list is in use', async () => {
+  const browser = createBrowser();
+  const dom = fakeDom();
+  const sent = [];
+  let workerPort = null;
+  let answer = null;
+  browser.connectListeners.add((p) => {
+    if (p.name !== 'meetmemo-cards') return;
+    workerPort = p;
+    p.onMessage.addListener((m) => {
+      sent.push(m);
+      if (m.type === 'open') answer = () => p.postMessage({ type: 'result', reqId: m.reqId, ok: true, data: { id: m.cardId, spoken: { say: 'Ready words', ask: 'Then this?' } } });
+      else if (m.reqId) p.postMessage({ type: 'result', reqId: m.reqId, ok: true, data: true });
+    });
   });
   runClassic(['sync/cards-dock.js'], {
     chrome: browser.chromeFor({ url: 'https://meet.google.com/abc-defg-hij' }),
-    document: dom.document, MutationObserver: dom.MutationObserver,
-    setInterval: (fn, ms) => { if (ms === 1500) tick = fn; },
-    MEETMEMO_SYNC: { currentMeeting: () => ({ sessionId: 'tab' }), recentLines: () => [{ text: line }] },
+    document: dom.document,
+    MutationObserver: dom.MutationObserver,
+    navigator: { clipboard: { writeText: async () => {} } },
+    MEETMEMO_SYNC: { currentMeeting: () => ({ sessionId: 'tab-1' }), recentLines: () => [], userName: () => null },
   });
+  const wait = (ms = 200) => new Promise((r) => setTimeout(r, ms));
+  const card = (id, extra = {}) => ({ id, kind: 'answer', type: 'worry', text: `Card ${id}`, mentions: 1, status: 'open', ...extra });
+  const push = async (cards) => { workerPort.postMessage({ type: 'state', meetingId: 'M1', signedIn: true, on: true, enabled: true, cards }); await wait(50); };
   const list = dom.addHost('[data-meetmemo-cards]');
-  assert.ok(await waitFor(() => port));
-  const cards = [1, 2, 3].map(n => ({ id: 'k' + n, kind: 'answer', text: 'Question ' + n, status: 'open' }));
-  port.postMessage({ type: 'state', meetingId: 'm1', signedIn: true, on: true, cards });
+  await wait();
   const rows = () => list.shadowRoot.querySelectorAllByClass('row');
-  assert.ok(await waitFor(() => rows().length === 3));
-  const drafts = () => sent.filter(m => m.type === 'prepare');
-  for (let i = 0; i < 2; i++) {
-    const pending = tick();
-    assert.ok(await waitFor(() => drafts().length > i));
-    await tick();
-    assert.equal(drafts().length, i + 1);
-    port.postMessage({ type: 'result', reqId: drafts()[i].reqId, ok: true, data: { spoken: { say: 'Draft ' + i } } });
-    await pending;
-  }
-  await tick();
-  assert.equal(drafts().length, 2);
-  assert.equal(sent.some(m => m.type === 'open'), false);
-  rows()[0].click();
-  assert.match(list.shadowRoot.querySelector('.body').textContent, /Draft 0/);
-  line = 'new context';
+  const keys = () => rows().map((r) => r.querySelector('.key').textContent);
+  const wrap = () => list.shadowRoot.querySelector('.wrap');
+
+  await push([card('k1'), card('k2', { draft: { say: 'Ready words' } }), card('k3', { flag: 'duplicate' }), card('k4', { kind: 'ask', type: 'ask', question: 'Why now?', draft: { say: 'Bridge. Why now?', why: 'Timing tells urgency.', listenFor: 'A date.' } })]);
+  assert.deepEqual(keys(), ['Card k1', 'Card k2', 'Card k3', 'Card k4']);
+  assert.equal(rows()[2].querySelector('.tag').textContent, 'Duplicate', 'a duplicate is tagged');
+  assert.equal(rows()[0].querySelector('.tag'), null);
+
+  // Tap a card with a ready answer: the words show before the worker replies, with no "Writing…".
   rows()[1].click();
-  assert.doesNotMatch(list.shadowRoot.querySelector('.body').textContent, /Draft 1/);
-  assert.ok(await waitFor(() => sent.filter(m => m.type === 'open').length === 2));
-  for (const m of sent.filter(m => m.type === 'open')) {
-    port.postMessage({ type: 'result', reqId: m.reqId, ok: true, data: { spoken: { say: 'Fresh reply' } } });
-  }
-  assert.ok(await waitFor(() => list.shadowRoot.querySelector('.body').textContent.includes('Fresh reply')));
-  await browser.local.set({ meetmemo_prefs: { cardsPrepare: false } });
-  await settle();
-  await tick();
-  await settle();
-  assert.equal(drafts().length, 2);
+  const body = () => list.shadowRoot.querySelector('.body');
+  assert.match(body().textContent, /Ready words/);
+  assert.doesNotMatch(body().textContent, /Writing what to say|Checking/);
+  await wait(20);
+  const open = sent.find((m) => m.type === 'open');
+  assert.equal(open.cardId, 'k2');
+  assert.equal(open.position, 2, 'the position it was shown at');
+
+  // While it is open, a new order from the server does not move the cards; a new card slots in.
+  await push([card('k3', { flag: 'duplicate' }), card('k5'), card('k2', { draft: { say: 'Ready words' } }), card('k1'), card('k4', { kind: 'ask', type: 'ask', question: 'Why now?' })]);
+  assert.deepEqual(keys(), ['Card k1', 'Card k2', 'Card k3', 'Card k5', 'Card k4'], 'old cards keep their order; the new one goes right after the card ranked above it (k3)');
+  answer();
+  await wait(50);
+  assert.match(body().textContent, /Ready wordsThen ask Then this\?/, 'the saved words add Then ask');
+
+  // Copy is logged as used.
+  body().querySelectorAllByClass('act').find((b) => b.textContent === 'Copy').click();
+  await wait(20);
+  assert.ok(sent.some((m) => m.type === 'used' && m.cardId === 'k2' && m.action === 'copy'));
+
+  // Closing the card applies the new order.
+  assert.equal(keys()[1], 'Card k2');
+  rows()[1].click();
+  await wait(20);
+  assert.deepEqual(keys(), ['Card k3', 'Card k5', 'Card k2', 'Card k1', 'Card k4']);
+
+  // Using the list (pointer) holds the order for a few seconds, then the new order applies.
+  wrap().listeners.pointermove();
+  await push([card('k4', { kind: 'ask', type: 'ask', question: 'Why now?', draft: { say: 'Bridge. Why now?', why: 'Timing tells urgency.', listenFor: 'A date.' } }), card('k1'), card('k2'), card('k3'), card('k5')]);
+  assert.deepEqual(keys(), ['Card k3', 'Card k5', 'Card k2', 'Card k1', 'Card k4'], 'held while the reader uses the list');
+  await wait(4300);
+  assert.deepEqual(keys(), ['Card k4', 'Card k1', 'Card k2', 'Card k3', 'Card k5'], 'applied once they stop');
+
+  // An Ask card with a ready answer shows the bridge, why and listen-for at once.
+  rows()[0].click();
+  assert.match(body().textContent, /Bridge\. Why now\?Why ask Timing tells urgency\.Listen for A date\./);
+  assert.doesNotMatch(body().textContent, /Adding guidance/);
+
+  const dock = read('sync/cards-dock.js');
+  assert.doesNotMatch(dock, /type: 'prepare'|prepareNext|setInterval\(prepare/, 'no tab-side preview requests');
 });
 
 test('CARDS-OFF-01: Cards are on by default; Settings (cardsEnabled false) turns them off for every meeting, the meeting switch for one (F25)', async () => {

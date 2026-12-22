@@ -200,7 +200,12 @@ test('Separate TXT files and bulk ZIP contain only their own sections', async ()
   const api = {
     listCards: async () => ({ all: [{ id: 'a', text: 'Price?', kind: 'answer', opened: true,
       spoken: { say: 'Card reply' } }, { id: 'b', text: 'Untapped', kind: 'ask' }] }),
-    getClaudeLog: async () => ({ entries: [{ kind: 'ask', question: 'How?', text: 'Claude reply' }] })
+    getClaudeLog: async () => ({ entries: [{ kind: 'ask', question: 'How?', text: 'Claude reply' }] }),
+    getCardsLog: async () => ({ entries: [
+      { event: 'sort', at: 1, model: 'claude-haiku-5-5', ms: 900, top: { text: 'Price?' }, cards: [
+        { kind: 'answer', text: 'Price?', score: 9, from: 2, to: 1 }, { kind: 'ask', text: 'Untapped', score: 3, flag: 'covered', from: 1, to: 2 }] },
+      { event: 'open', at: 2, kind: 'answer', text: 'Price?', position: 1, source: 'ready', ms: 40 },
+      { event: 'copy', at: 3, kind: 'answer', text: 'Price?' }] }),
   };
   const p = await F.exportParts(api, m, [seg(1)], 'A', 'All', { texts: ['Transcript only'] });
   assert.match(p.Transcript, /Transcript only/);
@@ -209,9 +214,16 @@ test('Separate TXT files and bulk ZIP contain only their own sections', async ()
   assert.doesNotMatch(p.Cards, /Claude reply|Transcript only/);
   assert.match(p.Claude, /How\?[\s\S]*Claude reply/);
   assert.doesNotMatch(p.Claude, /Card reply|Transcript only/);
+  // LEARN-01: the Learning Log file (F27): sorts with scores, flags and moves, then what was used.
+  assert.match(p['Learning log'], /Learning log \(3 entries\)/);
+  assert.match(p['Learning log'], /Sorted 2 cards · Haiku 5\.5[\s\S]*Top card: Price\?[\s\S]*2 → 1\. \[Answer · score 9\] Price\?[\s\S]*1 → 2\. \[Ask · score 3 · already covered\] Untapped/);
+  assert.match(p['Learning log'], /Opened \[Answer\] · shown at 1 · ready answer, 40 ms Price\?[\s\S]*Copied \[Answer\] Price\?/);
+  assert.doesNotMatch(p['Learning log'], /Card reply|Claude reply|Transcript only/);
+  const older = await F.exportParts({ getCardsLog: async () => { throw Object.assign(Error('x'), { code: 'route_not_found' }); } }, m, [], 'A', 'Learning log');
+  assert.match(older['Learning log'], /No card sorting or card use was logged/);
   const archive = Buffer.from(await F.zipSections(p).arrayBuffer());
   let pos = 0;
-  for (const name of ['Transcript', 'Cards', 'Claude']) {
+  for (const name of ['Transcript', 'Cards', 'Claude', 'Learning log']) {
     assert.equal(archive.readUInt32LE(pos), 0x04034b50);
     const length = archive.readUInt32LE(pos + 18), n = archive.readUInt16LE(pos + 26);
     pos += 30;
@@ -222,6 +234,6 @@ test('Separate TXT files and bulk ZIP contain only their own sections', async ()
   }
   assert.equal(archive.readUInt32LE(pos), 0x02014b50);
   assert.equal(archive.readUInt32LE(archive.length - 22), 0x06054b50);
-  assert.equal(archive.readUInt16LE(archive.length - 12), 3);
+  assert.equal(archive.readUInt16LE(archive.length - 12), 4);
   await assert.rejects(F.exportParts({ listCards: async () => { throw Error('unavailable'); } }, m, [], 'A', 'Cards'), /unavailable/);
 });

@@ -33,6 +33,20 @@ test('MOD-02: thinking-off routes use what each model accepts', () => {
   assert.equal(opusLow.max_tokens, 4_000);
 });
 
+test('MOD-06: Sonnet 5.6 and Opus 5.6 only think adaptively: a thinking-off route leaves `thinking` out at every effort', () => {
+  for (const model of ['claude-sonnet-5-6', 'claude-opus-5-6']) {
+    for (const effort of ['low', 'medium', 'high', 'xhigh']) {
+      const p = applyModelChoice(base, { model, effort }, { fallback: 'claude-haiku-5-5', thinkingOff: true });
+      assert.equal(p.model, model);
+      assert.equal(p.thinking, undefined, `${model} ${effort}: disabled and between_tools are both a 400`);
+      assert.equal(p.output_config.effort, effort, 'effort always sent');
+      assert.ok(p.max_tokens >= (effort === 'low' ? 4_000 : 16_000), 'room for thinking');
+    }
+  }
+  assert.deepEqual(applyModelChoice(base, { model: 'claude-sonnet-5-5', effort: 'high' }, { thinkingOff: true }).thinking, { type: 'between_tools' }, 'Sonnet 5.5 unchanged');
+  assert.ok(slowness({ model: 'claude-opus-5-6', effort: 'high' }) > slowness({ model: 'claude-sonnet-5-6', effort: 'high' }));
+});
+
 test('MOD-03: slower models and higher effort get longer timeouts', () => {
   assert.equal(slowness({}, 'claude-haiku-5-5'), 1);
   assert.ok(slowness({ model: 'claude-opus-5-5', effort: 'high' }) > slowness({ model: 'claude-sonnet-5-5', effort: 'medium' }));

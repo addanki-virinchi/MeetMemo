@@ -50,6 +50,7 @@ test('V2-EXT-02: Haiku, Sonnet and Opus 5.5 are sent; an unknown model falls bac
   }
   for (const f of ['sync/assist-worker.js', 'sync/live-worker.js', 'ai/askPanel.js', 'ai/recapPanel.js', 'sync/assist-dock.js', 'settings.js', 'settings.html']) {
     assert.match(read(f), /claude-opus-5-5/, `${f} offers Opus 5.5`);
+    for (const id of ['claude-sonnet-5-6', 'claude-opus-5-6']) assert.match(read(f), new RegExp(id), `${f} offers ${id} (2026-12-22)`);
   }
 });
 

@@ -72,7 +72,9 @@ test('V2-CALC-04: records inputs with their line, time and whether the number wa
 // ---- models ----
 
 test('V2-MOD-01: Haiku and Sonnet are offered; a retired Opus choice falls back to the default', () => {
-  assert.deepEqual(MODELS, ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5']);
+  assert.deepEqual(MODELS, ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5-6', 'claude-opus-5-5', 'claude-opus-5-6']);
+  assert.equal(modelField.parse('claude-sonnet-5-6'), 'claude-sonnet-5-6', 'Sonnet 5.6 is offered (2026-12-22)');
+  assert.equal(modelField.parse('claude-opus-5-6'), 'claude-opus-5-6', 'Opus 5.6 is offered (2026-12-22)');
   assert.equal(modelField.parse('claude-sonnet-5-5'), 'claude-sonnet-5-5');
   assert.equal(modelField.parse('claude-opus-5-5'), 'claude-opus-5-5', 'Opus 5.5 is offered again');
   assert.equal(modelField.safeParse('claude-fable-5-2').success, false);

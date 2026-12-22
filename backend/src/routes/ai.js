@@ -25,7 +25,7 @@ export default createAiRouter({
   assistModel: config.ai.assistModel,
   assistOptions: { defaultEffort: config.ai.assistEffort },
   cardsModel: config.ai.cardsModel,
-  cardsOptions: { defaultEffort: config.ai.cardsEffort },
+  cardsOptions: { defaultEffort: config.ai.cardsEffort, sortModel: config.ai.cardsSortModel },
   // Reading the shared screen (F18) runs on its own model and limit.
   screenModel: config.ai.screenModel,
   screenPerWindow: config.ai.screenPerWindow,

@@ -45,7 +45,7 @@ async function initPreferences() {
   // sync/assist-worker.js and sync/cards-worker.js; the server's in backend/src/config.js):
   //   Claude tab (Immediate AI)  aiModel / aiEffort        Opus 5.5, medium
   //   Cards (Background AI)      cardsModel / cardsEffort  Haiku 5.5, high
-  const modelNames = { 'claude-haiku-5-5': 'Haiku 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-opus-5-5': 'Opus 5.5' };
+  const modelNames = { 'claude-haiku-5-5': 'Haiku 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-sonnet-5-6': 'Sonnet 5.6', 'claude-opus-5-5': 'Opus 5.5', 'claude-opus-5-6': 'Opus 5.6' };
   const efforts = ['low', 'medium', 'high', 'xhigh'];
   $('ai-model').value = modelNames[prefs.aiModel] ? prefs.aiModel : 'claude-opus-5-5';
   $('ai-effort').value = efforts.includes(prefs.aiEffort) ? prefs.aiEffort : 'medium';

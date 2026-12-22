@@ -23,6 +23,12 @@
 //                                              lastPass, error, running, updatedAt, restored }
 // lastPass is the backend's outcome of the latest pass ({ outcome: 'waiting' | 'complete',
 // substance, by, at }); with `running` and `error` it tells the tab why the list is empty.
+//
+// After a pass that read new client words (F27), a second lane per meeting asks the backend to
+// sort the cards by usefulness (POST .../cards/sort, Haiku) and then to write the ready answers of
+// the top cards (POST .../cards/ready, only while "Prepare answers" is on). It never holds up a pass:
+// passes keep their own lane. Replies carry the server time `at`; the stored list (`viewAt`) only
+// ever moves forward, so a slow sort can't undo a newer pass. A failed sort keeps the last order.
 // No wrong-person warning: an older version stored one; it is no longer read or passed on.
 (() => {
   const CARDS_PREFIX = 'meetmemo_cards:';
@@ -35,7 +41,7 @@
     const v = Number(self.MEETMEMO_CONFIG?.cardsIntervalMs);
     return Number.isFinite(v) && v >= 1000 ? v : MIN_GAP_MS;
   };
-  const MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'];
+  const MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5-6', 'claude-opus-5-5', 'claude-opus-5-6'];
   const EFFORTS = ['low', 'medium', 'high', 'xhigh'];
   const DEFAULT_MODEL = 'claude-haiku-5-5';
   const DEFAULT_EFFORT = 'high';
@@ -52,6 +58,7 @@
     setTimer = (f, ms) => setTimeout(f, ms), log = console, minGapMs = MIN_GAP_MS,
   }) {
     const lanes = new Map(); // cardsKey -> { running, again, timer, lastRunAt, job }
+    const follows = new Map(); // cardsKey -> { running, again, job, noSort, noReady } sort + ready answers
 
     async function call(uid, path, body, retried = false) {
       const auth = await authority.getAuth(retried ? { forceRefresh: true } : undefined);
@@ -82,6 +89,21 @@
       const next = { ...prev, ...patch, uid, meetingId, updatedAt: now() };
       await sessionStorage.set({ [k]: next });
       return next;
+    }
+
+    // A reply with the cards in display order. Older than what is stored (a slow sort after a newer
+    // pass): ignored. A server without `at` (older): taken as it is.
+    async function applyView(uid, meetingId, data, extra = {}) {
+      const st = await getState(uid, meetingId);
+      if (data.at && st?.viewAt && data.at < st.viewAt) {
+        if (Object.keys(extra).length) await patchState(uid, meetingId, extra);
+        return false;
+      }
+      await patchState(uid, meetingId, {
+        cards: data.cards || [], gateOpen: !!data.gateOpen, needed: data.needed || null, lastPass: data.lastPass || null,
+        enabled: data.enabled !== false, ...(data.at ? { viewAt: data.at } : {}), ...extra,
+      });
+      return true;
     }
 
     // Settings "Cards" (meetmemo_prefs.cardsEnabled, F25): only false turns Cards off for every meeting.
@@ -162,7 +184,8 @@
         if ((await authority.getUser())?.uid !== job.uid) return;
         if (!(await isOn(job.uid, job.meetingId))) return;
         await patchState(job.uid, job.meetingId, { running: true });
-        const body = { lines: await toLines(job.lines, job.scheme), ...(await commonBody(job.user, job)), ...(await cardsChoice()) };
+        const prepare = await prepareOn();
+        const body = { lines: await toLines(job.lines, job.scheme), ...(await commonBody(job.user, job)), ...(await cardsChoice()), ...(prepare ? { prepare: true } : {}) };
         const path = `/v1/meetings/${encodeURIComponent(job.meetingId)}/ai/cards/pass`;
         let data;
         try {
@@ -170,15 +193,14 @@
         } catch (err) {
           // A server from before these fields existed rejects unknown fields: ask again without.
           if (err?.code !== 'invalid_request') throw err;
-          const { accountName, userName, model, effort, ...older } = body;
+          const { accountName, userName, model, effort, prepare: p, ...older } = body;
           data = await call(job.uid, path, older);
         }
         if ((await authority.getUser())?.uid !== job.uid) return;
         if (data.busy) { lane.again = true; await patchState(job.uid, job.meetingId, { running: false }); return; }
-        await patchState(job.uid, job.meetingId, {
-          cards: data.cards || [], gateOpen: !!data.gateOpen, needed: data.needed || null, lastPass: data.lastPass || null,
-          enabled: data.enabled !== false, error: null, running: false,
-        });
+        await applyView(job.uid, job.meetingId, data, { error: null, running: false });
+        // New client words were read: sort the cards and get the top ones' answers ready.
+        if (data.ran?.answer || data.ran?.ask) follow(key, job);
       } catch (err) {
         const code = err?.name === 'TimeoutError' ? 'timeout' : err instanceof TypeError ? 'network' : err?.code || 'failed';
         if (code !== 'signed_out' && code !== 'account_changed') {
@@ -189,6 +211,50 @@
       } finally {
         lane.running = false;
         if (lane.again) schedule(key, lane);
+      }
+    }
+
+    // "Prepare answers" in the Cards picker (meetmemo_prefs.cardsPrepare): on unless false.
+    async function prepareOn() {
+      const prefs = (await storage.get(PREFS_KEY))[PREFS_KEY];
+      return prefs?.cardsPrepare !== false;
+    }
+
+    // ---- sort + ready answers (F27): their own lane, one at a time per meeting, newest job wins ----
+    function follow(key, job) {
+      let f = follows.get(key);
+      if (!f) { f = { running: false, again: false, job: null, noSort: false, noReady: false }; follows.set(key, f); }
+      f.job = job;
+      if (f.running) { f.again = true; return; }
+      runFollow(key, f);
+    }
+    async function runFollow(key, f) {
+      const job = f.job;
+      f.running = true;
+      f.again = false;
+      try {
+        if ((await authority.getUser())?.uid !== job.uid || !(await isOn(job.uid, job.meetingId))) return;
+        const base = `/v1/meetings/${encodeURIComponent(job.meetingId)}/ai/cards`;
+        const body = { lines: await toLines(job.lines, job.scheme), ...(await commonBody(job.user, job)) };
+        const step = async (name, path, b) => {
+          try {
+            const data = await call(job.uid, path, b);
+            if (data.busy || (await authority.getUser())?.uid !== job.uid) return;
+            await applyView(job.uid, job.meetingId, data);
+          } catch (err) {
+            // An older server without the route: not asked again for this meeting. Anything else:
+            // the cards keep their order and the next client turn tries again.
+            if (err?.code === 'route_not_found' || err?.code === 'invalid_request') f[name] = true;
+            else if (err?.code !== 'signed_out' && err?.code !== 'account_changed') log.warn?.(`[MeetMemo cards] ${name === 'noSort' ? 'sort' : 'ready answers'} failed:`, err?.code || err?.name);
+          }
+        };
+        if (!f.noSort) await step('noSort', `${base}/sort`, body);
+        if (!f.noReady && await prepareOn()) await step('noReady', `${base}/ready`, { ...body, model: (await cardsChoice()).model });
+      } catch (err) {
+        log.warn?.('[MeetMemo cards] follow-up failed:', err?.code || err?.message);
+      } finally {
+        f.running = false;
+        if (f.again) runFollow(key, f);
       }
     }
 
@@ -232,29 +298,22 @@
     }
 
     // Writes (or returns) the card's spoken line, and keeps the stored list in step.
-    async function open({ tab, meeting, cardId, lines, userName, prepare = false, meetingId }) {
+    // `position` (1-based, where the tab showed the card) goes to the Learning Log.
+    async function open({ tab, meeting, cardId, lines, userName, meetingId, position }) {
       const user = await authority.getUser();
       if (!user) throw fail('signed_out');
       const mapping = await mappingFor(user.uid, tab, meeting);
       if (!mapping?.meetingId) throw fail('no_meeting');
       if (meetingId && mapping.meetingId !== meetingId) throw fail('account_changed');
-      if (prepare) {
-        const prefs = (await storage.get(PREFS_KEY))[PREFS_KEY];
-        if (prefs?.cardsPrepare === false || !(await isOn(user.uid, mapping.meetingId))) return null;
-      }
-      const body = { lines: await toLines(lines, mapping.scheme), ...(await commonBody(user, { userName })), model: (await cardsChoice()).model };
+      const pos = Number.isInteger(position) && position >= 0 && position <= 1000 ? { position } : {};
+      const body = { lines: await toLines(lines, mapping.scheme), ...(await commonBody(user, { userName })), model: (await cardsChoice()).model, ...pos };
       const path = `/v1/meetings/${encodeURIComponent(mapping.meetingId)}/ai/cards/${encodeURIComponent(cardId)}/open`;
-      if (prepare) {
-        const response = await call(user.uid, path.replace(/open$/, 'prepare'), body);
-        if ((await authority.getUser())?.uid !== user.uid || !(await isOn(user.uid, mapping.meetingId))) return null;
-        return response.draft;
-      }
       let data;
       try {
         data = await call(user.uid, path, body);
       } catch (err) {
-        if (err?.code !== 'invalid_request') throw err; // an older server without `model` here
-        const { model, ...older } = body;
+        if (err?.code !== 'invalid_request') throw err; // an older server without `model` / `position` here
+        const { model, position: p, ...older } = body;
         data = await call(user.uid, path, older);
       }
       const st = await getState(user.uid, mapping.meetingId);
@@ -273,6 +332,20 @@
       return true;
     }
 
+    // The user used a card's words (Copy): Learning Log only. An older server has no route: ignored.
+    async function used({ tab, meeting, cardId, action }) {
+      const user = await authority.getUser();
+      if (!user || action !== 'copy') return false;
+      const mapping = await mappingFor(user.uid, tab, meeting);
+      if (!mapping?.meetingId) return false;
+      try {
+        await call(user.uid, `/v1/meetings/${encodeURIComponent(mapping.meetingId)}/ai/cards/${encodeURIComponent(cardId)}/used`, { action });
+      } catch (err) {
+        if (err?.code !== 'route_not_found') throw err;
+      }
+      return true;
+    }
+
     async function seen({ tab, meeting, ids }) {
       const user = await authority.getUser();
       const list = (Array.isArray(ids) ? ids : []).filter((x) => typeof x === 'string').slice(0, 200);
@@ -286,10 +359,10 @@
     }
 
     function onAccount(user) {
-      for (const key of [...lanes.keys()]) if (!user || !key.startsWith(`${CARDS_PREFIX}${user.uid}:`)) lanes.delete(key);
+      for (const map of [lanes, follows]) for (const key of [...map.keys()]) if (!user || !key.startsWith(`${CARDS_PREFIX}${user.uid}:`)) map.delete(key);
     }
 
-    return { onTurn, view, open, dismiss, seen, onAccount, _lanes: lanes };
+    return { onTurn, view, open, dismiss, seen, used, onAccount, _lanes: lanes, _follows: follows };
   }
 
   self.MeetMemoCards = { createCardsEngine, cardsKey, CARDS_PREFIX };
@@ -346,11 +419,11 @@
         await push(d);
         return;
       }
-      if (!d.tab || !['prepare', 'open', 'dismiss', 'seen'].includes(msg?.type)) return;
+      if (!d.tab || !['open', 'dismiss', 'seen', 'used'].includes(msg?.type)) return;
       let reply;
       try {
-        const args = { prepare: msg.type === 'prepare', meetingId: msg.meetingId, tab: d.tab, meeting: d.meeting, cardId: String(msg.cardId || ''), lines: msg.lines, userName: msg.userName, ids: msg.ids };
-        const data = (msg.type === 'open' || args.prepare) ? await cards.open(args) : msg.type === 'dismiss' ? await cards.dismiss(args) : await cards.seen(args);
+        const args = { meetingId: msg.meetingId, tab: d.tab, meeting: d.meeting, cardId: String(msg.cardId || ''), lines: msg.lines, userName: msg.userName, ids: msg.ids, position: msg.position, action: msg.action };
+        const data = msg.type === 'open' ? await cards.open(args) : msg.type === 'dismiss' ? await cards.dismiss(args) : msg.type === 'used' ? await cards.used(args) : await cards.seen(args);
         reply = { type: 'result', reqId: msg.reqId, ok: true, data };
       } catch (err) {
         const code = err?.name === 'TimeoutError' ? 'timeout' : err instanceof TypeError ? 'network' : err?.code || 'failed';

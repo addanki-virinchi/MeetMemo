@@ -18,6 +18,8 @@ import {
   transcriptBlock, currentCardsBlock, askedBlock, buildPassRequest, buildOpenRequest,
   meaningfulClientLines, mergeAnswerPass, mergeAskPass, rankCards, trimCards, followUpAsk,
   isPriceQuestion, publicCard, passOutcome, withoutRetired, latestClientMark,
+  DRAFT_TOP, cardRev, draftValid, draftTargets, draftWords,
+  SORT_OUTPUT, buildSortRequest, sortable, sortMark, applySort, orderCards, sortLogEntry,
 } from '../ai/cards.js';
 
 // Version 3: the Cards tab. Mounted at /v1/meetings/:id/ai/cards behind requireAuth; every route
@@ -29,16 +31,29 @@ import {
 //                          once a minute). Skipped without a model call when the client has said
 //                          nothing new since the last completed pass (`ran.unchanged`). Returns the
 //                          ranked list.
+//   POST /sort             usefulness sort (F27): Haiku scores every open card 0-10 and marks
+//                          duplicates, covered and stale ones; the order is computed from that
+//                          (orderCards). Skipped without a model call when neither the client's
+//                          newest line nor the open cards changed. Every sort is logged.
+//   POST /ready            ready answers (F27): writes the spoken line of the top DRAFT_TOP cards in
+//                          the background, so a tap shows it at once and costs no model call
+//   GET  /log              the Learning Log of this meeting: sorts and card taps, oldest first
 //   POST /seen             { ids } cards the user has seen in the open tab
-//   POST /:cardId/prepare  short-lived suggestion only, never writes an interaction
+//   POST /:cardId/prepare  short-lived suggestion only, never writes an interaction (older tabs)
 //   POST /:cardId/open     writes the card's spoken line once (later taps return the same line);
-//                          for an Ask card also `why` (what it uncovers) and `listenFor`
+//                          for an Ask card also `why` (what it uncovers) and `listenFor`. Uses the
+//                          ready answer when there is one (or waits for the one being written).
 //   POST /:cardId/dismiss  hides the card for good
+//   POST /:cardId/used     { action: 'copy' } logs that the user used the card's words
 //
 // Storage (deleted with the meeting: DELETE /v1/meetings/:id is recursive):
 //   meetings/{id}/aiCards/{cardId}      one card (see ai/cards.js publicCard for the fields)
 //   meetings/{id}/aiCardsMeta/state     { gateOpen, substance, lastPass, priceAsked, lastAnswerAt,
 //                                         lastAskAt, passes }
+//   meetings/{id}/aiCardsMeta/sort      { at, mark, latestTs, scores: { id: { score, flag, dupOf } },
+//                                         topId, model } the latest successful sort
+//   meetings/{id}/aiCardDrafts/{cardId} { say, why?, listenFor?, rev, model, effort, lang, at }
+//   meetings/{id}/aiCardsLog/{auto}     Learning Log: { event: sort | open | copy | dismiss, at, ... }
 // Transcript text is never stored here; cards hold key words and segment ids only.
 //
 // Documents: every active Meeting document is context for every call, used by topic (see
@@ -47,6 +62,7 @@ import {
 // state is next written.
 
 const PASS_TIMEOUT_MS = 90_000; // high effort thinks first
+const SORT_TIMEOUT_MS = 25_000; // low effort, no thinking: a sort that takes longer keeps the old order
 const OPEN_TIMEOUT_MS = 30_000; // scaled by slowness() for the model and effort
 export const ASK_EVERY_MS = 60_000; // "the ask pass runs less often"
 const CARD_ID = /^k[a-z0-9]{6,40}$/;
@@ -64,8 +80,11 @@ const common = {
   answerLanguage: z.string().regex(/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/).optional(),
   timeZone: z.string().max(64).optional(),
 };
-const passSchema = z.object({ ...common, force: z.enum(['ask']).optional(), model: modelField, effort: effortField }).strict();
-const openSchema = z.object({ ...common, model: modelField }).strict();
+const passSchema = z.object({ ...common, force: z.enum(['ask']).optional(), model: modelField, effort: effortField, prepare: z.boolean().optional() }).strict();
+const openSchema = z.object({ ...common, model: modelField, position: z.number().int().min(0).max(1000).optional() }).strict();
+const sortSchema = z.object({ ...common }).strict();
+const readySchema = z.object({ ...common, model: modelField }).strict();
+const usedSchema = z.object({ action: z.enum(['copy']) }).strict();
 const seenSchema = z.object({ ids: z.array(z.string().regex(CARD_ID)).max(200) }).strict();
 
 
@@ -75,11 +94,15 @@ export function createCardsRouter({
   passTimeoutMs = PASS_TIMEOUT_MS, openTimeoutMs = OPEN_TIMEOUT_MS, askEveryMs = ASK_EVERY_MS,
   segments = createSegmentCache({ FieldPath, now }), // shared with the Claude tab (aiRouter.js)
   defaultEffort = 'high', // the passes' effort when the request names none (config: AI_CARDS_EFFORT)
+  sortModel = 'claude-haiku-5-5', sortTimeoutMs = SORT_TIMEOUT_MS, // config: AI_CARDS_SORT_MODEL
 }) {
   const router = Router({ mergeParams: true });
   const meetings = db.collection('meetings');
   const running = new Map(); // meetingId -> pass promise (one pass at a time per meeting)
   const opening = new Map(); // meetingId/cardId -> open promise (the spoken line is written once)
+  const sorting = new Map(); // meetingId -> sort promise (one at a time per meeting)
+  const readying = new Map(); // meetingId -> ready promise
+  const drafting = new Map(); // meetingId/cardId -> { rev, model, lang, job } a ready answer being written
   const newId = () => `k${crypto.randomBytes(8).toString('hex')}`;
 
   const limiter = rateLimit({
@@ -105,6 +128,18 @@ export function createCardsRouter({
   async function loadState(ref) {
     const snap = await ref.collection('aiCardsMeta').doc('state').get();
     return snap.exists ? snap.data() : {};
+  }
+  async function loadSort(ref) {
+    const snap = await ref.collection('aiCardsMeta').doc('sort').get();
+    return snap.exists ? snap.data() : null;
+  }
+  async function loadDrafts(ref) {
+    const snap = await ref.collection('aiCardDrafts').get();
+    return new Map(snap.docs.map((d) => [d.id, d.data()]));
+  }
+  // The Learning Log (F27). Never in the way: a failed write is logged and dropped.
+  function learn(ref, entry) {
+    ref.collection('aiCardsLog').doc().set(entry).catch((err) => logger.warn({ err: { message: err?.message }, event: entry.event }, 'Learning Log write failed'));
   }
   // This meeting's documents: those for every meeting plus those uploaded for this one (ai/context.js).
   const activeDocs = (uid, meetingId) => meetingDocs(db, uid, meetingId);
@@ -152,26 +187,37 @@ export function createCardsRouter({
     return keep;
   }
 
-  // What the panel needs: the ranked open cards (with points and rank), and why the list is what it
-  // is (`lastPass`: waiting for substance, or a completed pass; see passOutcome in ai/cards.js).
-  function view(cards, state, latestTs) {
-    const ranked = rankCards(cards, latestTs || now());
+  // What the panel needs: the open cards in display order (with points, rank and, once sorted, score
+  // and flag), why the list is what it is (`lastPass`: waiting for substance, or a completed pass;
+  // see passOutcome in ai/cards.js), the ready answers that match the tab's Cards model and language,
+  // and `at`, so the extension keeps the newest of overlapping replies.
+  function view(cards, state, latestTs, { sort = null, drafts = null, model: m = null, lang = null } = {}) {
+    const at = now();
+    const ordered = orderCards(cards, latestTs || at, sort);
+    const withDraft = (c) => {
+      const d = drafts?.get(c.id);
+      return d && draftValid(d, c, { now: at, model: m, lang }) ? { ...c, draft: draftWords(d) } : c;
+    };
     return {
       enabled: !!anthropic,
       gateOpen: !!state.gateOpen,
       needed: MIN_SUBSTANCE,
       lastPass: state.lastPass || null,
-      cards: ranked.map(publicCard),
+      cards: ordered.map((c) => publicCard(withDraft(c))),
       closed: cards.filter((c) => c.status !== 'open' || c.dismissed).length,
+      sortedAt: sort?.at || null,
+      at,
     };
   }
+  const tabModel = (body) => (body.model || model); // the Cards model a tap would use
+  const tabLang = (body) => body.answerLanguage || null;
 
   router.get('/', asyncHandler(async (req, res) => {
     const { ref } = await ownedMeeting(req);
-    const [cards, state] = await Promise.all([loadCards(ref), loadState(ref)]);
+    const [cards, state, sort] = await Promise.all([loadCards(ref), loadState(ref), loadSort(ref)]);
     const latest = Math.max(0, ...cards.map((c) => c.lastAt || 0));
     res.json({
-      ...view(cards, state, latest),
+      ...view(cards, state, latest, { sort }),
       // Every card, ranked or not, oldest first: what is saved with the meeting and exported.
       all: cards.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0)).map(publicCard),
     });
@@ -262,13 +308,28 @@ export function createCardsRouter({
         ? passOutcome({ gateOpen: true, substance: Math.max(answerOut.substantive_client_lines, localSubstance), at: now() })
         : passOutcome({ gateOpen: false, substance: Math.min(answerOut.substantive_client_lines, localSubstance), by: 'model', at: now() });
     }
-    if (ran.unchanged) return { ...view(cards, next, latestTs), ran }; // nothing written
+    const extra = { model: tabModel(body), lang: tabLang(body) };
+    if (ran.unchanged) {
+      const [sort, drafts] = await Promise.all([loadSort(ref), loadDrafts(ref)]);
+      return { ...view(cards, next, latestTs, { sort, drafts, ...extra }), ran }; // nothing written
+    }
     // Remember the points and rank each open card had at this ranking (saved and exported).
     const ranked = new Map(rankCards(after, latestTs).map((c) => [c.id, c]));
     after = after.map((c) => (ranked.has(c.id) ? { ...c, points: ranked.get(c.id).points, rank: ranked.get(c.id).rank } : c));
     const stored = await writeCards(ref, cards, after);
     await ref.collection('aiCardsMeta').doc('state').set(next);
-    return { ...view(stored, next, latestTs), ran };
+    // Read just before answering, so a sort that finished during this pass is in the reply.
+    const [sort, drafts] = await Promise.all([loadSort(ref), loadDrafts(ref)]);
+    // The client just asked a new question: start writing its answer now, before the sort and before
+    // the tap (the tab asks for the rest with /ready). Never awaited here.
+    if (body.prepare && anthropic && ran.answer && next.gateOpen) {
+      const first = orderCards(stored, latestTs, sort)[0];
+      if (first?.kind === 'answer' && first.type === 'client_question' && !draftValid(drafts.get(first.id), first, { now: now(), ...extra })) {
+        const ctx = { lines, cards: stored, docsBlock, transcript, screens, timeZone, latestTs };
+        ensureDraft(ref, ctx, body, first).catch(() => {});
+      }
+    }
+    return { ...view(stored, next, latestTs, { sort, drafts, ...extra }), ran };
   }
 
   router.post('/pass', limiter, asyncHandler(async (req, res) => {
@@ -315,12 +376,23 @@ export function createCardsRouter({
     const { ref } = await ownedMeeting(req);
     const { cref, card } = await cardOf(ref, req.params.cardId);
     if (!card.dismissed) await cref.update({ dismissed: true, dismissedAt: now() });
+    learn(ref, { event: 'dismiss', at: now(), cardId: card.id, kind: card.kind, type: card.type || null, text: card.kind === 'ask' ? card.question || card.text : card.text });
     res.json({ card: publicCard({ ...card, dismissed: true, dismissedAt: card.dismissedAt || now() }) });
+  }));
+
+  // The user used a card's words (Copy). Logged only.
+  router.post('/:cardId/used', asyncHandler(async (req, res) => {
+    const body = usedSchema.parse(req.body || {});
+    const { ref } = await ownedMeeting(req);
+    const { card } = await cardOf(ref, req.params.cardId);
+    learn(ref, { event: body.action, at: now(), cardId: card.id, kind: card.kind, type: card.type || null, text: card.kind === 'ask' ? card.question || card.text : card.text });
+    res.json({ ok: true });
   }));
 
   // Share a generation with an overlapping click only when the actual model
   // inputs match (including merged captions, documents, screens and language).
-  // Firestore remains the source of truth for user-opened cards.
+  // Firestore remains the source of truth for user-opened cards. (Used by /prepare, which tabs from
+  // before ready answers still call.)
   const drafts = new Map();
   function answerFor(key, params, preparing) {
     const fingerprint = crypto.createHash('sha256').update(JSON.stringify(params)).digest('hex');
@@ -336,44 +408,110 @@ export function createCardsRouter({
     return entry.job;
   }
 
+  // Everything a tap (or a ready answer) is written from: the whole call, documents, screen.
+  async function openContext(req, body, ref, snap) {
+    const [lines, cards, state, docs, shown, sort] = await Promise.all([loadLines(ref, body.lines), loadCards(ref), loadState(ref), activeDocs(req.user.uid, ref.id), meetingScreens(db, ref, now()), loadSort(ref)]);
+    const timeZone = resolveTimeZone(body.timeZone);
+    const transcript = transcriptBlock(lines, { names: [body.userName, body.accountName, req.user.name], timeZone, title: snap.data().title });
+    const latestTs = lines[lines.length - 1]?.ts || now();
+    const screens = screenBlock(shown, { timeZone, latestTs });
+    return { lines, cards, state, sort, docsBlock: buildDocsBlock(docs), transcript, screens, timeZone, latestTs };
+  }
+  async function followContext(body, ref) {
+    const [lines, cards, state, sort] = await Promise.all([loadLines(ref, body.lines), loadCards(ref), loadState(ref), loadSort(ref)]);
+    return { lines, cards, state, sort, latestTs: lines[lines.length - 1]?.ts || now() };
+  }
+  // The same request a tap makes: the Cards model at OPEN_EFFORT, so a ready answer is as good as
+  // one written on the tap.
+  function openParams(ctx, body, card) {
+    const { transcript } = ctx;
+    const latest = [...ctx.lines].reverse().find((l) => !transcript.self.has(String(l.speaker ?? '').trim())) || null;
+    return withFormat(applyModelChoice(buildOpenRequest({
+      model, docsBlock: ctx.docsBlock, transcript, screens: ctx.screens, card, segmentToLabel: transcript.segmentToLabel, latest, answerLanguage: body.answerLanguage,
+    }), { model: body.model, effort: OPEN_EFFORT }, { fallback: model }), card.kind === 'ask' ? ASK_OPEN_OUTPUT : OPEN_OUTPUT);
+  }
+  function wordsFrom(out, card) {
+    const isAsk = card.kind === 'ask';
+    const say = String(out.say || '').trim() || (isAsk ? card.question || card.text : '');
+    if (!say) throw httpError(502, 'empty_answer', AI_MESSAGES.empty_answer);
+    const words = { say: say.slice(0, 2000) };
+    if (isAsk) {
+      const why = String(out.why || '').trim().slice(0, 1000);
+      const listenFor = String(out.listen_for || '').trim().slice(0, 1000);
+      if (why) words.why = why;
+      if (listenFor) words.listenFor = listenFor;
+    }
+    return words;
+  }
+
+  // Writes one card's ready answer (once per card version; a second caller shares the same job).
+  function ensureDraft(ref, ctx, body, card) {
+    const key = `${ref.id}/${card.id}`;
+    const rev = cardRev(card);
+    const lang = tabLang(body);
+    const cur = drafting.get(key);
+    if (cur && cur.rev === rev && cur.model === tabModel(body) && cur.lang === lang) return cur.job;
+    const params = openParams(ctx, body, card);
+    const job = callModel(params, openTimeoutMs, 'ready').then(async (out) => {
+      const draft = { ...wordsFrom(out, card), rev, model: params.model, effort: OPEN_EFFORT, lang, at: now() };
+      await ref.collection('aiCardDrafts').doc(card.id).set(draft);
+      return draft;
+    });
+    const entry = { rev, model: tabModel(body), lang, job };
+    drafting.set(key, entry);
+    job.then(() => {}, (err) => logger.warn({ code: err?.code }, 'Ready answer failed')).finally(() => { if (drafting.get(key) === entry) drafting.delete(key); });
+    return job;
+  }
+  // A ready answer for this card that a tap can use now (stored), or one being written (to wait for).
+  async function readyWords(ref, body, card) {
+    const m = tabModel(body);
+    const lang = tabLang(body);
+    const cur = drafting.get(`${ref.id}/${card.id}`);
+    const snap = await ref.collection('aiCardDrafts').doc(card.id).get();
+    const stored = snap.exists ? snap.data() : null;
+    if (draftValid(stored, card, { now: now(), model: m, lang })) return { words: draftWords(stored), source: 'ready', model: stored.model };
+    if (cur && cur.rev === cardRev(card) && cur.model === m && cur.lang === lang) {
+      const d = await cur.job.catch(() => null);
+      if (d) return { words: draftWords(d), source: 'waited', model: d.model };
+    }
+    return null;
+  }
+
   async function writeSpoken(req, body, ref, snap, cref, card, preparing = false) {
     const cacheKey = JSON.stringify([req.user.uid, ref.id, card.id]);
-    let say;
+    let words;
     let follow = null;
     let notes = {};
+    let source = 'live';
     const isAsk = card.kind === 'ask';
+    const ready = !preparing && anthropic ? await readyWords(ref, body, card) : null;
     if (isAsk && !anthropic) {
-      say = card.question || card.text; // no Claude on this server: the question itself
+      words = { say: card.question || card.text }; // no Claude on this server: the question itself
+      source = 'question';
     } else {
-      const [lines, cards, state, docs, shown] = await Promise.all([loadLines(ref, body.lines), loadCards(ref), loadState(ref), activeDocs(req.user.uid, ref.id), meetingScreens(db, ref, now())]);
-      const timeZone = resolveTimeZone(body.timeZone);
-      const transcript = transcriptBlock(lines, { names: [body.userName, body.accountName, req.user.name], timeZone, title: snap.data().title });
-      const screens = screenBlock(shown, { timeZone, latestTs: lines[lines.length - 1]?.ts || now() });
-      const latest = [...lines].reverse().find((l) => !transcript.self.has(String(l.speaker ?? '').trim())) || null;
-      const sourceText = (card.sources || []).map((id) => lines.find((l) => l.id === id)?.text || '').join(' ');
-      const priceAsked = (card.type === 'client_question' && isPriceQuestion(`${card.text} ${sourceText}`)) || !!state.priceAsked;
-      const params = withFormat(applyModelChoice(buildOpenRequest({
-        model, docsBlock: buildDocsBlock(docs), transcript, screens, card, segmentToLabel: transcript.segmentToLabel, latest, answerLanguage: body.answerLanguage,
-      }), { model: body.model, effort: OPEN_EFFORT }, { fallback: model }), isAsk ? ASK_OPEN_OUTPUT : OPEN_OUTPUT);
-      const out = await answerFor(cacheKey, params, preparing);
-      // Which model wrote it, for the interaction history (F22).
-      notes = { model: params.model, effort: OPEN_EFFORT };
-      say = String(out.say || '').trim() || (isAsk ? card.question || card.text : '');
-      if (!say) throw httpError(502, 'empty_answer', AI_MESSAGES.empty_answer);
-      if (isAsk) {
-        const why = String(out.why || '').trim().slice(0, 1000);
-        const listenFor = String(out.listen_for || '').trim().slice(0, 1000);
-        notes = { ...notes, ...(why ? { why } : {}), ...(listenFor ? { listenFor } : {}) };
+      // With a ready answer only the follow-up question is left to pick: no documents or screen needed.
+      const ctx = ready ? await followContext(body, ref) : await openContext(req, body, ref, snap);
+      if (ready) {
+        words = ready.words;
+        source = ready.source;
+        notes = { model: ready.model, effort: OPEN_EFFORT };
       } else {
-        follow = followUpAsk(card, rankCards(cards, lines[lines.length - 1]?.ts || now()), { priceAsked });
+        const params = openParams(ctx, body, card);
+        words = wordsFrom(await answerFor(cacheKey, params, preparing), card);
+        // Which model wrote it, for the interaction history (F22).
+        notes = { model: params.model, effort: OPEN_EFFORT };
+      }
+      if (!isAsk) {
+        const priceAsked = (card.type === 'client_question' && isPriceQuestion(`${card.text} ${(card.sources || []).map((id) => ctx.lines.find((l) => l.id === id)?.text || '').join(' ')}`)) || !!ctx.state.priceAsked;
+        follow = followUpAsk(card, orderCards(ctx.cards, ctx.latestTs, ctx.sort), { priceAsked });
       }
     }
     const at = now();
-    const spoken = { say: say.slice(0, 2000), ask: follow?.question || null, askCardId: follow?.id || null, ...notes, at };
+    const spoken = { say: words.say, ask: follow?.question || null, askCardId: follow?.id || null, ...(words.why ? { why: words.why } : {}), ...(words.listenFor ? { listenFor: words.listenFor } : {}), ...notes, at };
     if (preparing) return { id: card.id, spoken };
     drafts.delete(cacheKey);
     await cref.set({ spoken, opened: true, openedAt: at, seen: true, seenAt: card.seenAt || at }, { merge: true });
-    return { ...card, spoken, opened: true, openedAt: at, seen: true, seenAt: card.seenAt || at };
+    return { card: { ...card, spoken, opened: true, openedAt: at, seen: true, seenAt: card.seenAt || at }, source };
   }
 
   router.post('/:cardId/prepare', limiter, asyncHandler(async (req, res) => {
@@ -391,16 +529,102 @@ export function createCardsRouter({
     res.json({ draft });
   }));
 
+  // A tap. Logged in the Learning Log with where the card was shown and how its words were got.
+  function logOpen(ref, card, body, source, started) {
+    learn(ref, {
+      event: 'open', at: now(), cardId: card.id, kind: card.kind, type: card.type || null,
+      text: card.kind === 'ask' ? card.question || card.text : card.text,
+      position: body.position ?? null, rank: card.rank ?? null, source, ms: now() - started,
+    });
+  }
+
   router.post('/:cardId/open', limiter, asyncHandler(async (req, res) => {
+    const started = now();
     const body = openSchema.parse(req.body || {});
     const { ref, snap } = await ownedMeeting(req);
     const { cref, card } = await cardOf(ref, req.params.cardId);
     // Written once: after that the card never changes.
-    if (card.spoken) { res.json({ card: publicCard(card) }); return; }
+    if (card.spoken) { logOpen(ref, card, body, 'saved', started); res.json({ card: publicCard(card) }); return; }
     if (!anthropic && card.kind !== 'ask') throw httpError(503, 'ai_unavailable', AI_MESSAGES.ai_unavailable); // an Ask card falls back to its question
     const key = `${ref.id}/${card.id}`;
-    if (!opening.has(key)) opening.set(key, writeSpoken(req, body, ref, snap, cref, card).finally(() => opening.delete(key)));
-    res.json({ card: publicCard(await opening.get(key)) });
+    const mine = !opening.has(key);
+    if (mine) opening.set(key, writeSpoken(req, body, ref, snap, cref, card).finally(() => opening.delete(key)));
+    const done = await opening.get(key);
+    if (mine) logOpen(ref, card, body, done.source, started);
+    res.json({ card: publicCard(done.card) });
+  }));
+
+  // ---- Usefulness sort (F27) ----
+  async function runSort(req, body, ref, snap) {
+    const [lines, cards, prev] = await Promise.all([loadLines(ref, body.lines), loadCards(ref), loadSort(ref)]);
+    const timeZone = resolveTimeZone(body.timeZone);
+    const transcript = transcriptBlock(lines, { names: [body.userName, body.accountName, req.user.name], timeZone, title: snap.data().title });
+    const latestTs = lines[lines.length - 1]?.ts || now();
+    const open = sortable(cards);
+    const mark = sortMark(lines, transcript.self, cards);
+    const ran = {};
+    let sort = prev;
+    if (open.length < 2) ran.skipped = 'few';
+    else if (prev?.mark === mark) { ran.unchanged = true; hit('cards', { calls: 1 }); }
+    else {
+      const cardsBlock = currentCardsBlock(open, transcript.segmentToLabel);
+      const params = withFormat(applyModelChoice(buildSortRequest({ model: sortModel, transcript, cardsBlock, asked: askedBlock(cards) }), { model: sortModel, effort: 'low' }, { fallback: sortModel, thinkingOff: true, minTokens: 3000 }), SORT_OUTPUT);
+      const started = now();
+      const out = await callModel(params, sortTimeoutMs, 'sort');
+      const { scores, topId } = applySort(out, cardsBlock.refToId);
+      sort = { at: now(), mark, latestTs, scores, topId, model: params.model };
+      // Positions before and after, as the panel would show them.
+      const before = orderCards(cards, latestTs, prev);
+      const after = orderCards(cards, latestTs, sort);
+      await ref.collection('aiCardsMeta').doc('sort').set(sort);
+      learn(ref, sortLogEntry({ before, after, sort, at: sort.at, model: params.model, ms: now() - started }));
+      ran.sorted = true;
+    }
+    // The cards as they are now (a pass may have finished meanwhile), in the new order.
+    const [fresh, state, drafts] = await Promise.all([ran.sorted ? loadCards(ref) : cards, loadState(ref), loadDrafts(ref)]);
+    return { ...view(fresh, state, latestTs, { sort, drafts, model: tabModel(body), lang: tabLang(body) }), ran };
+  }
+
+  router.post('/sort', limiter, asyncHandler(async (req, res) => {
+    const body = sortSchema.parse(req.body || {});
+    const { ref, snap } = await ownedMeeting(req);
+    if (!anthropic) throw httpError(503, 'ai_unavailable', AI_MESSAGES.ai_unavailable);
+    if (sorting.has(ref.id)) { res.json({ busy: true, ran: {} }); return; }
+    const job = runSort(req, body, ref, snap);
+    sorting.set(ref.id, job);
+    try { res.json(await job); } finally { sorting.delete(ref.id); }
+  }));
+
+  // ---- Ready answers (F27) ----
+  async function runReady(req, body, ref, snap) {
+    const ctx = await openContext(req, body, ref, snap);
+    const m = tabModel(body);
+    const lang = tabLang(body);
+    let drafts = await loadDrafts(ref);
+    const ordered = orderCards(ctx.cards, ctx.latestTs, ctx.sort);
+    const targets = ctx.state.gateOpen ? draftTargets(ordered, drafts, { now: now(), model: m, lang, max: DRAFT_TOP }) : [];
+    const results = await Promise.allSettled(targets.map((c) => ensureDraft(ref, ctx, body, c)));
+    const made = results.filter((r) => r.status === 'fulfilled').length;
+    if (targets.length) drafts = await loadDrafts(ref);
+    const [cards, sort] = targets.length ? await Promise.all([loadCards(ref), loadSort(ref)]) : [ctx.cards, ctx.sort];
+    return { ...view(cards, ctx.state, ctx.latestTs, { sort, drafts, model: m, lang }), ran: { ready: made, failed: targets.length - made } };
+  }
+
+  router.post('/ready', limiter, asyncHandler(async (req, res) => {
+    const body = readySchema.parse(req.body || {});
+    const { ref, snap } = await ownedMeeting(req);
+    if (!anthropic) throw httpError(503, 'ai_unavailable', AI_MESSAGES.ai_unavailable);
+    if (readying.has(ref.id)) { res.json({ busy: true, ran: {} }); return; }
+    const job = runReady(req, body, ref, snap);
+    readying.set(ref.id, job);
+    try { res.json(await job); } finally { readying.delete(ref.id); }
+  }));
+
+  // ---- Learning Log (F27) ----
+  router.get('/log', asyncHandler(async (req, res) => {
+    const { ref } = await ownedMeeting(req);
+    const snap = await ref.collection('aiCardsLog').orderBy('at').limit(5000).get();
+    res.json({ entries: snap.docs.map((d) => ({ id: d.id, ...d.data() })) });
   }));
 
   return router;

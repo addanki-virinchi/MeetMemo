@@ -14,7 +14,7 @@
   // Immediate AI (the Claude tab): Opus 5.5 at medium effort unless the user picked something else
   // (Settings or the picker in the Claude tab, saved as meetmemo_prefs aiModel / aiEffort). The
   // Cards tab has its own choice (cardsModel / cardsEffort, sync/cards-worker.js).
-  const MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'];
+  const MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5-6', 'claude-opus-5-5', 'claude-opus-5-6'];
   const EFFORTS = ['low', 'medium', 'high', 'xhigh'];
   const DEFAULT_MODEL = 'claude-opus-5-5';
   const DEFAULT_EFFORT = 'medium';

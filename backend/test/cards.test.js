@@ -11,6 +11,7 @@ import { errorHandler, notFound } from '../src/middleware/error.js';
 import { createFakeFirestore, FieldValue, FieldPath } from './fakeFirestore.js';
 import { POINTS, pointsFor, rankCards, followUpAsk, isPriceQuestion, substantiveClientLines, meaningfulClientLines, isMeaningful, passOutcome, withoutRetired, CARDS_SYSTEM, OPEN_INSTRUCTION, ASK_PASS_INSTRUCTION, ASK_OPEN_INSTRUCTION, mergeAskPass } from '../src/ai/cards.js';
 import { createCardsRouter } from '../src/routes/aiCardsRouter.js';
+import { orderCards, applySort, sortMark, cardRev, draftValid, draftTargets, sortLogEntry, DRAFT_MAX_AGE_MS } from '../src/ai/cards.js';
 
 // ---- scripted provider: one handler per request kind ----
 const calls = [];
@@ -20,6 +21,7 @@ const kindOf = (params) => {
   if (/Answer pass/.test(last)) return 'answer';
   if (/Ask pass/.test(last)) return 'ask';
   if (/tapped a card/.test(last)) return 'open';
+  if (/Score every card/.test(last)) return 'sort';
   return 'other';
 };
 const anthropic = {
@@ -29,7 +31,7 @@ const anthropic = {
       calls.push({ kind, params });
       const fn = script[kind];
       if (!fn) throw new Error(`unexpected ${kind} call`);
-      return { stop_reason: 'end_turn', parsed_output: fn(params), usage: { input_tokens: 1000, output_tokens: 100 } };
+      return { stop_reason: 'end_turn', parsed_output: await fn(params), usage: { input_tokens: 1000, output_tokens: 100 } };
     },
   },
 };
@@ -658,4 +660,255 @@ test('Cards preparation invalidates on changed context, language, model and expi
     const r = await call('U1', 'POST', url + 'open', body);
     assert.equal(r.body.card.spoken.say, 'Response 5');
   } finally { clock = old; }
+});
+
+// ------------------------------------------------------------------ F27: sort, ready answers, Learning Log
+
+test('CARDS-16: the usefulness order: just-asked answer, then asks, then useful cards, then less useful, flagged last; unscored new cards are not buried', () => {
+  const now = at(10);
+  const c = (id, extra) => ({ id, kind: 'answer', type: 'worry', text: id, status: 'open', mentions: 1, lastAt: at(5), ...extra });
+  const cards = [
+    c('kq1', { type: 'client_question', lastAt: at(6) }),
+    c('kw1'), c('kw2'), c('kn1', { type: 'number' }),
+    c('ka1', { kind: 'ask', type: 'ask', question: 'A?' }), c('ka2', { kind: 'ask', type: 'ask', question: 'B?' }),
+    c('kx1', { status: 'closed' }),
+  ];
+  const refToId = new Map(cards.map((x, i) => [`C${i + 1}`, x.id]));
+  const { scores, topId } = applySort({
+    latest_client_question: 'C1',
+    cards: [
+      { ref: 'C1', score: 10, status: 'useful', duplicate_of: null },
+      { ref: 'C2', score: 9, status: 'useful', duplicate_of: null },
+      { ref: 'C3', score: 7, status: 'duplicate', duplicate_of: 'C2' },
+      { ref: 'C4', score: 3, status: 'useful', duplicate_of: null },
+      { ref: 'C5', score: 6, status: 'useful', duplicate_of: null },
+      { ref: 'C6', score: 14, status: 'covered', duplicate_of: null },
+      { ref: 'C99', score: 10, status: 'useful', duplicate_of: null },
+    ],
+  }, refToId);
+  assert.equal(topId, 'kq1');
+  assert.equal(scores.ka2.score, 10, 'scores are clamped to 0-10');
+  assert.deepEqual(scores.kw2, { score: 7, flag: 'duplicate', dupOf: 'kw1' });
+  assert.equal(Object.keys(scores).length, 6, 'unknown refs are ignored');
+  const sort = { scores, topId, latestTs: at(6) };
+  const order = orderCards(cards, now, sort);
+  assert.deepEqual(order.map((x) => x.id), ['kq1', 'ka1', 'kw1', 'kn1', 'ka2', 'kw2'], 'just asked, asks, useful, less useful, flagged');
+  assert.deepEqual(order.map((x) => x.rank), [1, 2, 3, 4, 5, 6]);
+  assert.equal(order[5].flag, 'covered' === order[5].flag ? 'covered' : order[5].flag);
+  // A client question raised after the sort goes to the top straight away; a new worry is "useful".
+  const later = [...cards, c('kq2', { type: 'client_question', lastAt: at(9) }), c('kw3', { lastAt: at(9) })];
+  const order2 = orderCards(later, now, sort);
+  assert.deepEqual(order2.slice(0, 2).map((x) => x.id), ['kq2', 'kq1'], 'the newest question first');
+  assert.ok(order2.findIndex((x) => x.id === 'kw3') < order2.findIndex((x) => x.id === 'kn1'), 'an unscored new card ranks with the useful ones');
+  // No sort yet: the fixed points, as before.
+  assert.deepEqual(orderCards(cards, now, null).map((x) => x.id), orderCards(cards, now, undefined).map((x) => x.id));
+  assert.equal(orderCards(cards, now, null)[0].id, 'kq1');
+  // The mark changes with the client's newest line or the open cards, not with the user's lines.
+  const self = new Set([R]);
+  const m1 = sortMark(SUBSTANCE, self, cards);
+  assert.equal(sortMark([...SUBSTANCE, L('u1', R, 'Sure.', at(9))], self, cards), m1);
+  assert.notEqual(sortMark([...SUBSTANCE, ...MORE], self, cards), m1);
+  assert.notEqual(sortMark(SUBSTANCE, self, [...cards, c('kw9')]), m1);
+  // The log entry: positions before and after, the top card.
+  const entry = sortLogEntry({ before: orderCards(cards, now, null), after: order, sort, at: now, model: 'claude-haiku-5-5', ms: 900 });
+  assert.equal(entry.top.id, 'kq1');
+  const ka1 = entry.cards.find((x) => x.id === 'ka1');
+  assert.equal(ka1.to, 2);
+  assert.equal(typeof ka1.from, 'number');
+  assert.equal(entry.cards.find((x) => x.id === 'kw2').flag, 'duplicate');
+  // Ready answers belong to a card version, a model and a language, and expire.
+  const card = cards[1];
+  const d = { say: 'Hi', rev: cardRev(card), model: 'claude-haiku-5-5', lang: null, at: now };
+  assert.ok(draftValid(d, card, { now, model: 'claude-haiku-5-5' }));
+  assert.ok(!draftValid(d, { ...card, mentions: 2 }, { now, model: 'claude-haiku-5-5' }), 'the card changed');
+  assert.ok(!draftValid(d, card, { now, model: 'claude-sonnet-5-5' }), 'another model');
+  assert.ok(!draftValid(d, card, { now, model: 'claude-haiku-5-5', lang: 'fr' }), 'another language');
+  assert.ok(!draftValid(d, card, { now: now + DRAFT_MAX_AGE_MS + 1, model: 'claude-haiku-5-5' }), 'too old');
+  assert.deepEqual(draftTargets(order, new Map([['ka1', { ...d, rev: cardRev(order[1]) }]]), { now, model: 'claude-haiku-5-5', max: 3 }).map((x) => x.id), ['kq1', 'kw1']);
+});
+
+// Three open cards: a worry (s4), a number (s6) and an ask (s5).
+async function threeCards(uid, extra = {}) {
+  const id = await meeting(uid);
+  script.answer = (p) => ({
+    business_intent: true, substantive_client_lines: 3, price_question: false,
+    cards: [
+      { ref: null, type: 'worry', key: 'Disheartened with the listing', mentions: 1, source_ids: [labelOf(p, 's4')], addressed: false },
+      { ref: null, type: 'number', key: '354 impressions in a week', mentions: 1, source_ids: [labelOf(p, 's6')], addressed: false },
+    ],
+  });
+  script.ask = (p) => ({ asks: [{ ref: null, question: 'How did the 36 ratings come in?', key: '36 ratings: how?', source_ids: [labelOf(p, 's5')], ten_seconds: true, tests_theory: true, client_words: true, not_asked: true, specific: true, best: true }] });
+  const r = await pass(uid, id, SUBSTANCE, extra);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  calls.length = 0;
+  const by = (re) => r.body.cards.find((c) => re.test(c.text));
+  return { id, worry: by(/Disheartened/), number: by(/354/), ask: by(/36 ratings/) };
+}
+const refOf = (p, text) => p.messages[0].content.map((b) => b.text).join('\n').split("\n").find((l) => l.includes("<card ref") && l.includes(text))?.match(/ref="(C\d+)"/)?.[1];
+
+test('CARDS-17: the sort route scores the open cards with Haiku (low, no thinking), reorders, skips unchanged input, keeps the order on failure, and logs every sort', async () => {
+  const { id, worry, number, ask } = await threeCards('U1');
+  const sortUrl = `/v1/meetings/${id}/ai/cards/sort`;
+  script.sort = (p) => {
+    assert.equal(p.model, 'claude-haiku-5-5');
+    assert.equal(p.output_config.effort, 'low');
+    assert.deepEqual(p.thinking, { type: 'disabled' });
+    const text = p.messages[0].content.map((b) => b.text).join('\n');
+    assert.match(text, /Can you hear me now\?/, 'the whole call');
+    assert.doesNotMatch(text, /<context_documents>/, 'no documents: a small, quick prompt');
+    return {
+      latest_client_question: null,
+      cards: [
+        { ref: refOf(p, '36 ratings'), score: 8, status: 'useful', duplicate_of: null },
+        { ref: refOf(p, '354 impressions'), score: 6, status: 'useful', duplicate_of: null },
+        { ref: refOf(p, 'Disheartened'), score: 2, status: 'covered', duplicate_of: null },
+      ],
+    };
+  };
+  const r = await call('U1', 'POST', sortUrl, { lines: SUBSTANCE, accountName: R });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.ran.sorted, true);
+  assert.deepEqual(r.body.cards.map((c) => c.id), [ask.id, number.id, worry.id]);
+  assert.deepEqual(r.body.cards.map((c) => c.score), [8, 6, 2]);
+  assert.equal(r.body.cards[2].flag, 'covered');
+  assert.ok(r.body.at && r.body.sortedAt);
+
+  // Same input: no model call.
+  calls.length = 0;
+  const again = await call('U1', 'POST', sortUrl, { lines: SUBSTANCE, accountName: R });
+  assert.equal(again.body.ran.unchanged, true);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(again.body.cards.map((c) => c.id), [ask.id, number.id, worry.id]);
+
+  // The restore and the next pass use the sorted order too.
+  assert.deepEqual((await call('U1', 'GET', `/v1/meetings/${id}/ai/cards`)).body.cards.map((c) => c.id), [ask.id, number.id, worry.id]);
+
+  // A failed sort keeps the last good order.
+  script.sort = () => { throw Object.assign(new Error('overloaded'), { status: 529 }); };
+  clock += 5_000;
+  const failed = await call('U1', 'POST', sortUrl, { lines: [...SUBSTANCE, ...MORE], accountName: R });
+  assert.ok(failed.status >= 500);
+  assert.deepEqual((await call('U1', 'GET', `/v1/meetings/${id}/ai/cards`)).body.cards.map((c) => c.id), [ask.id, number.id, worry.id]);
+
+  // Fewer than two open cards: nothing to sort.
+  const lone = await meeting('U1');
+  calls.length = 0;
+  const few = await call('U1', 'POST', `/v1/meetings/${lone}/ai/cards/sort`, { lines: SUBSTANCE });
+  assert.equal(few.body.ran.skipped, 'few');
+  assert.equal(calls.length, 0);
+
+  // The Learning Log has the sort: every card with its score, flag and positions, and the top card.
+  const log = await call('U1', 'GET', `/v1/meetings/${id}/ai/cards/log`);
+  const sorts = log.body.entries.filter((e) => e.event === 'sort');
+  assert.equal(sorts.length, 1, 'the unchanged and failed sorts write nothing');
+  assert.equal(sorts[0].top.id, ask.id);
+  assert.equal(sorts[0].model, 'claude-haiku-5-5');
+  const w = sorts[0].cards.find((c) => c.id === worry.id);
+  assert.deepEqual([w.score, w.flag, w.to], [2, 'covered', 3]);
+  assert.ok(w.from >= 1 && w.text);
+
+  assert.equal((await call('U2', 'POST', sortUrl, { lines: SUBSTANCE })).status, 404, "another account's meeting");
+  assert.equal((await call('U2', 'GET', `/v1/meetings/${id}/ai/cards/log`)).status, 404);
+});
+
+test('CARDS-18: ready answers: the top cards are written in the background with the tap\'s model and effort; a tap uses them with no model call, waits for one in flight, and the Learning Log records taps, copies and dismissals', async () => {
+  const { id, worry, number, ask } = await threeCards('U1');
+  const base = `/v1/meetings/${id}/ai/cards`;
+  let n = 0;
+  script.open = (p) => {
+    assert.equal(p.output_config.effort, 'medium', 'the same effort as a tap');
+    n += 1;
+    return /36 ratings/.test(p.messages[0].content.at(-2).text)
+      ? { say: `Ask it like this ${n}`, why: 'Organic or not', listen_for: 'Organic: fine' }
+      : { say: `Ready answer ${n}` };
+  };
+  const body = { lines: SUBSTANCE, accountName: R, model: 'claude-haiku-5-5' };
+  const r = await call('U1', 'POST', `${base}/ready`, body);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.ran.ready, 3);
+  assert.equal(calls.filter((c) => c.kind === 'open').length, 3);
+  for (const c of r.body.cards) assert.ok(c.draft?.say, `${c.text} has a ready answer`);
+  assert.equal(r.body.cards.find((c) => c.id === ask.id).draft.why, 'Organic or not');
+  const wordsOf = (cardId) => r.body.cards.find((c) => c.id === cardId).draft.say;
+
+  // Nothing new to write: no model call.
+  calls.length = 0;
+  assert.equal((await call('U1', 'POST', `${base}/ready`, body)).body.ran.ready, 0);
+  assert.equal(calls.length, 0);
+  // New captions alone keep the ready answers (the draft belongs to the card, not the transcript).
+  const more = { ...body, lines: [...SUBSTANCE, L('s9', R, 'Got it.', at(5))] };
+  assert.ok((await call('U1', 'POST', `${base}/ready`, more)).body.cards.every((c) => c.draft));
+
+  // The tap: the ready words at once, no model call; the follow-up question is still added.
+  const o = await call('U1', 'POST', `${base}/${worry.id}/open`, { ...more, position: 2 });
+  assert.equal(o.status, 200, JSON.stringify(o.body));
+  assert.equal(o.body.card.spoken.say, wordsOf(worry.id));
+  assert.equal(o.body.card.spoken.ask, 'How did the 36 ratings come in?');
+  assert.equal(o.body.card.spoken.effort, 'medium');
+  assert.equal(calls.length, 0, 'no model call on the tap');
+  // Another model or language than the ready answer's: written fresh.
+  const o2 = await call('U1', 'POST', `${base}/${number.id}/open`, { ...more, model: 'claude-sonnet-5-5', position: 1 });
+  assert.equal(calls.length, 1);
+  assert.notEqual(o2.body.card.spoken.say, wordsOf(number.id));
+
+  // A card that changed gets a new ready answer; one being written is shared with a tap.
+  await db.collection('meetings').doc(id).collection('aiCards').doc(ask.id).update({ mentions: 2 });
+  calls.length = 0;
+  let release;
+  const gate = new Promise((res) => { release = res; });
+  script.open = async () => { await gate; return { say: 'Written once', why: 'W', listen_for: 'L' }; };
+  const readyJob = call('U1', 'POST', `${base}/ready`, body);
+  await new Promise((res) => setTimeout(res, 50));
+  const tap = call('U1', 'POST', `${base}/${ask.id}/open`, { ...body, position: 1 });
+  await new Promise((res) => setTimeout(res, 50));
+  release();
+  const [readyRes, tapRes] = await Promise.all([readyJob, tap]);
+  assert.equal(readyRes.body.ran.ready, 1);
+  assert.equal(tapRes.body.card.spoken.say, 'Written once');
+  assert.equal(tapRes.body.card.spoken.why, 'W');
+  assert.equal(calls.filter((c) => c.kind === 'open').length, 1, 'one model call for the ready answer and the tap');
+
+  // Copy and dismiss are logged; a second tap on an opened card too.
+  assert.equal((await call('U1', 'POST', `${base}/${worry.id}/used`, { action: 'copy' })).status, 200);
+  await call('U1', 'POST', `${base}/${worry.id}/open`, { ...more, position: 3 });
+  await call('U1', 'POST', `${base}/${number.id}/dismiss`, {});
+  await new Promise((res) => setTimeout(res, 20));
+  const log = (await call('U1', 'GET', `${base}/log`)).body.entries;
+  const ev = log.map((e) => `${e.event}:${e.source || ''}`);
+  assert.deepEqual(ev, ['open:ready', 'open:live', 'open:waited', 'copy:', 'open:saved', 'dismiss:']);
+  const first = log[0];
+  assert.deepEqual([first.cardId, first.position, first.kind], [worry.id, 2, 'answer']);
+  assert.ok(first.text && typeof first.ms === 'number');
+  assert.equal((await call('U2', 'POST', `${base}/${worry.id}/used`, { action: 'copy' })).status, 404);
+
+  // Ready answers and the log go with the meeting.
+  assert.equal((await call('U1', 'DELETE', `/v1/meetings/${id}`)).status, 204);
+  const ref = db.collection('meetings').doc(id);
+  assert.equal((await ref.collection('aiCardDrafts').get()).docs.length, 0);
+  assert.equal((await ref.collection('aiCardsLog').get()).docs.length, 0);
+});
+
+test('CARDS-19: a pass that finds a new client question starts its ready answer at once (only when the tab asks for ready answers)', async () => {
+  const id = await meeting('U1');
+  script.answer = (p) => ({
+    business_intent: true, substantive_client_lines: 2, price_question: false,
+    cards: [{ ref: null, type: 'client_question', key: 'Are you still optimistic?', mentions: 1, source_ids: [labelOf(p, 's8')], addressed: false }],
+  });
+  script.ask = () => ({ asks: [] });
+  script.open = () => ({ say: 'Yes, and here is why.' });
+  await pass('U1', id, [...SUBSTANCE, ...MORE]);
+  await new Promise((res) => setTimeout(res, 50));
+  assert.equal(calls.filter((c) => c.kind === 'open').length, 0, 'no ready answers unless asked for');
+
+  const id2 = await meeting('U1');
+  calls.length = 0;
+  const r = await pass('U1', id2, [...SUBSTANCE, ...MORE], { prepare: true, model: 'claude-haiku-5-5' });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  await new Promise((res) => setTimeout(res, 80));
+  assert.equal(calls.filter((c) => c.kind === 'open').length, 1, 'the question\'s answer is written right away');
+  const card = r.body.cards[0];
+  calls.length = 0;
+  const o = await call('U1', 'POST', `/v1/meetings/${id2}/ai/cards/${card.id}/open`, { lines: [...SUBSTANCE, ...MORE], accountName: R, model: 'claude-haiku-5-5' });
+  assert.equal(o.body.card.spoken.say, 'Yes, and here is why.');
+  assert.equal(calls.length, 0, 'the tap used it');
 });

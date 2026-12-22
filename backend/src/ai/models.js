@@ -4,16 +4,18 @@ import { z } from 'zod';
 // meetmemo_prefs as aiModel / aiEffort). The client sends { model, effort }; anything else is
 // rejected by the schemas below, so a request can never name an arbitrary model.
 //
-// Request rules differ per model (Claude API, November 2026). All three accept effort
-// low / medium / high / xhigh / max; the extension offers low to xhigh ("Extra high").
+// Request rules differ per model (Claude API, December 2026; checked against GET /v1/models).
+// All accept effort low / medium / high / xhigh / max; the extension offers low to xhigh ("Xhigh").
 //   Haiku 5.5   thinking can be disabled only at effort high or below (400 at xhigh)
 //   Sonnet 5.5  { type: 'disabled' } is a 400; { type: 'between_tools' } turns it off, only at
 //               effort high or below (400 at xhigh)
 //   Opus 5.5    its API default is medium: always sent explicitly; thinking can't be turned off
 //               at any effort ({ type: 'disabled' } is a 400), so `thinking` is left out and it
 //               thinks adaptively
+//   Sonnet 5.6  only adaptive thinking: 'disabled' and 'between_tools' are both a 400, so
+//   Opus 5.6    `thinking` is left out at every effort, like Opus 5.5 (2026-12-22)
 // So a route that wants thinking off still thinks at xhigh (applyModelChoice).
-export const MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'];
+export const MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5-6', 'claude-opus-5-5', 'claude-opus-5-6'];
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh'];
 
 // Defaults when the user has not picked anything: Haiku 5.5 at low effort (fastest and cheapest)
@@ -64,8 +66,8 @@ export function applyModelChoice(base, { model, effort } = {}, { fallback, think
   // Above high, Haiku refuses { type: 'disabled' } and Sonnet refuses 'between_tools': keep thinking on.
   if (thinkingOff && level !== 'xhigh') {
     if (chosen.startsWith('claude-haiku-')) { params.thinking = { type: 'disabled' }; thinks = false; }
-    else if (chosen.startsWith('claude-sonnet-')) { params.thinking = { type: 'between_tools' }; thinks = false; }
-    // Opus: no way to switch it off; leave `thinking` out.
+    else if (chosen === 'claude-sonnet-5-5') { params.thinking = { type: 'between_tools' }; thinks = false; }
+    // Opus 5.5 / 5.6 and Sonnet 5.6: no way to switch it off; leave `thinking` out.
   }
   if (thinks && level !== 'low') params.max_tokens = Math.max(params.max_tokens || 0, minTokens);
   else if (thinks) params.max_tokens = Math.max(params.max_tokens || 0, Math.min(minTokens, 4_000));
