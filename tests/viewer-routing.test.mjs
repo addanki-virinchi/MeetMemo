@@ -425,7 +425,9 @@ test('ROUTE-01: bundle bridge anchors are present exactly once', () => {
   once(content, 'onClick:()=>{mmD(Iw("Transcript")),m({},"LiveTranscript")}');
   once(content, 'ie.default.createElement("div",{className:"mm-claude-scroll"},ie.default.createElement(uNe,{onQuickPrompt:Je})');
   assert.equal(content.split('createElement(yRe,').length - 1, 0, 'no Notes sub-tab either');
-  assert.match(read('sync/assist-dock.js'), /self\.MEETMEMO_CLAUDE_DOCK\?\.mountToggle\(toggleHost\)/);
+  // The per-meeting Cards switch left the Claude tab (F25): the Cards tab shows it while Cards are off.
+  assert.doesNotMatch(read('sync/assist-dock.js'), /mountToggle\(/);
+  assert.match(read('sync/cards-dock.js'), /self\.MEETMEMO_CLAUDE_DOCK\?\.mountToggle\(offToggle\)/);
   assert.match(read('sync/claude-dock.js'), /self\.MEETMEMO_CLAUDE_DOCK = \{\s*mountToggle\(host\)/);
   // Dragging starts from the header's empty space (there is no toolbar any more), so scrollbars and
   // transcript text stay usable; buttons and other controls never start a drag.
@@ -441,15 +443,15 @@ test('ROUTE-01: bundle bridge anchors are present exactly once', () => {
   once(content, 'if(self.MEETMEMO_ASSIST){self.MEETMEMO_ASSIST.ask(r)&&i("");return}');
   // Views (Transcript, Claude, Cards) fill the space below the tabs via CSS, so a window resize can't leave a gap.
   once(content, 'Iv.default.createElement("div",{className:"mm-transcript",style:{position:"relative"}}');
-  // The widget is compact (360 x 540) so shared screens stay visible: mmBodyH (content.js) and
-  // ui/widget-theme.css must agree.
+  // The widget is compact (360 x 540, header 40 + tabs 40 since F25) so shared screens stay
+  // visible: mmBodyH (content.js) and ui/widget-theme.css must agree.
   once(content, '"mm-widget-inner box-content h-auto w-[360px]"');
   assert.ok(read('ui/widget-theme.css').includes('.mm-widget-inner { width: 360px !important;'), 'CSS width matches');
   // Share opens this meeting's saved transcript (MEETMEMO_LINKS), never the hosted share menu.
   once(content, 'ee=()=>(G("Transcript Sharing Started",{source:fv,team_id:n?.team?.id}),Za("share-button"),!1)');
-  once(content, 'var mmBodyH=()=>Math.max(160,(_n()?window.innerHeight-108:Math.min(540,window.innerHeight-24)-48)-48)');
+  once(content, 'var mmBodyH=()=>Math.max(160,(_n()?window.innerHeight-108:Math.min(540,window.innerHeight-24)-40)-40)');
   const theme = read('ui/widget-theme.css');
-  for (const rule of ['--mm-widget-h: min(540px, calc(100vh - 24px));', '--mm-header-h: 48px;', '--mm-tabs-h: 48px;']) assert.ok(theme.includes(rule), rule);
+  for (const rule of ['--mm-widget-h: min(540px, calc(100vh - 24px));', '--mm-header-h: 40px;', '--mm-tabs-h: 40px;']) assert.ok(theme.includes(rule), rule);
   assert.ok(!theme.includes('--mm-toolbar-h'), 'no toolbar row in the height budget');
   assert.match(theme, /\.mm-main > \.mm-claude,\s*\.mm-main > \.mm-transcript,\s*\.mm-main > \.mm-cards-host \{/, 'the Cards view fills the body too');
   assert.ok(manifest.content_scripts.some((c) => c.css?.join() === 'content.css,ui/widget-theme.css'), 'theme loads after content.css');

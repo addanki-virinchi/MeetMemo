@@ -99,7 +99,7 @@
       <div class="setting-row">
         <div>
           <label class="label" for="ai-model">Claude tab model</label>
-          <div class="hint">Immediate answers when you click Answer Client, Next Best Question, Close the Conversation or Ask me anything. Default: Opus 5.5, the most capable. Haiku is fastest and cheapest, Sonnet is in between. Also selectable from the Claude tab in a meeting. Ask Meet Memo and Recap on the transcript page use it too once you pick one here.</div>
+          <div class="hint">Immediate answers when you click Answer Client, Next Best Question, Close the Conversation or Ask me anything. Default: Opus 5.5, the most capable. Haiku is fastest and cheapest, Sonnet is in between. Also selectable from the + button beside Ask me anything in a meeting. Ask Meet Memo and Recap on the transcript page use it too once you pick one here.</div>
         </div>
         <select class="input" id="ai-model">
           <option value="claude-haiku-5-5">Haiku 5.5</option>
@@ -110,13 +110,21 @@
       <div class="setting-row">
         <div>
           <label class="label" for="ai-effort">Claude tab effort</label>
-          <div class="hint">How long Claude thinks before answering. Default: Medium. Higher is slower and often more accurate.</div>
+          <div class="hint">How long Claude thinks before answering. Default: Medium. Higher (up to Extra high) is slower and often more accurate.</div>
         </div>
         <select class="input" id="ai-effort">
           <option value="low">Low</option>
           <option value="medium">Medium</option>
           <option value="high">High</option>
+          <option value="xhigh">Extra high</option>
         </select>
+      </div>
+      <div class="setting-row">
+        <div>
+          <label class="label" for="cards-enabled">Cards</label>
+          <div class="hint">The Cards tab in a meeting: Claude keeps track of what the client asks and what is still open, and suggests what to say and what to ask. On by default. Switching it off here stops the background analysis in every meeting; the Claude tab's buttons and Ask me anything keep working.</div>
+        </div>
+        <input type="checkbox" id="cards-enabled">
       </div>
       <div class="setting-row">
         <div>
@@ -138,6 +146,7 @@
           <option value="low">Low</option>
           <option value="medium">Medium</option>
           <option value="high">High</option>
+          <option value="xhigh">Extra high</option>
         </select>
       </div>
       <div class="setting-row">

@@ -53,16 +53,24 @@ test('V2-EXT-02: Haiku, Sonnet and Opus 5.5 are sent; an unknown model falls bac
   }
 });
 
-test('V2-EXT-03: the model picker stays in the Claude tab and Settings has plain rows, no Advanced section', () => {
+test('V2-EXT-03: the model picker is in the Ask box + menu (F25) and Settings has plain rows, no Advanced section', () => {
   const html = read('settings.html');
   assert.doesNotMatch(html, /class="advanced"/);
   assert.match(html, /id="ai-model"[\s\S]*claude-haiku-5-5[\s\S]*claude-sonnet-5-5/);
-  assert.match(html, /id="ai-effort"[\s\S]*low[\s\S]*medium[\s\S]*high/);
+  assert.match(html, /id="ai-effort"[\s\S]*low[\s\S]*medium[\s\S]*high[\s\S]*value="xhigh">Extra high</);
   const dock = read('sync/assist-dock.js');
-  assert.match(dock, /'chip pick'/);
-  assert.match(dock, /tools\.append\(behBtn, picker\.wrap\)/, 'My instructions and the model picker sit together');
-  assert.match(dock, /docsBtn, tools, auto/);
+  // Controls row: This Meeting, documents, AI behaviour. No model picker and no Cards switch.
+  assert.match(dock, /bar\.append\(scope\.wrap, el\('span', 'divider'\), docsBtn, behBtn\);/);
+  assert.doesNotMatch(dock, /'chip pick'/);
+  assert.doesNotMatch(dock, /mountToggle\(/, 'the Cards switch left the Claude tab');
   assert.match(dock, /flex-wrap: nowrap/, 'the controls row never wraps');
+  // The + menu: models by name only (no taglines), four efforts incl. Extra high, then the inputs.
+  assert.doesNotMatch(dock, /hint: '(Fastest|Balanced|Most capable)/);
+  assert.match(dock, /\{ id: 'xhigh', name: 'Extra high' \}/);
+  assert.match(dock, /menu\.append\(el\('h3', '', 'Model'\), \.\.\.modelOpts, el\('h3', '', 'Effort'\), seg, el\('div', 'sep'\), pics\.b, shot\.b, voice\.b\);/);
+  assert.match(dock, /const shot = act\(ICONS\.camera, \(\) => takeShot\(\)\);/);
+  assert.match(dock, /const voice = act\(ICONS\.mic, \(\) => micButton\(\)\?\.click\(\)\);/);
+  assert.match(dock, /\.pmenu \.seg \{ display: grid; grid-template-columns: repeat\(4, 1fr\)/);
 });
 
 test('V2-EXT-04: recap client calls and plain-text copy', async () => {
@@ -96,7 +104,7 @@ test('V2-EXT-04: recap client calls and plain-text copy', async () => {
   ].join('\n'));
 });
 
-test('V2-EXT-05: the meeting panel has no save-status icon, a More menu, and Screenshot and Pause as header tools', () => {
+test('V2-EXT-05: the meeting panel has no save-status icon; the header is the MM mark, a More menu (Pause, Privacy) and collapse', () => {
   const content = read('content.js');
   const once = (s) => assert.equal(content.split(s).length - 1, 1, s.slice(0, 80));
   assert.equal(content.split('createElement(QP,').length - 1, 0, 'save-status indicator not mounted (header or minimised)');
@@ -106,17 +114,34 @@ test('V2-EXT-05: the meeting panel has no save-status icon, a More menu, and Scr
   once('{id:"transcript",label:"Open transcript",hidden:!r?.meetingId,onClick:()=>window.open(gn(`/transcripts/${r.meetingId}`))}');
   assert.equal(content.split('defaultMessage:"View transcript list"').length - 1, 0, 'home icon moved into the menu');
   assert.equal(content.split('defaultMessage:"Manage MeetMemo settings"').length - 1, 0, 'settings icon moved into the menu');
-  once('self.MEETMEMO_PANEL_PRIVACY?self.MEETMEMO_PANEL_PRIVACY.items(ye.default):'); // privacy shield stays
+  once('self.MEETMEMO_PANEL_PRIVACY?self.MEETMEMO_PANEL_PRIVACY.items(ye.default):'); // privacy popover content stays
   assert.equal(content.split('createElement(zke,').length - 1, 0, 'the Transcript header button is gone');
-  once('Ln.default.createElement("span",{"data-meetmemo-shot":"",className:"mm-tool mm-shot-host","data-label":"Screenshot"})');
+  // Compact header (F25): the "M M" mark only, no word; Pause/Resume and Privacy are More-menu items.
+  assert.equal(content.split('className:"mm-brand-name"').length - 1, 0, 'no MeetMemo word in the header');
+  once('ye.default.createElement("span",{className:"mm-brand",role:"img","aria-label":"MeetMemo",title:"MeetMemo"}');
+  assert.equal(content.split('fill:"#0e2a19"},"M")').length - 1, 2, 'two M boxes');
+  once('m=KAe(),[mmPv,mmSetPv]=(0,ye.useState)(!1),mmId=Es();');
+  once('ye.default.createElement(Ea,{open:mmPv,onOpenChange:y=>{mmSetPv(y),y&&G("Open privacy popup")}},ye.default.createElement(OC,{asChild:!0},ye.default.createElement("div",{className:"mm-privacy-anchor"},');
+  once('[{id:r?.isPaused?"resume":"pause",label:r?.isPaused?"Resume transcription":"Pause transcription",hidden:!r||!mmId||!window.MeetMemo?.content?.rtc,onClick:()=>{G("Pause Toggle",{status:!r?.isPaused,team_id:l?.id}),window.MeetMemo.content.store?.dispatch(bf({id:mmId,isPaused:!r?.isPaused}))}},{id:"privacy",label:"Privacy & notify participants",onClick:()=>mmSetPv(!0)},{id:"meetings",');
+  // The Screenshot button left the header (it is in the Ask box's + menu).
+  assert.equal(content.split('"data-meetmemo-shot"').length - 1, 0, 'no Screenshot placeholder in the header');
+  // The Pause tool stays in the header only as the orange "Paused" pill (CSS hides it unless paused).
   once('Ln.default.createElement("div",{className:"mm-tool","data-label":t?.isPaused?"Resume":"Pause"},Ln.default.createElement(Hke,');
+  const theme = read('ui/widget-theme.css');
+  assert.ok(theme.includes('.mm-header-tools .mm-tool[data-label="Pause"] { display: none !important; }'), 'Pause button hidden unless paused');
+  assert.ok(theme.includes(".mm-tool[data-label=\"Resume\"]::after {\n  content: 'Paused' !important;"), 'a paused transcript still says Paused');
+  assert.ok(theme.includes('.mm-header-actions .mm-privacy-anchor { visibility: hidden !important;'), 'privacy anchor invisible but laid out');
+  // No privacy tagline under the Ask box, and one + beside the input (the vendor chat options are hidden).
+  assert.equal(content.split('All AI chats are private and only visible to you.').length - 1, 0, 'no privacy tagline');
+  assert.ok(theme.includes('.mm-composer .top-2.right-2 { display: none !important; }'));
+  assert.ok(theme.includes('.mm-composer .mm-mic:not(.is-on) { display: none !important; }'), 'mic shows only while listening');
   // No separate toolbar box under the transcript: the same controls are handed to the header.
   assert.equal(content.split('className:"mm-toolbar"').length - 1, 0, 'no bottom toolbar box');
-  once('saveStatus:o,mmTools:Ln.default.createElement("div",{className:"mm-header-tools",ref:d},Ln.default.createElement("span",{"data-meetmemo-shot":""');
+  once('saveStatus:o,mmTools:Ln.default.createElement("div",{className:"mm-header-tools",ref:d},Ln.default.createElement(H2,');
   once('function nCt({mmTools:mmX,mmCollapsed:mmC,');
   once('"mm-header-actions flex w-full flex-row justify-end gap-1"},mmX||null,');
   assert.equal(content.split('createElement(pRe,').length - 1, 0, 'no Share button (it duplicated Open transcript)');
-  assert.equal(content.split('createElement(bNe,').length - 1, 0, 'not the old vendor screenshot button (its backend is gone); ours is data-meetmemo-shot');
+  assert.equal(content.split('createElement(bNe,').length - 1, 0, 'not the old vendor screenshot button (its backend is gone); ours is in the Ask + menu');
   once('let Bt=null;!1&&(C?Bt='); // minimised screenshot button off
 
   assert.equal(content.split('confirm("Do you want to delete this transcription?")').length - 1, 0, 'delete confirms inside the menu, not with window.confirm');

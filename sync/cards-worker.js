@@ -13,8 +13,10 @@
 // chrome.storage.session, which the Cards tab (sync/cards-dock.js) watches over the
 // "meetmemo-cards" port; the tab also asks this worker to open, dismiss or mark cards seen.
 //
-// On/off: the existing Claude switch (local meetmemo_autoanswer:<uid>:<meetingId>, written by
-// sync/claude-dock.js) turns Cards on or off for one meeting. No entry = on.
+// On/off: Cards are on by default. Settings "Cards" (meetmemo_prefs.cardsEnabled === false) turns
+// them off for every meeting (F25); the per-meeting Claude switch (local
+// meetmemo_autoanswer:<uid>:<meetingId>, written by sync/claude-dock.js, no entry = on) turns them
+// off for one meeting. Both must be on. The Cards tab shows that switch only while Cards are off.
 //
 // Storage:
 //   session meetmemo_cards:<uid>:<meetingId>  { uid, meetingId, cards: [ranked], gateOpen, needed,
@@ -34,7 +36,7 @@
     return Number.isFinite(v) && v >= 1000 ? v : MIN_GAP_MS;
   };
   const MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'];
-  const EFFORTS = ['low', 'medium', 'high'];
+  const EFFORTS = ['low', 'medium', 'high', 'xhigh'];
   const DEFAULT_MODEL = 'claude-haiku-5-5';
   const DEFAULT_EFFORT = 'high';
   const TIMEOUT_MS = 240_000; // a sleeping host wakes in ~50 s; high effort thinks first
@@ -82,10 +84,18 @@
       return next;
     }
 
-    async function isOn(uid, meetingId) {
+    // Settings "Cards" (meetmemo_prefs.cardsEnabled, F25): only false turns Cards off for every meeting.
+    async function cardsAllowed() {
+      const prefs = (await storage.get(PREFS_KEY))[PREFS_KEY];
+      return prefs?.cardsEnabled !== false;
+    }
+    async function meetingOn(uid, meetingId) {
       const k = aaKey(uid, meetingId);
       const aa = (await storage.get(k))[k];
       return !aa || aa.on !== false;
+    }
+    async function isOn(uid, meetingId) {
+      return (await cardsAllowed()) && meetingOn(uid, meetingId);
     }
 
     async function toLines(lines, scheme) {
@@ -198,7 +208,10 @@
       const k = `${MAP_PREFIX}${user.uid}:${tab}`;
       const mapping = (await storage.get(k))[k];
       if (!mapping?.meetingId) return { signedIn: true, on: true, cards: [], meetingId: null };
-      const on = await isOn(user.uid, mapping.meetingId);
+      const allowed = await cardsAllowed();
+      const on = allowed && await meetingOn(user.uid, mapping.meetingId);
+      // Which switch turned Cards off: Settings (every meeting) or this meeting's own switch.
+      const offBy = on ? null : allowed ? 'meeting' : 'settings';
       let st = await getState(user.uid, mapping.meetingId);
       if (!st?.restored) {
         st = await patchState(user.uid, mapping.meetingId, { restored: true });
@@ -212,7 +225,7 @@
         }).catch((err) => { if (err?.code === 'route_not_found') patchState(user.uid, mapping.meetingId, { error: 'route_not_found' }).catch(() => {}); });
       }
       return {
-        signedIn: true, on, meetingId: mapping.meetingId,
+        signedIn: true, on, offBy, meetingId: mapping.meetingId,
         cards: st.cards || [], gateOpen: !!st.gateOpen, needed: st.needed || null, lastPass: st.lastPass || null,
         enabled: st.enabled !== false, error: st.error || null, running: !!st.running,
       };
@@ -349,7 +362,8 @@
       if (msg.reqId && docks.has(d)) { try { port.postMessage(reply); } catch { /* the tab went away */ } }
     });
   });
-  const WATCH = [CARDS_PREFIX, AA_PREFIX, MAP_PREFIX];
+  // PREFS_KEY: the Settings Cards switch (and the Cards model) take effect in open tabs at once.
+  const WATCH = [CARDS_PREFIX, AA_PREFIX, MAP_PREFIX, PREFS_KEY];
   chrome.storage.onChanged.addListener((changes) => {
     if (Object.keys(changes).some((k) => WATCH.some((p) => k.startsWith(p)))) pushAll();
   });

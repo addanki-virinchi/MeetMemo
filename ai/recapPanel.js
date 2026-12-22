@@ -151,7 +151,7 @@ export function createRecapPanel({ api, meetingId, lookup, onCite }) {
       const r = await api.generateRecap(meetingId, {
         ...(prefs.aiLanguage ? { answerLanguage: prefs.aiLanguage } : {}),
         ...(['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'].includes(prefs.aiModel) ? { model: prefs.aiModel } : {}),
-        ...(['low', 'medium', 'high'].includes(prefs.aiEffort) ? { effort: prefs.aiEffort } : {}),
+        ...(['low', 'medium', 'high', 'xhigh'].includes(prefs.aiEffort) ? { effort: prefs.aiEffort } : {}),
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       }, { expectUid: user.uid });
       if (myGen !== gen) return;

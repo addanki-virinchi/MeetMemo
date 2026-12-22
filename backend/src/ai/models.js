@@ -4,15 +4,17 @@ import { z } from 'zod';
 // meetmemo_prefs as aiModel / aiEffort). The client sends { model, effort }; anything else is
 // rejected by the schemas below, so a request can never name an arbitrary model.
 //
-// Request rules differ per model (Claude API, November 2026):
-//   Haiku 5.5   effort low/medium/high; thinking can be disabled (at effort high or below)
-//   Sonnet 5.5  effort low/medium/high; { type: 'disabled' } is a 400,
-//               { type: 'between_tools' } turns it off (high or below)
-//   Opus 5.5    effort low/medium/high (its API default is medium: always sent explicitly);
-//               thinking can't be turned off at any effort ({ type: 'disabled' } is a 400),
-//               so `thinking` is left out and it thinks adaptively
+// Request rules differ per model (Claude API, November 2026). All three accept effort
+// low / medium / high / xhigh / max; the extension offers low to xhigh ("Extra high").
+//   Haiku 5.5   thinking can be disabled only at effort high or below (400 at xhigh)
+//   Sonnet 5.5  { type: 'disabled' } is a 400; { type: 'between_tools' } turns it off, only at
+//               effort high or below (400 at xhigh)
+//   Opus 5.5    its API default is medium: always sent explicitly; thinking can't be turned off
+//               at any effort ({ type: 'disabled' } is a 400), so `thinking` is left out and it
+//               thinks adaptively
+// So a route that wants thinking off still thinks at xhigh (applyModelChoice).
 export const MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'];
-export const EFFORTS = ['low', 'medium', 'high'];
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh'];
 
 // Defaults when the user has not picked anything: Haiku 5.5 at low effort (fastest and cheapest)
 // until the model comparison on the shared meeting examples (accuracy, speed, cost) says otherwise.
@@ -59,7 +61,8 @@ export function applyModelChoice(base, { model, effort } = {}, { fallback, think
   const params = { ...base, model: chosen, output_config: { ...base.output_config, effort: level } };
   delete params.thinking;
   let thinks = true;
-  if (thinkingOff) {
+  // Above high, Haiku refuses { type: 'disabled' } and Sonnet refuses 'between_tools': keep thinking on.
+  if (thinkingOff && level !== 'xhigh') {
     if (chosen.startsWith('claude-haiku-')) { params.thinking = { type: 'disabled' }; thinks = false; }
     else if (chosen.startsWith('claude-sonnet-')) { params.thinking = { type: 'between_tools' }; thinks = false; }
     // Opus: no way to switch it off; leave `thinking` out.
@@ -74,6 +77,6 @@ export function slowness({ model, effort } = {}, fallback) {
   const m = model || fallback || '';
   const e = effort || DEFAULT_EFFORT;
   const byModel = m.startsWith('claude-opus-') ? 2.5 : m.startsWith('claude-sonnet-') ? 1.75 : 1;
-  const byEffort = e === 'high' ? 2 : e === 'medium' ? 1.4 : 1;
+  const byEffort = e === 'xhigh' ? 2.5 : e === 'high' ? 2 : e === 'medium' ? 1.4 : 1;
   return Math.round(byModel * byEffort * 100) / 100;
 }

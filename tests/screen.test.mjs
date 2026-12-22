@@ -134,7 +134,9 @@ test('SCREEN-EXT-05: wiring: worker loaded, 3 s cadence, switch in Settings and 
   assert.equal(bundle.split(anchor).length - 1, 1);
   assert.equal(bundle.split('data-meetmemo-attach').length - 1, 1);
   const css = read('ui/widget-theme.css');
-  assert.match(css, /\.mm-composer textarea\.mm-input \{ padding-right: 132px !important; \}/);
+  // [ input | + | Send ] (F25); while the mic listens it shows left of the +, so the text makes room for it.
+  assert.match(css, /\.mm-composer textarea\.mm-input \{ padding-right: 88px !important; \}/);
+  assert.match(css, /\.mm-composer:has\(\.mm-mic\.is-on\) textarea\.mm-input \{ padding-right: 128px !important; \}/);
   assert.match(css, /\.mm-composer \.mm-attach-host \{[^}]*pointer-events: none/);
 });
 
@@ -292,13 +294,14 @@ test('SCREENSHOT-01: the button reuses the original capture message and only att
   assert.match(full.dock.note, /Up to 4 pictures/);
 });
 
-test('SCREENSHOT-02: the header button replaced Open transcript (now in the More menu) and fills the Ask attachments only', () => {
+test('SCREENSHOT-02: Screenshot is an item of the Ask box + menu (F25; was a header button) and fills the Ask attachments only', () => {
   const dock = read('sync/assist-dock.js');
   const worker = read('sync/screen-worker.js');
   const bg = read('background.js');
   const bundle = read('content.js');
   const css = read('ui/widget-theme.css');
-  // Mounted into the bundle's placeholder; a real <button>, so a click never starts a drag.
+  // The + menu runs it (F25); mountShot still fills a [data-meetmemo-shot] placeholder if a bundle renders one.
+  assert.match(dock, /const shot = act\(ICONS\.camera, \(\) => takeShot\(\)\);/);
   assert.match(dock, /const SHOT_SEL = '\[data-meetmemo-shot\]'/);
   assert.match(dock, /for \(const host of document\.querySelectorAll\(SHOT_SEL\)\) mountShot\(host\)/);
   assert.match(dock, /button\('mm-shot', /);

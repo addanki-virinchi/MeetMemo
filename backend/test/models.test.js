@@ -3,7 +3,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
-import { applyModelChoice, slowness } from '../src/ai/models.js';
+import { applyModelChoice, slowness, EFFORTS, effortField } from '../src/ai/models.js';
 import { createMeetingsRouter } from '../src/routes/meetingsRouter.js';
 import { createAiRouter } from '../src/routes/aiRouter.js';
 import { errorHandler, notFound } from '../src/middleware/error.js';
@@ -36,6 +36,21 @@ test('MOD-02: thinking-off routes use what each model accepts', () => {
 test('MOD-03: slower models and higher effort get longer timeouts', () => {
   assert.equal(slowness({}, 'claude-haiku-5-5'), 1);
   assert.ok(slowness({ model: 'claude-opus-5-5', effort: 'high' }) > slowness({ model: 'claude-sonnet-5-5', effort: 'medium' }));
+  assert.ok(slowness({ model: 'claude-opus-5-5', effort: 'xhigh' }) > slowness({ model: 'claude-opus-5-5', effort: 'high' }));
+});
+
+test('MOD-05: Extra high (xhigh) is accepted, and thinking stays on there (Haiku and Sonnet refuse thinking-off above high)', () => {
+  assert.deepEqual(EFFORTS, ['low', 'medium', 'high', 'xhigh']);
+  assert.equal(effortField.parse('xhigh'), 'xhigh');
+  assert.throws(() => effortField.parse('max'), 'max is not offered');
+  for (const model of ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5']) {
+    const p = applyModelChoice(base, { model, effort: 'xhigh' }, { fallback: 'claude-haiku-5-5', thinkingOff: true });
+    assert.equal(p.output_config.effort, 'xhigh', model);
+    assert.equal(p.thinking, undefined, `${model}: no disabled / between_tools at xhigh`);
+    assert.ok(p.max_tokens >= 16_000, `${model}: room for thinking`);
+  }
+  // At high, the thinking-off routes are unchanged.
+  assert.deepEqual(applyModelChoice(base, { model: 'claude-haiku-5-5', effort: 'high' }, { thinkingOff: true }).thinking, { type: 'disabled' });
 });
 
 let server; let url; const calls = [];

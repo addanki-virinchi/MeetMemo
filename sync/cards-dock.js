@@ -50,6 +50,7 @@
     { id: 'low', name: 'Low' },
     { id: 'medium', name: 'Medium' },
     { id: 'high', name: 'High' },
+    { id: 'xhigh', name: 'Extra high' },
   ];
   const DEFAULT_MODEL = 'claude-haiku-5-5';
   const DEFAULT_EFFORT = 'high';
@@ -78,6 +79,7 @@
       font: 700 12px/1.4 var(--mm-font, system-ui, sans-serif); text-align: center; }
     .wrap { display: flex; flex-direction: column; gap: 8px; padding: 6px 0 8px; }
     .empty { margin: 16px 4px; color: var(--t2); font-size: 14px; line-height: 1.5; }
+    .offrow { display: flex; align-items: center; gap: 10px; margin: 16px 4px; color: var(--t2); font-size: 14px; line-height: 1.4; }
     .note { margin: 0 4px; color: var(--t3); font-size: 12px; }
     .card { background: var(--s1); border: 1px solid var(--b2); border-radius: 14px; overflow: hidden;
       transition: border-color .12s; }
@@ -125,9 +127,9 @@
     .opt .tick { grid-column: 2; grid-row: 1 / span 2; color: var(--g); visibility: hidden; }
     .opt[aria-checked="true"] .tick { visibility: visible; }
     .sep { height: 1px; margin: 6px 2px; background: var(--mm-border, #34363b); }
-    .seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; margin: 2px 6px 6px; padding: 2px;
+    .seg { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; margin: 2px 6px 6px; padding: 2px;
       background: #1d1e21; border-radius: 8px; }
-    .seg button { padding: 5px 0; border: 0; border-radius: 6px; background: transparent; color: var(--t2); font-size: 12.5px; }
+    .seg button { padding: 5px 2px; border: 0; border-radius: 6px; background: transparent; color: var(--t2); font-size: 11.5px; white-space: nowrap; }
     .seg button[aria-checked="true"] { background: var(--s3); color: var(--t1); }
     .menu p { margin: 0 8px 4px; color: var(--t3); font-size: 11.5px; }
     .signin { align-self: flex-start; min-height: 36px; padding: 0 14px; border: 1px solid var(--b2); border-radius: 10px; background: var(--s1); }
@@ -148,6 +150,7 @@
 
   // ---- state ----
   let state = null; // from the worker; null = not known yet
+  let offToggle = null; // host of the meeting's Cards switch while Cards are off for this meeting
   let port = null;
   let dead = false;
   let watching = null;
@@ -408,10 +411,24 @@
       return [];
     }
     if (!state.on) {
-      parts.push(el('p', 'empty', 'Claude is off for this meeting. Turn it on with the switch in the Claude tab to get cards.'));
-      wrap.replaceChildren(...parts);
+      if (state.offBy === 'settings') {
+        offToggle = null;
+        const open = btn('signin', 'Open Settings');
+        open.addEventListener('click', () => self.MEETMEMO_LINKS?.openPage('settings'));
+        wrap.replaceChildren(el('p', 'empty', 'Cards are off for every meeting. Switch them on in Settings.'), open);
+        return [];
+      }
+      // Off for this meeting only: the meeting's switch (sync/claude-dock.js) is shown here, since
+      // the Claude tab no longer has it (F25). One host per off spell; claude-dock fills it once.
+      const fresh = !offToggle;
+      if (fresh) { offToggle = el('span'); offToggle.setAttribute('data-compact', ''); }
+      const row = el('div', 'offrow');
+      row.append(offToggle, el('span', '', 'Cards are off for this meeting. Switch them on to get cards.'));
+      wrap.replaceChildren(row);
+      if (fresh && !self.MEETMEMO_CLAUDE_DOCK?.mountToggle(offToggle)) offToggle.hidden = true;
       return [];
     }
+    offToggle = null;
     // Only a setup problem is mentioned, quietly. A pass that failed is not: the list stays as it was.
     const setup = state.enabled === false || state.error === 'ai_unavailable' ? ERRORS.ai_unavailable
       : state.error === 'route_not_found' ? ERRORS.route_not_found : null;

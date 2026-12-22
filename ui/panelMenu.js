@@ -1,8 +1,9 @@
 // "More" menu in the meeting panel's header. content.js calls
 // MEETMEMO_PANEL_MENU.render(React, items) where the header used to show a row of icon buttons
-// (All meetings, Delete, Settings, Help), so the header keeps only the privacy shield, this menu
-// and the collapse arrow. Pause/Resume and the Screenshot button sit in the header tools; Open
-// transcript is an item in this menu (F20).
+// (All meetings, Delete, Settings, Help). Since 2026-12-22 (F25) the header shows only the MM
+// mark, this menu and the collapse arrow: Pause / Resume transcription and Privacy (the popover
+// with "Notify in chat") are items here, like Open transcript (F20). A paused transcript still
+// shows an orange "Paused" pill in the header. The Screenshot button is in the Ask box's + menu.
 //
 // items: [{ id, label, onClick, hidden?, danger?, icon?, external?, confirm? }]. The callbacks
 // come from the bundle.
@@ -24,8 +25,13 @@
     help: 'M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M12 17v.01M12 13.5a1.5 1.5 0 0 1 1-1.5a2.6 2.6 0 1 0-3-4',
     delete: 'M4 7h16M10 11v6M14 11v6M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-12M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3',
     external: 'M7 17L17 7M8 7h9v9',
+    // Pause / Resume transcription and the privacy popover moved here from the header (2026-12-22).
+    pause: 'M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M10 9v6M14 9v6',
+    resume: 'M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M10 8.5v7l5.5-3.5z',
+    privacy: 'M12 3l7 3v5c0 4.5-3 8.3-7 10c-4-1.7-7-5.5-7-10V6zM9.5 12l1.8 1.8L15 10',
+    transcript: 'M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M9 13h6M9 17h4',
   };
-  const EXTERNAL = new Set(['meetings', 'settings', 'behaviour', 'help']);
+  const EXTERNAL = new Set(['meetings', 'settings', 'behaviour', 'help', 'transcript']);
 
   function component(React) {
     if (byReact.has(React)) return byReact.get(React);

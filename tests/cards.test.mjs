@@ -733,3 +733,38 @@ test('Cards prepare two answers serially, show a matching preview immediately, a
   await settle();
   assert.equal(drafts().length, 2);
 });
+
+test('CARDS-OFF-01: Cards are on by default; Settings (cardsEnabled false) turns them off for every meeting, the meeting switch for one (F25)', async () => {
+  const s = await setup();
+  const port = s.browser.chromeFor({ url: 'https://meet.google.com/abc-defg-hij', tab: { id: 7 } }).runtime.connect({ name: 'meetmemo-cards' });
+  const got = [];
+  port.onMessage.addListener((m) => got.push(m));
+  const last = () => [...got].reverse().find((m) => m.type === 'state');
+  port.postMessage({ type: 'watch', meeting: { sessionId: 'tab-1', platform: 'googlemeet', meetingCode: 'abc-defg-hij' } });
+  s.tab.speak('cap/1', "We're kind of starting to get disheartened with the whole listing.", 1, 'Munirah');
+  assert.ok(await waitFor(() => s.be.passes().length === 1), 'on by default: a pass runs');
+  assert.ok(await waitFor(() => last()?.on === true && last()?.offBy === null));
+
+  // Settings off: no more passes, and the tab is told it was Settings (it links there).
+  await s.browser.local.set({ meetmemo_prefs: { cardsEnabled: false } });
+  assert.ok(await waitFor(() => last()?.on === false && last()?.offBy === 'settings'), 'a Settings change reaches open tabs');
+  s.tab.speak('cap/2', 'We are really on the low end of orders right now.', 1, 'Munirah');
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.equal(s.be.passes().length, 1, 'Cards off in Settings: no passes');
+
+  // Settings back on, this meeting switched off: the tab shows the meeting's own switch.
+  await s.browser.local.set({ meetmemo_prefs: { cardsEnabled: true }, [`meetmemo_autoanswer:A:${s.meetingId}`]: { on: false, at: Date.now() } });
+  assert.ok(await waitFor(() => last()?.on === false && last()?.offBy === 'meeting'));
+  await s.browser.local.set({ [`meetmemo_autoanswer:A:${s.meetingId}`]: { on: true, at: Date.now() } });
+  assert.ok(await waitFor(() => last()?.on === true));
+  s.tab.speak('cap/3', 'The requester review campaign has brought in no reviews.', 1, 'Munirah');
+  assert.ok(await waitFor(() => s.be.passes().length === 2, 8000), 'passes resume');
+
+  // The Cards tab: the Settings link, or the meeting switch (claude-dock) while off for one meeting.
+  const dock = read('sync/cards-dock.js');
+  assert.match(dock, /if \(state\.offBy === 'settings'\) \{[\s\S]*?openPage\('settings'\)/);
+  assert.match(dock, /self\.MEETMEMO_CLAUDE_DOCK\?\.mountToggle\(offToggle\)/);
+  const html = read('settings.html');
+  assert.match(html, /<input type="checkbox" id="cards-enabled">/);
+  assert.match(read('settings.js'), /\$\('cards-enabled'\)\.checked = prefs\.cardsEnabled !== false;/);
+});

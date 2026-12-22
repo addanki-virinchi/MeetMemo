@@ -46,7 +46,7 @@ async function initPreferences() {
   //   Claude tab (Immediate AI)  aiModel / aiEffort        Opus 5.5, medium
   //   Cards (Background AI)      cardsModel / cardsEffort  Haiku 5.5, high
   const modelNames = { 'claude-haiku-5-5': 'Haiku 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-opus-5-5': 'Opus 5.5' };
-  const efforts = ['low', 'medium', 'high'];
+  const efforts = ['low', 'medium', 'high', 'xhigh'];
   $('ai-model').value = modelNames[prefs.aiModel] ? prefs.aiModel : 'claude-opus-5-5';
   $('ai-effort').value = efforts.includes(prefs.aiEffort) ? prefs.aiEffort : 'medium';
   $('cards-model').value = modelNames[prefs.cardsModel] ? prefs.cardsModel : 'claude-haiku-5-5';
@@ -66,6 +66,12 @@ async function initPreferences() {
   $('cards-effort').addEventListener('change', async (e) => {
     await F.setPrefs({ cardsEffort: e.target.value });
     flash(`Saved. Cards effort set to ${e.target.value}.`);
+  });
+  // Cards (sync/cards-worker.js): on unless switched off here (only false turns them off), F25.
+  $('cards-enabled').checked = prefs.cardsEnabled !== false;
+  $('cards-enabled').addEventListener('change', async (e) => {
+    await F.setPrefs({ cardsEnabled: e.target.checked });
+    flash(e.target.checked ? 'Saved. Cards are on in every meeting.' : 'Saved. Cards are off in every meeting. The Claude tab keeps working.');
   });
   // Shared-screen reading (sync/screen-worker.js): off unless switched on here or in the Claude tab.
   $('screen-capture').checked = prefs.screenCapture === true;

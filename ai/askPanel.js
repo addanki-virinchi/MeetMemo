@@ -370,7 +370,7 @@ export function createAskPanel({ api, meetingId, live = false, lookup, onCite })
         ...body,
         ...(prefs.aiLanguage ? { answerLanguage: prefs.aiLanguage } : {}),
         ...(['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'].includes(prefs.aiModel) ? { model: prefs.aiModel } : {}),
-        ...(['low', 'medium', 'high'].includes(prefs.aiEffort) ? { effort: prefs.aiEffort } : {}),
+        ...(['low', 'medium', 'high', 'xhigh'].includes(prefs.aiEffort) ? { effort: prefs.aiEffort } : {}),
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       }, {
         expectUid: user.uid,

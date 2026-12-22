@@ -5,7 +5,7 @@
 // its scrolling area. React never touches the inside of that element, so this script mounts its
 // own UI there in a shadow root and re-mounts whenever React re-creates it:
 //
-//   controls row             This Meeting ▾ · Using N documents · model picker · Auto switch
+//   controls row             This Meeting ▾ · Using N documents · AI behaviour
 //   Answer Client            answers the other side's latest question
 //   Next Best Question       the best next question (prepared questions first, never a repeat)
 //   Close the Conversation   a natural line that moves the call toward a next step
@@ -16,11 +16,13 @@
 // action unfolds it again. Requests go to the service worker
 // (sync/assist-worker.js) over the "meetmemo-assist" port with this tab's newest caption lines;
 // the worker adds the account's token, and the backend adds the uploaded context documents.
-// The Auto switch (live answers) belongs to sync/claude-dock.js; this script only hosts it.
+// The Cards switch is no longer in this row (F25): Cards are on by default, switched off for every
+// meeting in Settings, and the Cards tab offers the per-meeting switch while Cards are off there.
 //
 // "Ask me anything" (the bundled panel's input, content.js) calls self.MEETMEMO_ASSIST.ask():
 // the question is answered here, above the actions, instead of opening another page. Every
-// answer has a close (X) button that returns the tab to the actions.
+// answer has a close (X) button that returns the tab to the actions. The + button beside that
+// input (mountAttach, F25) holds the model and effort, Attach pictures, Screenshot and Voice input.
 (() => {
   const PORT_NAME = 'meetmemo-assist';
   const HOST_SEL = '[data-meetmemo-assist]';
@@ -54,17 +56,19 @@
 
   // Model picker for Immediate AI (the Claude tab; shared with Ask Meet Memo through meetmemo_prefs
   // aiModel / aiEffort). Default Opus 5.5 at medium effort. The Cards tab has its own model and
-  // effort (Settings: cardsModel / cardsEffort).
+  // effort (Settings: cardsModel / cardsEffort). Picked from the Ask box's + menu (F25).
   const PREFS_KEY = 'meetmemo_prefs';
   const MODELS = [
-    { id: 'claude-haiku-5-5', name: 'Haiku 5.5', hint: 'Fastest answers, lowest cost' },
-    { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5', hint: 'Balanced speed and depth' },
-    { id: 'claude-opus-5-5', name: 'Opus 5.5', hint: 'Most capable, slowest' },
+    { id: 'claude-haiku-5-5', name: 'Haiku 5.5' },
+    { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5' },
+    { id: 'claude-opus-5-5', name: 'Opus 5.5' },
   ];
+  // xhigh = "Extra high" (Claude API effort level above high; all three models accept it).
   const EFFORTS = [
     { id: 'low', name: 'Low' },
     { id: 'medium', name: 'Medium' },
     { id: 'high', name: 'High' },
+    { id: 'xhigh', name: 'Extra high' },
   ];
   const DEFAULT_MODEL = 'claude-opus-5-5';
   const DEFAULT_EFFORT = 'medium';
@@ -112,41 +116,35 @@
     svg { display: block; flex: none; }
 
     /* ---- controls row (stays visible while the area scrolls) ---- */
-    /* One row that never wraps: only the meeting label and the documents chip give up width, so the
-       AI behaviour chip and the model picker always sit side by side in the same place. */
+    /* One compact row that never wraps: This Meeting ▾ · documents · AI behaviour. The model picker
+       moved into the Ask box's + menu and the Cards switch into Settings (F25). Only the meeting
+       label and the documents chip give up width. */
     :host { container-type: inline-size; }
     .bar { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: nowrap; align-items: center; gap: 6px;
-      min-height: 44px; margin: 0 -2px; padding: 6px 2px; background: var(--bg); }
+      min-height: 36px; margin: 0 -2px; padding: 4px 2px; background: var(--bg); }
     .menuwrap { position: relative; display: flex; min-width: 0; }
     .scopewrap { flex: 0 1 auto; }
-    .scope { display: flex; align-items: center; gap: 4px; min-width: 0; height: 32px; padding: 0 6px; border: 0; border-radius: 8px;
-      background: none; color: var(--t1); font-weight: 600; font-size: 14px; white-space: nowrap; cursor: pointer; }
+    .scope { display: flex; align-items: center; gap: 4px; min-width: 0; height: 28px; padding: 0 6px; border: 0; border-radius: 8px;
+      background: none; color: var(--t1); font-weight: 600; font-size: 13.5px; white-space: nowrap; cursor: pointer; }
     .scope span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-    .tools { display: flex; flex: none; align-items: center; gap: 6px; }
     .scope:hover { background: var(--s2); }
     .scope .chev { color: var(--t2); }
     .scope.watching::after { content: ''; width: 6px; height: 6px; margin-left: 2px; border-radius: 50%; background: var(--g); flex: none; }
-    .divider { width: 1px; height: 20px; background: var(--b2); flex: none; margin: 0; }
-    .chip { display: flex; align-items: center; gap: 6px; min-width: 0; height: 32px; padding: 0 10px;
-      border: 1px solid var(--b2); border-radius: 10px; background: var(--s2); color: var(--t1);
+    .divider { width: 1px; height: 18px; background: var(--b2); flex: none; margin: 0; }
+    .chip { display: flex; align-items: center; gap: 6px; min-width: 0; height: 28px; padding: 0 9px;
+      border: 1px solid var(--b2); border-radius: 9px; background: var(--s2); color: var(--t1);
       font-size: 12px; white-space: nowrap; cursor: pointer; transition: background .12s, border-color .12s; }
     .chip:hover { background: var(--s3); }
     .chip span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
     .chip svg { width: 14px; height: 14px; color: var(--t2); }
-    .docs { flex: 0 1 auto; min-width: 34px; }
-    @container (max-width: 400px) { .docs { padding: 0 9px; } .docs span { display: none; } }
+    .docs { flex: 0 1 auto; min-width: 30px; }
+    @container (max-width: 260px) { .docs { padding: 0 7px; } .docs span { display: none; } }
     /* AI behaviour instructions: icon-only chip, green while the user's instructions are on. */
-    .beh { justify-content: center; width: 32px; padding: 0; }
+    .beh { flex: none; justify-content: center; width: 28px; padding: 0; }
     .beh.on { border-color: var(--g); background: color-mix(in srgb, var(--g) 12%, var(--s2)); }
     .beh.on svg { color: var(--g); }
-    .pick { flex: none; }
-    /* Fixed width for the model name, so switching Haiku / Sonnet / Opus never moves anything. */
-    .pick b { display: inline-block; width: 9.5ch; font-weight: 600; text-align: left; overflow: hidden; text-overflow: ellipsis; }
-    .pick .spark { color: var(--claude); font-size: 15px; line-height: 1; }
     .chev { width: 12px; height: 12px; color: var(--t3); transition: transform .12s; }
     [aria-expanded="true"] > .chev { transform: rotate(180deg); }
-    .auto { display: flex; flex: none; align-items: center; gap: 6px; height: 32px; margin-inline-start: auto; padding: 0 2px;
-      color: var(--t2); font-size: 12px; white-space: nowrap; }
     /* Menus open to the right of their trigger; placeMenu() keeps them whole inside the panel. */
     .menu { position: fixed; z-index: 2147483000; top: 0; left: 0; width: max-content; min-width: 230px; max-width: 300px;
       padding: 6px; background: #2a2c31; border: 1px solid var(--b2); border-radius: 12px; box-shadow: 0 14px 32px rgba(0,0,0,.55); }
@@ -159,11 +157,6 @@
     .opt .tick { grid-column: 2; grid-row: 1 / span 2; color: var(--g); visibility: hidden; }
     .opt[aria-checked="true"] .tick { visibility: visible; }
     .sep { height: 1px; margin: 6px 2px; background: var(--b1); }
-    .seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; margin: 2px 6px 6px; padding: 2px;
-      background: #1d1e21; border-radius: 8px; }
-    .seg button { padding: 5px 0; border: 0; border-radius: 6px; background: transparent; color: var(--t2); font-size: 12.5px; cursor: pointer; }
-    .seg button[aria-checked="true"] { background: var(--s3); color: var(--t1); }
-    .menu p { margin: 0 8px 4px; color: var(--t3); font-size: 11.5px; }
 
     /* ---- action cards ---- */
     .cards { display: grid; gap: 8px; padding: 2px 0 6px; }
@@ -210,26 +203,35 @@
     .card.folded b { font-size: 14px; }
 
     /* ---- the selected action and its answer ---- */
-    .group { display: grid; gap: 8px; scroll-margin-top: 48px; }
-    .group.open { padding: 0 0 8px; border-radius: 16px; background: #232428; }
+    .group { display: grid; gap: 6px; scroll-margin-top: 40px; }
+    .group.open { padding: 0 0 6px; border-radius: 16px; background: #232428; }
     .group.open .card.selected { margin: 0; }
-    .response { position: relative; margin: 0 8px; padding: 10px 14px 2px; border-radius: 14px;
+    /* While its answer is open, the action shrinks to one line too, so the answer gets the room (F25). */
+    .group.open .card.selected { min-height: 46px; padding-block: 6px; }
+    .group.open .card.selected .tile { width: 32px; height: 32px; border-radius: 9px; }
+    .group.open .card.selected .tile svg { width: 16px; height: 16px; }
+    .group.open .card.selected small { display: none; }
+    .group.open .card.selected b { font-size: 14px; }
+    .response { position: relative; margin: 0 6px; padding: 6px 10px 0; border-radius: 12px;
       background: var(--s1); border: 1px solid var(--b2); }
     .response::before { content: ''; position: absolute; top: -7px; left: 30px; width: 12px; height: 12px;
       background: var(--s1); border-left: 1px solid var(--b2); border-top: 1px solid var(--b2); transform: rotate(45deg); }
     .response.failed { border-color: rgba(255,138,122,.45); }
-    .label { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; color: var(--t2); font-size: 13px; font-weight: 500; }
-    .label svg { width: 15px; height: 15px; color: var(--g); }
-    .label { flex-wrap: wrap; }
-    .label time { margin-inline-start: auto; color: var(--t3); font-size: 11.5px; font-weight: 400; }
-    .x { display: grid; place-items: center; width: 26px; height: 26px; flex: none; margin: -3px -8px -3px 2px; padding: 0;
-      border: 0; border-radius: 7px; background: none; color: var(--t2); cursor: pointer; }
+    /* Compact one-line header: ✦ Say this · 10:42 · Opus 5.5 · Medium  ×  (F25). */
+    .label { display: flex; flex-wrap: nowrap; align-items: center; gap: 5px; min-height: 22px; margin: 0 0 2px;
+      color: var(--t2); font-size: 12px; font-weight: 500; line-height: 1.2; }
+    .label svg { width: 12px; height: 12px; color: var(--g); }
+    .label > span { flex: none; white-space: nowrap; }
+    .label time { flex: 1 1 auto; min-width: 0; color: var(--t3); font-size: 11px; font-weight: 400;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .x { display: grid; place-items: center; width: 22px; height: 22px; flex: none; margin: 0 -6px 0 0; padding: 0;
+      border: 0; border-radius: 6px; background: none; color: var(--t3); cursor: pointer; }
     .x:hover { background: var(--s3); color: var(--t1); }
-    .x svg { width: 15px; height: 15px; color: currentColor; }
-    .askgroup { display: grid; gap: 8px; scroll-margin-top: 48px; padding: 8px 0; border-radius: 16px; background: #232428; }
+    .x svg { width: 13px; height: 13px; color: currentColor; }
+    .askgroup { display: grid; gap: 6px; scroll-margin-top: 40px; padding: 6px 0; border-radius: 16px; background: #232428; }
     .askgroup .response::before { display: none; }
     .q.ask { font-style: normal; color: var(--t1); font-weight: 500; font-size: 13.5px; }
-    .q { margin: 0 0 6px; color: var(--t2); font-size: 12.5px; font-style: italic; }
+    .q { margin: 0 0 4px; color: var(--t2); font-size: 12.5px; font-style: italic; }
     .text { margin: 0; color: var(--t1); font-size: 15px; line-height: 1.55; overflow-wrap: anywhere; }
     .text.muted { color: var(--t2); font-size: 13.5px; }
     /* Markdown in answers (ui/markdown.js supplies the layout; these are the widget's colours). */
@@ -252,21 +254,21 @@
     .note b { color: var(--t1); font-weight: 500; }
     .error { display: flex; align-items: flex-start; gap: 8px; margin: 2px 0 8px; color: var(--danger); font-size: 13.5px; }
     .error svg { width: 18px; height: 18px; margin-top: 1px; }
-    .thinking { margin: 0 0 10px; color: var(--t2); font-size: 13px; }
-    .skeleton { display: grid; gap: 8px; margin: 0 0 12px; }
+    .thinking { margin: 0 0 8px; color: var(--t2); font-size: 13px; }
+    .skeleton { display: grid; gap: 8px; margin: 0 0 10px; }
     .skeleton i { display: block; height: 12px; border-radius: 5px;
       background: linear-gradient(90deg, #2e3035 0%, #3a3d43 50%, #2e3035 100%); background-size: 200% 100%;
       animation: shimmer 1.2s linear infinite; }
     .skeleton i:nth-child(2) { width: 88%; }
     .skeleton i:nth-child(3) { width: 62%; }
     @keyframes shimmer { to { background-position: -200% 0; } }
-    .foot { display: flex; align-items: stretch; margin: 10px -6px 0; border-top: 1px solid var(--b1); }
-    .foot button { flex: 1; display: flex; align-items: center; justify-content: center; gap: 8px; height: 38px;
-      border: 0; background: none; color: var(--t1); font-size: 13.5px; cursor: pointer; border-radius: 8px; }
+    .foot { display: flex; align-items: stretch; margin: 6px -4px 0; border-top: 1px solid var(--b1); }
+    .foot button { flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; height: 32px;
+      border: 0; background: none; color: var(--t1); font-size: 13px; cursor: pointer; border-radius: 8px; }
     .foot button:hover:not(:disabled) { background: rgba(255,255,255,.05); }
     .foot button:disabled { color: var(--t3); cursor: default; }
-    .foot button svg { width: 17px; height: 17px; color: var(--t2); }
-    .foot .vr { width: 1px; margin: 10px 0; background: var(--b2); flex: none; }
+    .foot button svg { width: 15px; height: 15px; color: var(--t2); }
+    .foot .vr { width: 1px; margin: 8px 0; background: var(--b2); flex: none; }
 
     /* ---- expanded answer: the rest of the tab steps aside ---- */
     .wrap.expanded .bar, .wrap.expanded .card:not(.selected) { display: none; }
@@ -296,6 +298,8 @@
     image: '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="m20.5 16-4.8-4.8L6 19.5"/>',
     screen: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
     camera: '<path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.8l1.4-2h4.6l1.4 2h1.8A2.5 2.5 0 0 1 20 8.5v8a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/><circle cx="12" cy="12.5" r="3.3"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>',
   };
 
   const el = (tag, cls, text) => {
@@ -342,8 +346,9 @@
   let attachNote = '';
   const attachMounts = new Set(); // { host, update }
 
-  // Screenshot button (F20): in the panel header, where Open transcript used to be (that moved into
-  // the More menu). It reuses the original panel screenshot capture: the bundled background's
+  // Screenshot (F20): an item in the Ask box's + menu since 2026-12-22 (F25; it was a header button).
+  // mountShot still fills any [data-meetmemo-shot] placeholder, but the bundle no longer renders one.
+  // It reuses the original panel screenshot capture: the bundled background's
   // "MeetMemo.get-current-tab-screenshot" (background.js iK: checks the optional <all_urls>
   // permission, opens Options > Permissions when it is missing, then captureVisibleTab). The
   // picture is attached to "Ask me anything" like any other picture (toImage). It is never sent by
@@ -596,6 +601,31 @@
     menu.style.top = `${Math.round(y - origin.top)}px`;
   }
 
+  // The Ask box's + menu opens upward (the box is at the bottom of the panel): right-aligned to its
+  // trigger, kept inside the panel body (.mm-main), scrolling inside when the window is short. Same
+  // correction as placeMenu for the draggable widget's transform.
+  function placeUp(menu, trigger, host) {
+    Object.assign(menu.style, { left: '0px', top: '0px', maxHeight: '', overflowY: '' });
+    if (!trigger?.getBoundingClientRect) return;
+    const origin = menu.getBoundingClientRect(); // where (0, 0) really is
+    const box = (host?.closest?.('.mm-main') || host?.closest?.('.mm-widget') || host || document.documentElement).getBoundingClientRect();
+    const left = Math.max(0, box.left) + EDGE;
+    const right = Math.min(innerWidth, box.right) - EDGE;
+    const top = Math.max(0, box.top) + EDGE;
+    const t = trigger.getBoundingClientRect();
+    const room = t.top - 6 - top;
+    let r = menu.getBoundingClientRect();
+    if (r.height > room) {
+      menu.style.maxHeight = `${Math.max(120, Math.floor(room))}px`;
+      menu.style.overflowY = 'auto';
+      r = menu.getBoundingClientRect();
+    }
+    const x = Math.max(left, Math.min(t.right - r.width, right - r.width));
+    const y = Math.max(top, t.top - 6 - r.height);
+    menu.style.left = `${Math.round(x - origin.left)}px`;
+    menu.style.top = `${Math.round(y - origin.top)}px`;
+  }
+
   // A small drop-down anchored to a trigger button; closes on Escape or any click outside.
   function dropdown(trigger, menu, onOpen) {
     const wrap = el('div', 'menuwrap');
@@ -670,57 +700,10 @@
     behBtn.append(svg(ICONS.sliders, 1.8));
     behBtn.addEventListener('click', () => self.MEETMEMO_LINKS?.openPage('behaviour'));
 
-    // model picker: "✳ Haiku 5.5 ▾" opens a menu of models and effort
-    const pick = button('chip pick');
-    const spark = el('span', 'spark', '✳');
-    spark.setAttribute('aria-hidden', 'true');
-    const pickName = el('b');
-    pick.append(spark, pickName, chev());
-    const menu = el('div');
-    menu.setAttribute('role', 'menu');
-    menu.setAttribute('aria-label', 'Claude model and effort');
-    const modelOpts = MODELS.map((m) => {
-      const b = button('opt');
-      b.setAttribute('role', 'menuitemradio');
-      b.dataset.model = m.id;
-      const tick = el('span', 'tick', '✓');
-      tick.setAttribute('aria-hidden', 'true');
-      b.append(el('b', '', m.name), tick, el('small', '', m.hint));
-      b.addEventListener('click', () => saveChoice({ model: m.id }));
-      return b;
-    });
-    const seg = el('div', 'seg');
-    seg.setAttribute('role', 'radiogroup');
-    seg.setAttribute('aria-label', 'Effort');
-    const effortOpts = EFFORTS.map((e) => {
-      const b = button('', undefined);
-      b.textContent = e.name;
-      b.setAttribute('role', 'radio');
-      b.dataset.effort = e.id;
-      b.addEventListener('click', () => saveChoice({ effort: e.id }));
-      seg.append(b);
-      return b;
-    });
-    menu.append(
-      el('h3', '', 'Model'), ...modelOpts, el('div', 'sep'),
-      el('h3', '', 'Effort'), seg,
-      el('p', '', 'Higher effort thinks longer before answering: slower, often more accurate. Also used for live answers and Ask Meet Memo.'),
-    );
-    const picker = dropdown(pick, menu,
-      () => (modelOpts.find((b) => b.dataset.model === choice.model) || modelOpts[0]).focus());
-
-    // Auto: Claude answers questions as they are asked (the switch is sync/claude-dock.js's).
-    const auto = el('span', 'auto');
-    auto.title = 'Cards: Claude keeps track of what the client said and what is still open (Cards tab). This switch turns it on or off for this meeting.';
-    const toggleHost = el('span');
-    toggleHost.setAttribute('data-compact', '');
-    auto.append(toggleHost, el('span', '', 'Cards'));
-
-    // The AI behaviour chip ("My instructions") and the model picker are one fixed group.
+    // The model and effort picker is in the Ask box's + menu (mountAttach), and the Cards switch is
+    // in Settings (F25), so this row keeps only what is about the meeting's context.
     scope.wrap.classList.add('scopewrap');
-    const tools = el('span', 'tools');
-    tools.append(behBtn, picker.wrap);
-    bar.append(scope.wrap, el('span', 'divider'), docsBtn, tools, auto);
+    bar.append(scope.wrap, el('span', 'divider'), docsBtn, behBtn);
 
     // ---- actions, with the answer under the selected one ----
     const cards = el('div', 'cards');
@@ -748,7 +731,7 @@
     const response = el('div', 'response');
     response.setAttribute('aria-live', 'polite');
     const label = el('p', 'label');
-    const labelText = el('span', '', "Claude's Response");
+    const labelText = el('span', '', 'Answer');
     const labelTime = el('time');
     const closeBtn = button('x', 'Close this answer');
     closeBtn.append(svg(ICONS.close, 2.2));
@@ -813,8 +796,6 @@
     cards.prepend(askGroup);
     wrap.append(bar, cards);
     root.append(wrap);
-    // Mounted once connected: claude-dock drops hosts that are not in the document.
-    if (!self.MEETMEMO_CLAUDE_DOCK?.mountToggle(toggleHost)) auto.hidden = true;
 
     let revealAt = 0;
     function doReveal() {
@@ -844,10 +825,6 @@
       screenItem.setAttribute('aria-checked', String(screenOn));
       screenHint.textContent = screenText();
       scopeBtn.classList.toggle('watching', screenOn);
-      pickName.textContent = modelName(choice.model);
-      pick.title = `Claude model: ${modelName(choice.model)} · ${effortName(choice.effort)} effort. Click to change.`;
-      for (const b of modelOpts) b.setAttribute('aria-checked', String(b.dataset.model === choice.model));
-      for (const b of effortOpts) b.setAttribute('aria-checked', String(b.dataset.effort === choice.effort));
 
       const open = !!current;
       if (!open) expanded = false;
@@ -886,7 +863,7 @@
       const err = current.error;
       const loading = !!current.loading;
       response.classList.toggle('failed', !!err);
-      labelText.textContent = err ? 'Claude couldn’t answer' : `Claude's Response · ${byId[current.action].result}`;
+      labelText.textContent = err ? 'Claude couldn’t answer' : byId[current.action].result;
       thinking.textContent = current.action === 'ask' ? 'Claude is reading the transcript…' : 'Claude is reading the conversation…';
       // Which model and effort produced this result, so answers can be compared.
       const usedModel = current.data?.model || current.model;
@@ -993,12 +970,36 @@
     button { font: inherit; color: inherit; margin: 0; pointer-events: auto; }
     button:focus-visible { outline: 2px solid var(--mm-green, #66dd95); outline-offset: 1px; }
     svg { display: block; }
-    .add { position: absolute; top: 6px; right: 86px; display: grid; place-items: center; width: 36px; height: 36px; padding: 0;
-      border: 0; border-radius: 10px; background: transparent; color: var(--mm-text-2, #c4c7cc); cursor: pointer; }
-    .add:hover { background: var(--mm-surface-3, #34363c); color: var(--mm-text, #f2f3f5); }
-    .add svg { width: 18px; height: 18px; }
+    /* The + button, left of Send (F25). */
+    .add { position: absolute; top: 4px; right: 44px; display: grid; place-items: center; width: 36px; height: 36px; padding: 0;
+      border: 0; border-radius: 10px; background: transparent; color: var(--mm-text-2, #c4c7cc); cursor: pointer; transition: background .12s, color .12s; }
+    .add:hover, .add[aria-expanded="true"] { background: var(--mm-surface-3, #34363c); color: var(--mm-text, #f2f3f5); }
+    .add svg { width: 20px; height: 20px; transition: transform .14s; }
+    .add[aria-expanded="true"] svg { transform: rotate(45deg); }
     .add .n { position: absolute; top: 3px; right: 3px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 7px;
       background: var(--mm-green, #66dd95); color: #0e2a19; font-size: 10px; font-weight: 700; line-height: 14px; text-align: center; }
+    /* The + menu: opens upward from the button, kept inside the panel by placeUp(). */
+    .pmenu { position: fixed; z-index: 2147483000; top: 0; left: 0; width: 248px; padding: 6px; pointer-events: auto;
+      background: #2a2c31; border: 1px solid var(--mm-border-strong, #45484e); border-radius: 12px; box-shadow: 0 14px 32px rgba(0,0,0,.55); }
+    .pmenu h3 { margin: 2px 8px 2px; color: var(--mm-text-3, #8f939a); font-size: 11px; font-weight: 500; }
+    .pmenu .opt { display: flex; align-items: center; justify-content: space-between; width: 100%; height: 30px; padding: 0 8px;
+      border: 0; border-radius: 7px; background: transparent; color: var(--mm-text, #f2f3f5); font-size: 13px; text-align: left; cursor: pointer; }
+    .pmenu .opt:hover, .pmenu .opt:focus-visible { background: var(--mm-surface-3, #34363c); }
+    .pmenu .tick { color: var(--mm-green, #66dd95); visibility: hidden; }
+    .pmenu .opt[aria-checked="true"] .tick { visibility: visible; }
+    .pmenu .seg { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; margin: 2px 4px 4px; padding: 2px;
+      background: #1d1e21; border-radius: 8px; }
+    .pmenu .seg button { height: 26px; padding: 0 2px; border: 0; border-radius: 6px; background: transparent;
+      color: var(--mm-text-2, #c4c7cc); font-size: 11.5px; white-space: nowrap; cursor: pointer; }
+    .pmenu .seg button[aria-checked="true"] { background: var(--mm-surface-3, #34363c); color: var(--mm-text, #f2f3f5); }
+    .pmenu .sep { height: 1px; margin: 5px 2px; background: var(--mm-border, #34363b); }
+    .pmenu .act { display: flex; align-items: center; gap: 10px; width: 100%; height: 32px; padding: 0 8px;
+      border: 0; border-radius: 7px; background: transparent; color: var(--mm-text, #f2f3f5); font-size: 13px; text-align: left; cursor: pointer; }
+    .pmenu .act:hover:not(:disabled), .pmenu .act:focus-visible { background: var(--mm-surface-3, #34363c); }
+    .pmenu .act:disabled { color: var(--mm-text-3, #8f939a); cursor: default; }
+    .pmenu .act svg { width: 16px; height: 16px; color: var(--mm-text-2, #c4c7cc); }
+    .pmenu .act .k { margin-inline-start: auto; color: var(--mm-text-3, #8f939a); font-size: 11.5px; }
+    @media (prefers-reduced-motion: reduce) { .add svg { transition: none; } }
     .tray { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); display: flex; align-items: center; gap: 6px;
       padding: 6px; border: 1px solid var(--mm-border-strong, #45484e); border-radius: 12px; background: var(--mm-surface-2, #2c2e33);
       pointer-events: auto; box-shadow: 0 6px 18px rgba(0,0,0,.35); }
@@ -1086,10 +1087,83 @@
     input.multiple = true;
     input.hidden = true;
     input.addEventListener('change', () => { addFiles(input.files); input.value = ''; });
-    const add = button('add', 'Attach pictures to your question (or paste one)');
+    // The + button and its menu (F25): the Claude tab's model and effort (aiModel / aiEffort, the
+    // same choice Settings shows), then Attach pictures, Screenshot and Voice input. Model and
+    // effort clicks keep the menu open (pick both); the actions close it first.
+    const add = button('add', 'Model, pictures, screenshot and voice');
+    add.setAttribute('aria-haspopup', 'menu');
+    add.setAttribute('aria-expanded', 'false');
     const count = el('span', 'n');
-    add.append(svg(ICONS.image, 1.8), count);
-    add.addEventListener('click', () => input.click());
+    add.append(svg(ICONS.plus, 2.2), count);
+    const menu = el('div', 'pmenu');
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('aria-label', 'Ask options');
+    menu.hidden = true;
+    const modelOpts = MODELS.map((m) => {
+      const b = button('opt');
+      b.setAttribute('role', 'menuitemradio');
+      b.dataset.model = m.id;
+      const tick = el('span', 'tick', '✓');
+      tick.setAttribute('aria-hidden', 'true');
+      b.append(el('span', '', m.name), tick);
+      b.addEventListener('click', () => saveChoice({ model: m.id }));
+      return b;
+    });
+    const seg = el('div', 'seg');
+    seg.setAttribute('role', 'radiogroup');
+    seg.setAttribute('aria-label', 'Effort');
+    const effortOpts = EFFORTS.map((e) => {
+      const b = button('');
+      b.textContent = e.name;
+      b.setAttribute('role', 'radio');
+      b.dataset.effort = e.id;
+      b.addEventListener('click', () => saveChoice({ effort: e.id }));
+      seg.append(b);
+      return b;
+    });
+    // The bundle's mic button (mmMic) sits beside this host; it is null when the browser has no
+    // speech recognition. The menu clicks it, so dictation keeps its own logic and notes.
+    const micButton = () => host.parentElement?.querySelector('.mm-mic') || null;
+    const act = (icon, onClick) => {
+      const b = button('act');
+      b.setAttribute('role', 'menuitem');
+      const t = el('span');
+      b.append(svg(icon, 1.8), t);
+      b.addEventListener('click', () => { setOpen(false); onClick(); });
+      return { b, t };
+    };
+    const pics = act(ICONS.image, () => input.click());
+    const shot = act(ICONS.camera, () => takeShot());
+    const voice = act(ICONS.mic, () => micButton()?.click());
+    shot.b.title = 'Screenshot the shared screen into your question (sent only when you press Send)';
+    menu.append(el('h3', '', 'Model'), ...modelOpts, el('h3', '', 'Effort'), seg, el('div', 'sep'), pics.b, shot.b, voice.b);
+
+    const onDown = (e) => {
+      const path = e.composedPath();
+      if (!path.includes(menu) && !path.includes(add)) setOpen(false);
+    };
+    const follow = () => { if (!add.isConnected) setOpen(false); else if (!menu.hidden) placeUp(menu, add, host); };
+    function setOpen(open) {
+      if (open === !menu.hidden) return;
+      menu.hidden = !open;
+      add.setAttribute('aria-expanded', String(open));
+      if (open) {
+        update();
+        placeUp(menu, add, host);
+        document.addEventListener('pointerdown', onDown, true);
+        addEventListener('resize', follow);
+        document.addEventListener('scroll', follow, true);
+        (modelOpts.find((b) => b.dataset.model === choice.model) || modelOpts[0]).focus({ preventScroll: true });
+      } else {
+        document.removeEventListener('pointerdown', onDown, true);
+        removeEventListener('resize', follow);
+        document.removeEventListener('scroll', follow, true);
+      }
+    }
+    add.addEventListener('click', () => setOpen(menu.hidden));
+    root.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !menu.hidden) { e.stopPropagation(); setOpen(false); add.focus(); }
+    });
     const tray = el('div', 'tray');
     tray.setAttribute('aria-label', 'Attached pictures');
     const thumbs = el('div');
@@ -1108,11 +1182,22 @@
       }
     });
     tray.append(thumbs, note, go);
-    root.append(style, input, add, tray);
-    const update = () => {
+    root.append(style, input, add, menu, tray);
+    function update() {
       count.hidden = !pending.length;
       count.textContent = String(pending.length);
-      add.disabled = pending.length >= MAX_IMAGES;
+      const label = `${modelName(choice.model)} · ${effortName(choice.effort)} effort. Model, pictures, screenshot and voice`;
+      add.title = label;
+      add.setAttribute('aria-label', label);
+      for (const b of modelOpts) b.setAttribute('aria-checked', String(b.dataset.model === choice.model));
+      for (const b of effortOpts) b.setAttribute('aria-checked', String(b.dataset.effort === choice.effort));
+      pics.b.disabled = pending.length >= MAX_IMAGES;
+      pics.t.textContent = pending.length ? `Attach pictures (${pending.length}/${MAX_IMAGES})` : 'Attach pictures';
+      shot.b.disabled = shotBusy;
+      shot.t.textContent = 'Screenshot shared screen';
+      const mic = micButton();
+      voice.b.disabled = !mic;
+      voice.t.textContent = !mic ? 'Voice input (not in this browser)' : mic.classList.contains('is-on') ? 'Stop voice input' : 'Voice input';
       tray.hidden = !pending.length && !attachNote;
       go.hidden = !pending.length;
       go.disabled = !!busy;
@@ -1128,7 +1213,7 @@
         t.append(img, x);
         return t;
       }));
-    };
+    }
     attachMounts.add({ host, update });
     update();
   }

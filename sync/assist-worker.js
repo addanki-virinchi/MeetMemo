@@ -15,7 +15,7 @@
   // (Settings or the picker in the Claude tab, saved as meetmemo_prefs aiModel / aiEffort). The
   // Cards tab has its own choice (cardsModel / cardsEffort, sync/cards-worker.js).
   const MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'];
-  const EFFORTS = ['low', 'medium', 'high'];
+  const EFFORTS = ['low', 'medium', 'high', 'xhigh'];
   const DEFAULT_MODEL = 'claude-opus-5-5';
   const DEFAULT_EFFORT = 'medium';
   const choiceOf = (prefs) => ({

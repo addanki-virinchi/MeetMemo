@@ -65,11 +65,11 @@ export const config = {
     livePerWindow: Number(process.env.AI_LIVE_RATE_LIMIT_PER_10MIN || 60),
     // The Claude tab's on-demand actions (Immediate AI) when the request names no model / effort.
     assistModel: process.env.AI_ASSIST_MODEL?.trim() || 'claude-opus-5-5',
-    assistEffort: ['low', 'medium', 'high'].includes(process.env.AI_ASSIST_EFFORT?.trim()) ? process.env.AI_ASSIST_EFFORT.trim() : 'medium',
+    assistEffort: ['low', 'medium', 'high', 'xhigh'].includes(process.env.AI_ASSIST_EFFORT?.trim()) ? process.env.AI_ASSIST_EFFORT.trim() : 'medium',
     // Version 3 Cards tab (Background AI): both passes run on this model at this effort unless the
     // request names one (the extension sends the user's Cards choice from Settings).
     cardsModel: process.env.AI_CARDS_MODEL?.trim() || 'claude-haiku-5-5',
-    cardsEffort: ['low', 'medium', 'high'].includes(process.env.AI_CARDS_EFFORT?.trim()) ? process.env.AI_CARDS_EFFORT.trim() : 'high',
+    cardsEffort: ['low', 'medium', 'high', 'xhigh'].includes(process.env.AI_CARDS_EFFORT?.trim()) ? process.env.AI_CARDS_EFFORT.trim() : 'high',
     // Customer-screen reading (F18): one vision call per changed frame, at low effort.
     screenModel: process.env.AI_SCREEN_MODEL?.trim() || 'claude-haiku-5-5',
     screenPerWindow: Number(process.env.AI_SCREEN_RATE_LIMIT_PER_10MIN || 240),

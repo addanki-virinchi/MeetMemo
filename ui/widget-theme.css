@@ -11,9 +11,10 @@
  * #MeetMemo-content-div simply come after content.css's own MeetMemo-theme tokens.
  *
  * The heights below must agree with mmBodyH() in content.js:
- *   widget = min(540px, 100vh - 24px) = header 48 + tabs 48 + body
- * There is no bottom toolbar: Open transcript, the talk-ratio meter and Pause/Resume sit in the
- * header (.mm-header-tools), so they stay reachable even when the widget is collapsed.
+ *   widget = min(540px, 100vh - 24px) = header 40 + tabs 40 + body
+ * Compact panel (2026-12-22, F25): the header shows only the "M M" mark, the More menu and the
+ * collapse arrow. Pause/Resume and Privacy are More-menu items; a paused transcript still shows an
+ * orange "Paused" pill in the header (.mm-header-tools). There is no bottom toolbar.
  */
 
 @layer properties, MeetMemo-theme, MeetMemo-base, MeetMemo-components, MeetMemo-utilities;
@@ -46,8 +47,8 @@
   --mm-radius: 12px;
   --mm-radius-sm: 10px;
   --mm-widget-h: min(540px, calc(100vh - 24px));
-  --mm-header-h: 48px;
-  --mm-tabs-h: 48px;
+  --mm-header-h: 40px;
+  --mm-tabs-h: 40px;
 
   /* ---- re-point the bundle's own tokens at the MeetMemo palette ---- */
   --color-brand: var(--mm-green-deep);
@@ -98,7 +99,7 @@
 .mm-header {
   height: var(--mm-header-h) !important;
   box-sizing: border-box !important;
-  padding: 0 8px 0 14px !important;
+  padding: 0 6px 0 12px !important;
   justify-content: center !important;
   background: var(--mm-header) !important;
   border-bottom: 1px solid var(--mm-border) !important;
@@ -109,7 +110,7 @@
 .mm-header:active { cursor: grabbing !important; }
 .mm-grip {
   position: absolute !important;
-  top: 4px !important;
+  top: 3px !important;
   left: 50% !important;
   width: 30px !important;
   height: 8px !important;
@@ -119,10 +120,12 @@
   pointer-events: none !important;
 }
 .mm-brand-row { width: 100% !important; min-width: 0 !important; }
-/* The brand gives way (ellipsis) before any header control is pushed out of the narrow widget. */
-.mm-brand { display: inline-flex !important; align-items: center !important; gap: 7px !important; flex: 0 1 auto !important; min-width: 0 !important; }
+/* The brand is the "M M" mark only (no word), so the header controls always fit. */
+.mm-brand { display: inline-flex !important; align-items: center !important; flex: none !important; min-width: 0 !important; }
 .mm-brand-mark { display: block !important; flex: none !important; }
-.mm-brand-name { font: 700 16px/1 var(--mm-font) !important; letter-spacing: -0.01em !important; color: var(--mm-text) !important; white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; min-width: 0 !important; }
+/* The privacy popover is opened from the More menu; its old shield button stays only as the
+   popover's invisible anchor (it keeps a layout box so the popover is placed under the header). */
+.mm-header-actions .mm-privacy-anchor { visibility: hidden !important; width: 0 !important; height: 30px !important; overflow: hidden !important; }
 .mm-header-actions { gap: 2px !important; flex: none !important; width: auto !important; margin-left: auto !important; align-items: center !important; }
 .mm-header-actions button:not(.mm-more-menu *) {
   width: 30px !important;
@@ -160,11 +163,11 @@
 }
 
 /* ---------------- tabs: Transcript | Claude | Cards ---------------- */
-.mm-tabs-wrap { height: var(--mm-tabs-h) !important; box-sizing: border-box !important; padding: 6px 10px !important; flex: none !important; }
+.mm-tabs-wrap { height: var(--mm-tabs-h) !important; box-sizing: border-box !important; padding: 4px 10px !important; flex: none !important; }
 .mm-tabs {
   display: flex !important;
   gap: 4px !important;
-  height: 36px !important;
+  height: 32px !important;
   box-sizing: border-box !important;
   padding: 3px !important;
   background: var(--mm-surface) !important;
@@ -205,10 +208,12 @@
 /* ---------------- Cards tab (sync/cards-dock.js fills it) ---------------- */
 .mm-cards-host { display: block !important; box-sizing: border-box !important; padding: 4px 12px 12px !important; background: var(--mm-bg) !important; }
 
-/* ---------------- header tools: Open transcript · talk ratio · Pause/Resume ----------------
-   These used to fill a separate toolbar box under the transcript; they now sit in the header,
-   left of the privacy shield, so the transcript gets the whole body. */
-.mm-header-tools { display: flex !important; align-items: center !important; gap: 2px !important; margin-right: 4px !important; flex: none !important; }
+/* ---------------- header tools: talk ratio (vendor flag, usually off) · Paused ----------------
+   Pause transcription is a More-menu item (F25); the header's Pause tool shows only while the
+   transcript is paused, as the orange Resume button + "Paused", so a stopped transcript is never
+   silent (invariant 11). The Screenshot button moved into the Ask box's + menu. */
+.mm-header-tools { display: flex !important; align-items: center !important; gap: 2px !important; margin-right: 2px !important; flex: none !important; }
+.mm-header-tools .mm-tool[data-label="Pause"] { display: none !important; }
 .mm-header-tools .rounded-\[50\%\] {
   margin: 0 !important;
   width: 28px !important;
@@ -264,7 +269,6 @@
 .mm-jump-live:focus-visible { outline: 2px solid var(--mm-green) !important; outline-offset: 2px !important; }
 
 /* Nothing in the narrower panel is clipped: long labels wrap instead of running out of view. */
-.mm-widget .mm-private { flex-wrap: wrap !important; text-align: center !important; padding-inline: 10px !important; }
 .mm-widget .mm-tab-label { overflow: visible !important; text-overflow: clip !important; }
 
 /* ---------------- Claude tab ---------------- */
@@ -275,7 +279,7 @@
   overflow-y: auto !important;
   overflow-x: hidden !important;
   overscroll-behavior: contain !important;
-  padding: 0 8px 8px 14px !important;
+  padding: 0 6px 6px 10px !important;
   scrollbar-gutter: stable !important;
   scrollbar-width: thin !important;
   scrollbar-color: #4a4d53 transparent !important;
@@ -284,15 +288,15 @@
 .mm-prev-meeting { margin-top: 10px !important; }
 .mm-chat { padding: 12px 0 4px !important; }
 .mm-chat-loading { display: flex !important; justify-content: center !important; padding: 14px 0 !important; }
-.mm-composer { padding: 8px 14px 2px !important; background: var(--mm-bg) !important; }
+.mm-composer { padding: 6px 10px 8px !important; background: var(--mm-bg) !important; }
 .mm-composer .mb-1\.5 { margin-bottom: 0 !important; }
 textarea.mm-input {
   display: block !important;
   box-sizing: border-box !important;
   width: 100% !important;
-  height: 48px !important;
-  min-height: 48px !important;
-  padding: 13px 56px 13px 16px !important;
+  height: 44px !important;
+  min-height: 44px !important;
+  padding: 11px 56px 11px 14px !important;
   border: 1px solid var(--mm-border-strong) !important;
   border-radius: 14px !important;
   background: var(--mm-surface-2) !important;
@@ -304,8 +308,8 @@ textarea.mm-input {
 textarea.mm-input::placeholder { color: var(--mm-text-3) !important; }
 textarea.mm-input:focus-visible { border-color: var(--mm-green-line) !important; --tw-ring-shadow: 0 0 #0000 !important; outline: none !important; }
 .mm-composer .mm-send {
-  top: 6px !important;
-  right: 6px !important;
+  top: 4px !important;
+  right: 4px !important;
   bottom: auto !important;
   width: 36px !important;
   height: 36px !important;
@@ -318,17 +322,24 @@ textarea.mm-input:focus-visible { border-color: var(--mm-green-line) !important;
 }
 .mm-composer .mm-send.is-ready { opacity: 1 !important; }
 .mm-composer .mm-send.is-ready:hover { background: #7fe7a8 !important; }
-.mm-composer .top-2.right-2 { top: 10px !important; right: 128px !important; }
+/* The bundle's "Chat options" (Previous / Next / New chat of the vendor's chat threads) stays
+   hidden: questions are answered by sync/assist-dock.js, so those threads never get a message and
+   every item was disabled. Hiding it leaves one "+" beside the input (F25). */
+.mm-composer .top-2.right-2 { display: none !important; }
 
-/* Voice input: mic button left of Send, plus a status/error line above the input.
-   Attach pictures (sync/assist-dock.js mounts into .mm-attach-host): a button left of the mic and a
-   preview strip just above the input; the host covers the input box and lets clicks through. */
-.mm-composer textarea.mm-input { padding-right: 132px !important; }
+/* The Ask box (F25): [ input | + | Send ]. The + menu (sync/assist-dock.js, mounted into
+   .mm-attach-host) holds the Claude-tab model and effort, Attach pictures, Screenshot and Voice
+   input; the host covers the input box and lets clicks through, and the attached-picture strip sits
+   just above the input. The bundle's mic button (mmMic) is driven from that menu and shows only
+   while it is listening, left of the +, so it can be stopped. */
+.mm-composer textarea.mm-input { padding-right: 88px !important; }
+.mm-composer:has(.mm-mic.is-on) textarea.mm-input { padding-right: 128px !important; }
 .mm-composer .mm-attach-host { position: absolute !important; inset: 0 !important; display: block !important; pointer-events: none !important; z-index: 1 !important; }
+.mm-composer .mm-mic:not(.is-on) { display: none !important; }
 .mm-composer .mm-mic {
   position: absolute !important;
-  top: 6px !important;
-  right: 46px !important;
+  top: 4px !important;
+  right: 84px !important;
   z-index: 1 !important;
   display: grid !important;
   place-items: center !important;
@@ -371,7 +382,6 @@ textarea.mm-input:focus-visible { border-color: var(--mm-green-line) !important;
 }
 .mm-composer .mm-mic-note.is-error { color: var(--mm-danger) !important; border-color: rgba(255, 138, 122, 0.45) !important; }
 @media (prefers-reduced-motion: reduce) { .mm-composer .mm-mic.is-on { animation: none !important; } }
-.mm-private { margin: 4px 0 0 !important; color: var(--mm-text-3) !important; font-size: 12px !important; line-height: 15px !important; }
 
 } /* @layer MeetMemo-theme */
 
