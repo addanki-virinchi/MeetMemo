@@ -5,7 +5,6 @@
 // its scrolling area. React never touches the inside of that element, so this script mounts its
 // own UI there in a shadow root and re-mounts whenever React re-creates it:
 //
-//   controls row             This Meeting ▾ · Using N documents · AI behaviour
 //   Answer Client            answers the other side's latest question
 //   Next Best Question       the best next question (prepared questions first, never a repeat)
 //   Close the Conversation   a natural line that moves the call toward a next step
@@ -16,13 +15,15 @@
 // action unfolds it again. Requests go to the service worker
 // (sync/assist-worker.js) over the "meetmemo-assist" port with this tab's newest caption lines;
 // the worker adds the account's token, and the backend adds the uploaded context documents.
-// The Cards switch is no longer in this row (F25): Cards are on by default, switched off for every
-// meeting in Settings, and the Cards tab offers the per-meeting switch while Cards are off there.
+// There is no controls row (F26): "This meeting" (All live answers, the documents, AI behaviour and
+// Read the shared screen) is a section of the panel's ⋯ menu, from MEETMEMO_ASSIST.menuItems().
+// Cards are switched off in Settings, or per meeting in the Cards tab (F25).
 //
 // "Ask me anything" (the bundled panel's input, content.js) calls self.MEETMEMO_ASSIST.ask():
 // the question is answered here, above the actions, instead of opening another page. Every
 // answer has a close (X) button that returns the tab to the actions. The + button beside that
-// input (mountAttach, F25) holds the model and effort, Attach pictures, Screenshot and Voice input.
+// input (mountAttach, F25) holds the model and effort, Attach pictures and Voice input. The
+// Screenshot button is in the panel header, left of the ⋯ menu (F26).
 (() => {
   const PORT_NAME = 'meetmemo-assist';
   const HOST_SEL = '[data-meetmemo-assist]';
@@ -63,12 +64,12 @@
     { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5' },
     { id: 'claude-opus-5-5', name: 'Opus 5.5' },
   ];
-  // xhigh = "Extra high" (Claude API effort level above high; all three models accept it).
+  // xhigh, shown as "Xhigh" (Claude API effort level above high; all three models accept it).
   const EFFORTS = [
     { id: 'low', name: 'Low' },
     { id: 'medium', name: 'Medium' },
     { id: 'high', name: 'High' },
-    { id: 'xhigh', name: 'Extra high' },
+    { id: 'xhigh', name: 'Xhigh' },
   ];
   const DEFAULT_MODEL = 'claude-opus-5-5';
   const DEFAULT_EFFORT = 'medium';
@@ -115,48 +116,8 @@
     button:focus-visible { outline: 2px solid var(--g); outline-offset: 2px; }
     svg { display: block; flex: none; }
 
-    /* ---- controls row (stays visible while the area scrolls) ---- */
-    /* One compact row that never wraps: This Meeting ▾ · documents · AI behaviour. The model picker
-       moved into the Ask box's + menu and the Cards switch into Settings (F25). Only the meeting
-       label and the documents chip give up width. */
-    :host { container-type: inline-size; }
-    .bar { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: nowrap; align-items: center; gap: 6px;
-      min-height: 36px; margin: 0 -2px; padding: 4px 2px; background: var(--bg); }
-    .menuwrap { position: relative; display: flex; min-width: 0; }
-    .scopewrap { flex: 0 1 auto; }
-    .scope { display: flex; align-items: center; gap: 4px; min-width: 0; height: 28px; padding: 0 6px; border: 0; border-radius: 8px;
-      background: none; color: var(--t1); font-weight: 600; font-size: 13.5px; white-space: nowrap; cursor: pointer; }
-    .scope span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-    .scope:hover { background: var(--s2); }
-    .scope .chev { color: var(--t2); }
-    .scope.watching::after { content: ''; width: 6px; height: 6px; margin-left: 2px; border-radius: 50%; background: var(--g); flex: none; }
-    .divider { width: 1px; height: 18px; background: var(--b2); flex: none; margin: 0; }
-    .chip { display: flex; align-items: center; gap: 6px; min-width: 0; height: 28px; padding: 0 9px;
-      border: 1px solid var(--b2); border-radius: 9px; background: var(--s2); color: var(--t1);
-      font-size: 12px; white-space: nowrap; cursor: pointer; transition: background .12s, border-color .12s; }
-    .chip:hover { background: var(--s3); }
-    .chip span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-    .chip svg { width: 14px; height: 14px; color: var(--t2); }
-    .docs { flex: 0 1 auto; min-width: 30px; }
-    @container (max-width: 260px) { .docs { padding: 0 7px; } .docs span { display: none; } }
-    /* AI behaviour instructions: icon-only chip, green while the user's instructions are on. */
-    .beh { flex: none; justify-content: center; width: 28px; padding: 0; }
-    .beh.on { border-color: var(--g); background: color-mix(in srgb, var(--g) 12%, var(--s2)); }
-    .beh.on svg { color: var(--g); }
-    .chev { width: 12px; height: 12px; color: var(--t3); transition: transform .12s; }
-    [aria-expanded="true"] > .chev { transform: rotate(180deg); }
-    /* Menus open to the right of their trigger; placeMenu() keeps them whole inside the panel. */
-    .menu { position: fixed; z-index: 2147483000; top: 0; left: 0; width: max-content; min-width: 230px; max-width: 300px;
-      padding: 6px; background: #2a2c31; border: 1px solid var(--b2); border-radius: 12px; box-shadow: 0 14px 32px rgba(0,0,0,.55); }
-    .menu h3 { margin: 4px 8px; color: var(--t3); font-size: 11.5px; font-weight: 500; }
-    .opt { display: grid; grid-template-columns: 1fr 16px; align-items: center; width: 100%; padding: 7px 8px;
-      border: 0; border-radius: 8px; background: transparent; text-align: left; cursor: pointer; }
-    .opt:hover, .opt:focus-visible { background: var(--s3); }
-    .opt b { font-weight: 500; color: var(--t1); font-size: 13.5px; }
-    .opt small { grid-column: 1; color: var(--t3); font-size: 12px; }
-    .opt .tick { grid-column: 2; grid-row: 1 / span 2; color: var(--g); visibility: hidden; }
-    .opt[aria-checked="true"] .tick { visibility: visible; }
-    .sep { height: 1px; margin: 6px 2px; background: var(--b1); }
+    /* No controls row (F26): This Meeting, documents, AI behaviour and the shared-screen switch are
+       items of the panel's ⋯ menu (MEETMEMO_ASSIST.menuItems, rendered by ui/panelMenu.js). */
 
     /* ---- action cards ---- */
     .cards { display: grid; gap: 8px; padding: 2px 0 6px; }
@@ -271,7 +232,7 @@
     .foot .vr { width: 1px; margin: 8px 0; background: var(--b2); flex: none; }
 
     /* ---- expanded answer: the rest of the tab steps aside ---- */
-    .wrap.expanded .bar, .wrap.expanded .card:not(.selected) { display: none; }
+    .wrap.expanded .card:not(.selected) { display: none; }
     .wrap.asking .card { display: none; }
     .wrap.expanded .text { font-size: 16px; line-height: 1.6; }
 
@@ -346,8 +307,8 @@
   let attachNote = '';
   const attachMounts = new Set(); // { host, update }
 
-  // Screenshot (F20): an item in the Ask box's + menu since 2026-12-22 (F25; it was a header button).
-  // mountShot still fills any [data-meetmemo-shot] placeholder, but the bundle no longer renders one.
+  // Screenshot (F20): a header button again since F26, just left of the ⋯ menu (the bundle renders
+  // the [data-meetmemo-shot] placeholder there and mountShot fills it). It was a + menu item in F25.
   // It reuses the original panel screenshot capture: the bundled background's
   // "MeetMemo.get-current-tab-screenshot" (background.js iK: checks the optional <all_urls>
   // permission, opens Options > Permissions when it is missing, then captureVisibleTab). The
@@ -557,49 +518,7 @@
 
   // ---- rendering ----
 
-  // The nearest ancestor (outside this shadow root) that clips or scrolls, so a menu can stay inside it.
-  function clipBox(host) {
-    const view = { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
-    let box = { ...view };
-    for (let n = host.parentElement; n && n !== document.documentElement; n = n.parentElement) {
-      const cs = getComputedStyle(n);
-      if (/(auto|scroll|hidden|clip)/.test(`${cs.overflowX} ${cs.overflowY}`)) {
-        const r = n.getBoundingClientRect();
-        box = { left: Math.max(view.left, r.left), top: Math.max(view.top, r.top), right: Math.min(view.right, r.right), bottom: Math.min(view.bottom, r.bottom) };
-        break;
-      }
-    }
-    // Never wider than the assistant itself.
-    const h = host.getBoundingClientRect();
-    return { ...box, left: Math.max(box.left, h.left), right: Math.min(box.right, h.right) };
-  }
-
-  // Menus are placed with position: fixed just under their trigger, opening to the right, so no
-  // scrolling or clipping box inside the panel can cut them off or push them down. If an ancestor
-  // has a transform, `fixed` is measured from it instead of the viewport: the first measurement
-  // finds that offset and the placement corrects for it. Horizontally the menu stays inside the
-  // assistant (moved left only as far as needed); a short window makes it scroll inside.
-  const EDGE = 6;
-  function placeMenu(menu, trigger) {
-    Object.assign(menu.style, { position: 'fixed', left: '0px', top: '0px', right: 'auto', maxWidth: '', minWidth: '', maxHeight: '', overflowY: '' });
-    const host = menu.getRootNode?.()?.host;
-    if (!host?.getBoundingClientRect || !trigger?.getBoundingClientRect) return;
-    const origin = menu.getBoundingClientRect(); // where (0, 0) really is
-    const transformed = Math.abs(origin.left) > 0.5 || Math.abs(origin.top) > 0.5;
-    const panel = host.getBoundingClientRect();
-    const left = Math.max(0, panel.left) + EDGE;
-    const right = Math.min(innerWidth, panel.right) - EDGE;
-    const room = right - left;
-    if (room > 0) { menu.style.maxWidth = `${Math.min(300, room)}px`; menu.style.minWidth = `${Math.min(230, room)}px`; }
-    const t = trigger.getBoundingClientRect();
-    const r = menu.getBoundingClientRect();
-    const x = Math.max(left, Math.min(t.left, right - r.width));
-    const y = t.bottom + 6;
-    const bottom = (transformed ? clipBox(host).bottom : innerHeight) - EDGE;
-    if (r.height > bottom - y) { menu.style.maxHeight = `${Math.max(140, Math.floor(bottom - y))}px`; menu.style.overflowY = 'auto'; }
-    menu.style.left = `${Math.round(x - origin.left)}px`;
-    menu.style.top = `${Math.round(y - origin.top)}px`;
-  }
+  const EDGE = 6; // menus keep this far from the panel's edges
 
   // The Ask box's + menu opens upward (the box is at the bottom of the panel): right-aligned to its
   // trigger, kept inside the panel body (.mm-main), scrolling inside when the window is short. Same
@@ -626,84 +545,9 @@
     menu.style.top = `${Math.round(y - origin.top)}px`;
   }
 
-  // A small drop-down anchored to a trigger button; closes on Escape or any click outside.
-  function dropdown(trigger, menu, onOpen) {
-    const wrap = el('div', 'menuwrap');
-    menu.classList.add('menu');
-    menu.hidden = true;
-    trigger.setAttribute('aria-haspopup', 'true');
-    trigger.setAttribute('aria-expanded', 'false');
-    const setOpen = (open) => {
-      menu.hidden = !open;
-      trigger.setAttribute('aria-expanded', String(open));
-      if (open) { placeMenu(menu, trigger); onOpen?.(); }
-    };
-    // Follow the trigger while the page or the panel scrolls or resizes.
-    const follow = () => { if (!menu.hidden && trigger.isConnected) placeMenu(menu, trigger); };
-    addEventListener('resize', follow);
-    document.addEventListener('scroll', follow, true);
-    trigger.addEventListener('click', () => setOpen(menu.hidden));
-    wrap.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && !menu.hidden) { e.stopPropagation(); setOpen(false); trigger.focus(); }
-    });
-    // composedPath sees through the shadow root.
-    document.addEventListener('pointerdown', (e) => {
-      if (!menu.hidden && !e.composedPath().includes(wrap)) setOpen(false);
-    }, true);
-    wrap.append(trigger, menu);
-    return { wrap, close: () => setOpen(false) };
-  }
-
   function mountUi(root) {
     const wrap = el('section', 'wrap');
     wrap.setAttribute('aria-label', 'Claude meeting assistant');
-
-    // ---- controls row ----
-    const bar = el('div', 'bar');
-
-    const scopeBtn = button('scope');
-    scopeBtn.title = 'This meeting: answers use its transcript and your documents';
-    scopeBtn.append(el('span', '', 'This Meeting'), chev());
-    const scopeMenu = el('div');
-    scopeMenu.setAttribute('role', 'menu');
-    const scopeItem = (title, hint, onClick) => {
-      const b = button('opt');
-      b.setAttribute('role', 'menuitem');
-      b.append(el('b', '', title), el('small', '', hint));
-      b.addEventListener('click', () => { scope.close(); onClick(); });
-      return b;
-    };
-    scopeMenu.append(
-      el('h3', '', 'This meeting'),
-      scopeItem('All live answers', 'Every question Claude answered in this call', () => self.MEETMEMO_SYNC?.openTranscript?.()),
-      scopeItem('Meeting documents', 'Upload or manage what Claude reads', () => self.MEETMEMO_LINKS?.openPage('history', { meetingId: docs?.meetingId })),
-      scopeItem('AI behaviour', 'Set how Claude speaks and responds for you', () => self.MEETMEMO_LINKS?.openPage('behaviour')),
-    );
-    // Shared-screen reading: a switch (menuitemcheckbox) with its current state underneath.
-    const screenItem = button('opt');
-    screenItem.setAttribute('role', 'menuitemcheckbox');
-    const screenTick = el('span', 'tick', '✓');
-    screenTick.setAttribute('aria-hidden', 'true');
-    const screenHint = el('small');
-    screenItem.append(el('b', '', 'Read the shared screen'), screenTick, screenHint);
-    screenItem.addEventListener('click', () => { scope.close(); setScreen(!screenOn); });
-    scopeMenu.append(el('div', 'sep'), screenItem);
-    const scope = dropdown(scopeBtn, scopeMenu);
-
-    const docsBtn = button('chip docs');
-    docsBtn.title = 'Upload or manage the documents and screenshots Claude and Cards use in this meeting (Meetings page)';
-    const docsText = el('span');
-    docsBtn.append(svg(ICONS.doc, 1.8), docsText);
-    docsBtn.addEventListener('click', () => self.MEETMEMO_LINKS?.openPage('history', { meetingId: docs?.meetingId }));
-
-    const behBtn = button('chip beh');
-    behBtn.append(svg(ICONS.sliders, 1.8));
-    behBtn.addEventListener('click', () => self.MEETMEMO_LINKS?.openPage('behaviour'));
-
-    // The model and effort picker is in the Ask box's + menu (mountAttach), and the Cards switch is
-    // in Settings (F25), so this row keeps only what is about the meeting's context.
-    scope.wrap.classList.add('scopewrap');
-    bar.append(scope.wrap, el('span', 'divider'), docsBtn, behBtn);
 
     // ---- actions, with the answer under the selected one ----
     const cards = el('div', 'cards');
@@ -794,7 +638,7 @@
     const askGroup = el('div', 'askgroup');
     askGroup.hidden = true;
     cards.prepend(askGroup);
-    wrap.append(bar, cards);
+    wrap.append(cards);
     root.append(wrap);
 
     let revealAt = 0;
@@ -809,23 +653,6 @@
     }
 
     function update() {
-      const known = docs && typeof docs.active === 'number';
-      docsText.textContent = !known ? 'Documents'
-        : docs.active === 0 ? 'Add documents'
-          : `Using ${docs.active} document${docs.active === 1 ? '' : 's'}`;
-      const beh = docs?.behaviour;
-      behBtn.classList.toggle('on', !!beh?.enabled);
-      const behText = beh?.enabled
-        ? `AI behaviour: Claude follows your instructions${beh.name ? ` (${beh.name})` : ''}. Click to change them.`
-        : beh ? 'AI behaviour: your instructions are switched off, so Claude uses its default. Click to change.'
-          : 'AI behaviour: default. Click to tell Claude how to speak and respond for you.';
-      behBtn.title = behText;
-      behBtn.setAttribute('aria-label', behText);
-
-      screenItem.setAttribute('aria-checked', String(screenOn));
-      screenHint.textContent = screenText();
-      scopeBtn.classList.toggle('watching', screenOn);
-
       const open = !!current;
       if (!open) expanded = false;
       const asking = open && current.action === 'ask';
@@ -1088,9 +915,9 @@
     input.hidden = true;
     input.addEventListener('change', () => { addFiles(input.files); input.value = ''; });
     // The + button and its menu (F25): the Claude tab's model and effort (aiModel / aiEffort, the
-    // same choice Settings shows), then Attach pictures, Screenshot and Voice input. Model and
+    // same choice Settings shows), then Attach pictures and Voice input. Model and
     // effort clicks keep the menu open (pick both); the actions close it first.
-    const add = button('add', 'Model, pictures, screenshot and voice');
+    const add = button('add', 'Model, pictures and voice');
     add.setAttribute('aria-haspopup', 'menu');
     add.setAttribute('aria-expanded', 'false');
     const count = el('span', 'n');
@@ -1133,10 +960,8 @@
       return { b, t };
     };
     const pics = act(ICONS.image, () => input.click());
-    const shot = act(ICONS.camera, () => takeShot());
     const voice = act(ICONS.mic, () => micButton()?.click());
-    shot.b.title = 'Screenshot the shared screen into your question (sent only when you press Send)';
-    menu.append(el('h3', '', 'Model'), ...modelOpts, el('h3', '', 'Effort'), seg, el('div', 'sep'), pics.b, shot.b, voice.b);
+    menu.append(el('h3', '', 'Model'), ...modelOpts, el('h3', '', 'Effort'), seg, el('div', 'sep'), pics.b, voice.b);
 
     const onDown = (e) => {
       const path = e.composedPath();
@@ -1186,15 +1011,13 @@
     function update() {
       count.hidden = !pending.length;
       count.textContent = String(pending.length);
-      const label = `${modelName(choice.model)} · ${effortName(choice.effort)} effort. Model, pictures, screenshot and voice`;
+      const label = `${modelName(choice.model)} · ${effortName(choice.effort)} effort. Model, pictures and voice`;
       add.title = label;
       add.setAttribute('aria-label', label);
       for (const b of modelOpts) b.setAttribute('aria-checked', String(b.dataset.model === choice.model));
       for (const b of effortOpts) b.setAttribute('aria-checked', String(b.dataset.effort === choice.effort));
       pics.b.disabled = pending.length >= MAX_IMAGES;
       pics.t.textContent = pending.length ? `Attach pictures (${pending.length}/${MAX_IMAGES})` : 'Attach pictures';
-      shot.b.disabled = shotBusy;
-      shot.t.textContent = 'Screenshot shared screen';
       const mic = micButton();
       voice.b.disabled = !mic;
       voice.t.textContent = !mic ? 'Voice input (not in this browser)' : mic.classList.contains('is-on') ? 'Stop voice input' : 'Voice input';
@@ -1418,8 +1241,46 @@
     update();
   }
 
+  // The panel's ⋯ menu (ui/panelMenu.js) shows this meeting's context items (F26): what the
+  // Claude tab's controls row used to hold. It re-reads them when told something changed.
+  function docsLabel() {
+    const known = docs && typeof docs.active === 'number';
+    return !known ? 'Meeting documents'
+      : docs.active === 0 ? 'Add documents'
+        : `Using ${docs.active} document${docs.active === 1 ? '' : 's'}`;
+  }
+  function behaviourSub() {
+    const beh = docs?.behaviour;
+    return beh?.enabled ? `On${beh.name ? `: ${beh.name}` : ': your instructions'}`
+      : beh ? "Off: Claude's default"
+        : 'Set how Claude speaks for you';
+  }
+  function menuItems() {
+    refreshDocs().catch(() => {}); // throttled to once a minute
+    return [
+      { id: 'answers', label: 'All live answers', sub: 'Every answer in this call', icon: 'answers', external: true,
+        onClick: () => self.MEETMEMO_SYNC?.openTranscript?.() },
+      { id: 'documents', label: docsLabel(), sub: 'What Claude reads in this call', icon: 'documents', external: true,
+        onClick: () => self.MEETMEMO_LINKS?.openPage('history', { meetingId: docs?.meetingId }) },
+      { id: 'behaviour', label: 'AI behaviour', sub: behaviourSub(), icon: 'behaviour', external: true,
+        onClick: () => self.MEETMEMO_LINKS?.openPage('behaviour') },
+      { id: 'screen', label: 'Read the shared screen', sub: screenText(), icon: 'screen', checked: screenOn, external: false,
+        onClick: () => setScreen(!screenOn) },
+    ];
+  }
+  let menuSig = '';
+  function notifyMenu() {
+    const panel = document.getElementById('MeetMemo-content-div');
+    if (panel && panel.hasAttribute('data-mm-screen') !== screenOn) panel.toggleAttribute('data-mm-screen', screenOn);
+    const sig = `${docsLabel()}|${behaviourSub()}|${screenOn}|${screenText()}`;
+    if (sig === menuSig) return;
+    menuSig = sig;
+    try { window.dispatchEvent(new Event('meetmemo-menu-changed')); } catch { /* no window */ }
+  }
+
   function render() {
     renderAttach();
+    notifyMenu();
     for (const m of [...mounts]) {
       if (!m.host.isConnected) { mounts.delete(m); continue; }
       m.update();
@@ -1453,6 +1314,7 @@
     for (const m of [...shotMounts]) if (!m.host.isConnected) shotMounts.delete(m);
     for (const m of [...attachMounts]) if (!m.host.isConnected) attachMounts.delete(m);
     if (mounted) refreshDocs().catch(() => {});
+    notifyMenu();
   }
   const schedule = () => { if (!scanTimer) scanTimer = setTimeout(scan, 120); };
 
@@ -1478,6 +1340,7 @@
   // Returns false when the question was not taken (empty, or another answer is still running), so
   // the panel keeps the typed or spoken text in the input instead of clearing it.
   self.MEETMEMO_ASSIST = {
+    menuItems,
     ask: (question) => {
       if (busy || (!String(question || '').trim() && !pending.length)) return false;
       ask(question);

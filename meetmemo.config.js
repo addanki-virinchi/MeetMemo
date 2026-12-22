@@ -17,7 +17,7 @@ self.MEETMEMO_CONFIG = {
   // nothing new.
   cardsIntervalMs: 5000,
   // Shared-screen reading (sync/screen-worker.js), only while the user has switched it on (Settings
-  // or the Claude tab's "This Meeting" menu; off by default) and the meeting tab is on screen: how
+  // or the panel's ⋯ menu; off by default) and the meeting tab is on screen: how
   // often the tab is checked, in milliseconds, and how many of 256 picture bits must change before
   // a frame is sent (unchanged frames never leave the browser).
   screenIntervalMs: 3000,

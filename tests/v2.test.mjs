@@ -53,22 +53,23 @@ test('V2-EXT-02: Haiku, Sonnet and Opus 5.5 are sent; an unknown model falls bac
   }
 });
 
-test('V2-EXT-03: the model picker is in the Ask box + menu (F25) and Settings has plain rows, no Advanced section', () => {
+test('V2-EXT-03: the model picker is in the Ask box + menu (F25), there is no Claude-tab controls row (F26), Settings has plain rows', () => {
   const html = read('settings.html');
   assert.doesNotMatch(html, /class="advanced"/);
   assert.match(html, /id="ai-model"[\s\S]*claude-haiku-5-5[\s\S]*claude-sonnet-5-5/);
-  assert.match(html, /id="ai-effort"[\s\S]*low[\s\S]*medium[\s\S]*high[\s\S]*value="xhigh">Extra high</);
+  assert.match(html, /id="ai-effort"[\s\S]*low[\s\S]*medium[\s\S]*high[\s\S]*value="xhigh">Xhigh</);
+  assert.match(html, /id="cards-effort"[\s\S]*value="xhigh">Xhigh</);
   const dock = read('sync/assist-dock.js');
-  // Controls row: This Meeting, documents, AI behaviour. No model picker and no Cards switch.
-  assert.match(dock, /bar\.append\(scope\.wrap, el\('span', 'divider'\), docsBtn, behBtn\);/);
+  // F26: no controls row; This Meeting, documents, AI behaviour and the screen switch are ⋯ menu items.
+  assert.doesNotMatch(dock, /el\('div', 'bar'\)|docsBtn|behBtn|scopeBtn|function dropdown\(|function placeMenu\(/);
+  assert.match(dock, /wrap\.append\(cards\);/);
   assert.doesNotMatch(dock, /'chip pick'/);
   assert.doesNotMatch(dock, /mountToggle\(/, 'the Cards switch left the Claude tab');
-  assert.match(dock, /flex-wrap: nowrap/, 'the controls row never wraps');
-  // The + menu: models by name only (no taglines), four efforts incl. Extra high, then the inputs.
+  // The + menu: models by name only (no taglines), four efforts incl. Xhigh, then pictures and voice (no Screenshot).
   assert.doesNotMatch(dock, /hint: '(Fastest|Balanced|Most capable)/);
-  assert.match(dock, /\{ id: 'xhigh', name: 'Extra high' \}/);
-  assert.match(dock, /menu\.append\(el\('h3', '', 'Model'\), \.\.\.modelOpts, el\('h3', '', 'Effort'\), seg, el\('div', 'sep'\), pics\.b, shot\.b, voice\.b\);/);
-  assert.match(dock, /const shot = act\(ICONS\.camera, \(\) => takeShot\(\)\);/);
+  assert.match(dock, /\{ id: 'xhigh', name: 'Xhigh' \}/);
+  assert.match(dock, /menu\.append\(el\('h3', '', 'Model'\), \.\.\.modelOpts, el\('h3', '', 'Effort'\), seg, el\('div', 'sep'\), pics\.b, voice\.b\);/);
+  assert.doesNotMatch(dock, /const shot = act\(/);
   assert.match(dock, /const voice = act\(ICONS\.mic, \(\) => micButton\(\)\?\.click\(\)\);/);
   assert.match(dock, /\.pmenu \.seg \{ display: grid; grid-template-columns: repeat\(4, 1fr\)/);
 });
@@ -104,7 +105,7 @@ test('V2-EXT-04: recap client calls and plain-text copy', async () => {
   ].join('\n'));
 });
 
-test('V2-EXT-05: the meeting panel has no save-status icon; the header is the MM mark, a More menu (Pause, Privacy) and collapse', () => {
+test('V2-EXT-05: the meeting panel has no save-status icon; the header is the MeetMemo mark, Screenshot, a More menu (Pause, Privacy, This meeting) and collapse', () => {
   const content = read('content.js');
   const once = (s) => assert.equal(content.split(s).length - 1, 1, s.slice(0, 80));
   assert.equal(content.split('createElement(QP,').length - 1, 0, 'save-status indicator not mounted (header or minimised)');
@@ -119,12 +120,20 @@ test('V2-EXT-05: the meeting panel has no save-status icon; the header is the MM
   // Compact header (F25): the "M M" mark only, no word; Pause/Resume and Privacy are More-menu items.
   assert.equal(content.split('className:"mm-brand-name"').length - 1, 0, 'no MeetMemo word in the header');
   once('ye.default.createElement("span",{className:"mm-brand",role:"img","aria-label":"MeetMemo",title:"MeetMemo"}');
-  assert.equal(content.split('fill:"#0e2a19"},"M")').length - 1, 2, 'two M boxes');
+  // F26: the MeetMemo mark (icons/meetmemo.svg): two gradient circles with white M letters, also in gNe.
+  assert.equal(content.split('fill:"#0e2a19"},"M")').length - 1, 0, 'not the old M boxes');
+  assert.equal(content.split('mmLogoL').length - 1, 0, 'old gradient ids gone');
+  once('ye.default.createElement("svg",{xmlns:"http://www.w3.org/2000/svg",viewBox:"0 10 48 28",width:36,height:21,className:"mm-brand-mark","aria-hidden":"true"}');
+  const letter = 'M7.5 30.5v-13H11l3 5.1 3-5.1h3.5v13h-3.2v-7.7L14 28l-3.3-5.2v7.7Z';
+  assert.equal(content.split(`{d:"${letter}"}`).length - 1, 2, 'first M, header and gNe');
+  assert.equal(content.split(`{d:"${letter}",transform:"translate(20 0)"}`).length - 1, 2, 'second M, header and gNe');
+  assert.ok(read('icons/meetmemo.svg').includes(`d="${letter}"`), 'icons/meetmemo.svg is the new mark');
+  assert.ok(read('logo-GSLYOUUB.svg').includes(`d="${letter}"`), 'the wordmark has the letters too');
   once('m=KAe(),[mmPv,mmSetPv]=(0,ye.useState)(!1),mmId=Es();');
   once('ye.default.createElement(Ea,{open:mmPv,onOpenChange:y=>{mmSetPv(y),y&&G("Open privacy popup")}},ye.default.createElement(OC,{asChild:!0},ye.default.createElement("div",{className:"mm-privacy-anchor"},');
   once('[{id:r?.isPaused?"resume":"pause",label:r?.isPaused?"Resume transcription":"Pause transcription",hidden:!r||!mmId||!window.MeetMemo?.content?.rtc,onClick:()=>{G("Pause Toggle",{status:!r?.isPaused,team_id:l?.id}),window.MeetMemo.content.store?.dispatch(bf({id:mmId,isPaused:!r?.isPaused}))}},{id:"privacy",label:"Privacy & notify participants",onClick:()=>mmSetPv(!0)},{id:"meetings",');
-  // The Screenshot button left the header (it is in the Ask box's + menu).
-  assert.equal(content.split('"data-meetmemo-shot"').length - 1, 0, 'no Screenshot placeholder in the header');
+  // The Screenshot button is back in the header, immediately left of the ⋯ menu (F26).
+  once('className:"mm-shot-host","data-label":"Screenshot"}),self.MEETMEMO_PANEL_MENU?self.MEETMEMO_PANEL_MENU.render(ye.default,[');
   // The Pause tool stays in the header only as the orange "Paused" pill (CSS hides it unless paused).
   once('Ln.default.createElement("div",{className:"mm-tool","data-label":t?.isPaused?"Resume":"Pause"},Ln.default.createElement(Hke,');
   const theme = read('ui/widget-theme.css');
@@ -141,7 +150,7 @@ test('V2-EXT-05: the meeting panel has no save-status icon; the header is the MM
   once('function nCt({mmTools:mmX,mmCollapsed:mmC,');
   once('"mm-header-actions flex w-full flex-row justify-end gap-1"},mmX||null,');
   assert.equal(content.split('createElement(pRe,').length - 1, 0, 'no Share button (it duplicated Open transcript)');
-  assert.equal(content.split('createElement(bNe,').length - 1, 0, 'not the old vendor screenshot button (its backend is gone); ours is in the Ask + menu');
+  assert.equal(content.split('createElement(bNe,').length - 1, 0, 'not the old vendor screenshot button (its backend is gone); ours is beside the ⋯ menu');
   once('let Bt=null;!1&&(C?Bt='); // minimised screenshot button off
 
   assert.equal(content.split('confirm("Do you want to delete this transcription?")').length - 1, 0, 'delete confirms inside the menu, not with window.confirm');
@@ -196,6 +205,43 @@ test('V2-EXT-05: the meeting panel has no save-status icon; the header is the MM
   tree.children[1].children[0].props.onClick();
   assert.deepEqual(ran, ['del', 'a']);
   assert.equal(hooks[0].v, false);
+
+  // F26: the "This meeting" section from MEETMEMO_ASSIST.menuItems(), after Pause/Privacy, under a
+  // heading; it replaces the bundle's item with the same id; a switch is a menuitemcheckbox.
+  const flips = [];
+  ctx.MEETMEMO_ASSIST = { menuItems: () => [
+    { id: 'documents', label: 'Using 2 documents', sub: 'Upload or manage what Claude reads', icon: 'documents', onClick: () => ran.push('docs') },
+    { id: 'behaviour', label: 'AI behaviour', sub: 'On: Claude follows your instructions', icon: 'behaviour', onClick: () => ran.push('beh') },
+    { id: 'screen', label: 'Read the shared screen', sub: 'Off', checked: false, external: false, onClick: () => flips.push('screen') },
+  ] };
+  const items2 = [
+    { id: 'pause', label: 'Pause transcription', onClick: () => ran.push('pause') },
+    { id: 'privacy', label: 'Privacy & notify participants', onClick: () => ran.push('priv') },
+    { id: 'meetings', label: 'All meetings', onClick: () => ran.push('a') },
+    { id: 'behaviour', label: 'AI behaviour', onClick: () => ran.push('bundle-beh') },
+  ];
+  ctx.MEETMEMO_PANEL_MENU.render(React, items2).children[0].props.onClick();
+  menu = ctx.MEETMEMO_PANEL_MENU.render(React, items2).children[1];
+  const kinds = menu.children.map((c) => c.props['data-id'] || c.props.className);
+  assert.deepEqual(kinds, ['pause', 'privacy', 'mm-more-sep', 'mm-more-head', 'documents', 'behaviour', 'screen', 'mm-more-sep', 'meetings']);
+  assert.equal(text(menu.children[3]), 'This meeting');
+  assert.equal(text(menu.children[4]), 'Using 2 documentsUpload or manage what Claude reads');
+  const sw = menu.children[6];
+  assert.equal(sw.props.role, 'menuitemcheckbox');
+  assert.equal(sw.props['aria-checked'], 'false');
+  menu.children[5].props.onClick();
+  assert.deepEqual(ran.slice(-1), ['beh'], "the dock's AI behaviour item, not the bundle's");
+  ctx.MEETMEMO_PANEL_MENU.render(React, items2).children[0].props.onClick();
+  ctx.MEETMEMO_PANEL_MENU.render(React, items2).children[1].children[6].props.onClick();
+  assert.deepEqual(flips, ['screen']);
+  // The dock exports them, and the CSS styles the section and shows a dot while the screen is read.
+  const dock = read('sync/assist-dock.js');
+  assert.match(dock, /self\.MEETMEMO_ASSIST = \{\n\s*menuItems,/);
+  for (const id of ['answers', 'documents', 'behaviour', 'screen']) assert.match(dock, new RegExp(`\\{ id: '${id}', label: `), id);
+  assert.match(dock, /onClick: \(\) => setScreen\(!screenOn\)/);
+  assert.match(dock, /window\.dispatchEvent\(new Event\('meetmemo-menu-changed'\)\)/);
+  assert.ok(theme.includes('#MeetMemo-content-div[data-mm-screen] .mm-more-btn::after'));
+  assert.ok(theme.includes('.mm-more-hint {') && theme.includes('.mm-more-switch {'));
 
   const manifest = JSON.parse(read('manifest.json'));
   const bridge = manifest.content_scripts.find((c) => c.js.includes('sync/content.js'));

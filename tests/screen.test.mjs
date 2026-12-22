@@ -294,14 +294,18 @@ test('SCREENSHOT-01: the button reuses the original capture message and only att
   assert.match(full.dock.note, /Up to 4 pictures/);
 });
 
-test('SCREENSHOT-02: Screenshot is an item of the Ask box + menu (F25; was a header button) and fills the Ask attachments only', () => {
+test('SCREENSHOT-02: Screenshot is a header button just left of the ⋯ menu (F26) and fills the Ask attachments only', () => {
   const dock = read('sync/assist-dock.js');
   const worker = read('sync/screen-worker.js');
   const bg = read('background.js');
   const bundle = read('content.js');
   const css = read('ui/widget-theme.css');
-  // The + menu runs it (F25); mountShot still fills a [data-meetmemo-shot] placeholder if a bundle renders one.
-  assert.match(dock, /const shot = act\(ICONS\.camera, \(\) => takeShot\(\)\);/);
+  // F26: the bundle renders the placeholder once, immediately before the ⋯ menu; the + menu no longer has it.
+  const shotHost = 'ye.default.createElement("span",{"data-meetmemo-shot":"",className:"mm-shot-host","data-label":"Screenshot"}),';
+  assert.equal(bundle.split('data-meetmemo-shot').length - 1, 1);
+  assert.ok(bundle.includes(shotHost + 'self.MEETMEMO_PANEL_MENU?self.MEETMEMO_PANEL_MENU.render(ye.default,['), 'beside the ⋯ menu');
+  assert.doesNotMatch(dock, /act\(ICONS\.camera/);
+  assert.match(dock, /b\.addEventListener\('click', \(e\) => \{ e\.stopPropagation\(\); takeShot\(\); \}\);/);
   assert.match(dock, /const SHOT_SEL = '\[data-meetmemo-shot\]'/);
   assert.match(dock, /for \(const host of document\.querySelectorAll\(SHOT_SEL\)\) mountShot\(host\)/);
   assert.match(dock, /button\('mm-shot', /);

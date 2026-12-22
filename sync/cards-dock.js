@@ -42,15 +42,15 @@
   // the two workflows stay independent. sync/cards-worker.js reads the choice at every pass.
   const PREFS_KEY = 'meetmemo_prefs';
   const MODELS = [
-    { id: 'claude-haiku-5-5', name: 'Haiku 5.5', hint: 'Fastest answers, lowest cost' },
-    { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5', hint: 'Balanced speed and depth' },
-    { id: 'claude-opus-5-5', name: 'Opus 5.5', hint: 'Most capable, slowest' },
+    { id: 'claude-haiku-5-5', name: 'Haiku 5.5' },
+    { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5' },
+    { id: 'claude-opus-5-5', name: 'Opus 5.5' },
   ];
   const EFFORTS = [
     { id: 'low', name: 'Low' },
     { id: 'medium', name: 'Medium' },
     { id: 'high', name: 'High' },
-    { id: 'xhigh', name: 'Extra high' },
+    { id: 'xhigh', name: 'Xhigh' }, // Extra high, shortened to fit the row
   ];
   const DEFAULT_MODEL = 'claude-haiku-5-5';
   const DEFAULT_EFFORT = 'high';
@@ -565,7 +565,7 @@
       b.dataset.model = m.id;
       const tick = el('span', 'tick', '✓');
       tick.setAttribute('aria-hidden', 'true');
-      b.append(el('b', '', m.name), tick, el('small', '', m.hint));
+      b.append(el('b', '', m.name), tick);
       b.addEventListener('click', () => saveChoice({ model: m.id }));
       return b;
     });
@@ -582,12 +582,11 @@
     });
     const prepare = btn('chip', '');
     prepare.setAttribute('role', 'switch');
+    prepare.title = 'Prepares up to two answers in advance. This can increase AI usage.';
     prepare.addEventListener('click', () => saveChoice({ prepare: !choice.prepare }));
     menu.append(
       el('h3', '', 'Model'), ...modelOpts, el('div', 'sep'),
       el('h3', '', 'Effort'), seg, prepare,
-      el('p', '', 'Prepares up to two answers in advance. This can increase AI usage.'),
-      el('p', '', 'Cards are written in the background about every 5 seconds. Higher effort reads the call more deeply: slower and costs more. The next pass uses your choice. Separate from the Claude tab\'s model.'),
     );
     const wrap = el('div', 'menuwrap');
     pick.setAttribute('aria-haspopup', 'true');

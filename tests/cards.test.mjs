@@ -601,6 +601,10 @@ test('CARDS-PICK-01: the Cards tab has its own model and effort picker: default 
   const dock = read('sync/cards-dock.js');
   assert.doesNotMatch(dock, /aiModel|aiEffort/, 'Cards never read or write the Claude tab choice');
   for (const id of ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5']) assert.match(dock, new RegExp(id));
+  // F26: only the model and effort choices, no taglines or paragraphs; Extra high shows as "Xhigh".
+  assert.doesNotMatch(dock, /hint: '|el\('p', ''/);
+  assert.match(dock, /\{ id: 'xhigh', name: 'Xhigh' \}/);
+  for (const e of ['low', 'medium', 'high']) assert.match(dock, new RegExp(`\\{ id: '${e}', name: `));
 });
 
 // ---------------------------------------------------------------- 5-second background cadence

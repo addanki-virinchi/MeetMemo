@@ -230,21 +230,23 @@
 /* While paused the button keeps the bundle's orange fill, so a stopped transcript is obvious. */
 /* Screenshot (sync/assist-dock.js fills [data-meetmemo-shot]): same 28px round look as the other
    header tools. It replaced the Open transcript button, which moved into the More menu. */
-.mm-shot-host { position: relative !important; }
+.mm-shot-host { position: relative !important; display: flex !important; flex: none !important; }
+/* Since F26 the button sits in the header just left of the ⋯ menu, drawn like it (a ghost icon). */
 .mm-shot {
   display: grid !important; place-items: center !important; box-sizing: border-box !important;
-  width: 28px !important; height: 28px !important; margin: 0 !important; padding: 0 !important;
-  border: 1px solid var(--mm-border) !important; border-radius: 50% !important;
-  background: #1d1e21 !important; color: var(--mm-green, #66dd95) !important; cursor: pointer !important;
-  transition: background 0.15s, transform 0.1s !important;
+  width: 30px !important; height: 30px !important; margin: 0 !important; padding: 0 !important;
+  border: 0 !important; border-radius: 9px !important;
+  background: transparent !important; color: #d3d5d9 !important; cursor: pointer !important;
+  transition: background 0.15s, color 0.15s, transform 0.1s !important;
 }
-.mm-shot:hover { background: var(--mm-surface-3) !important; }
+.mm-shot:hover { color: var(--mm-text) !important; }
+.mm-shot:hover { background: var(--mm-surface-2) !important; }
 .mm-shot:active { transform: scale(0.96) !important; }
 .mm-shot:disabled { opacity: 0.55 !important; cursor: default !important; }
 .mm-shot:focus-visible { outline: 2px solid var(--mm-green, #66dd95) !important; outline-offset: 1px !important; }
-.mm-shot svg { width: 15px !important; height: 15px !important; display: block !important; }
+.mm-shot svg { width: 18px !important; height: 18px !important; display: block !important; }
 .mm-shot .mm-shot-n {
-  position: absolute !important; top: -3px !important; right: -3px !important; min-width: 13px !important; height: 13px !important;
+  position: absolute !important; top: 1px !important; right: 0 !important; min-width: 13px !important; height: 13px !important;
   padding: 0 3px !important; border-radius: 7px !important; background: var(--mm-green, #66dd95) !important; color: #0e2a19 !important;
   font: 700 9px/13px var(--mm-font, system-ui, sans-serif) !important; text-align: center !important;
 }
@@ -386,8 +388,9 @@ textarea.mm-input:focus-visible { border-color: var(--mm-green-line) !important;
 } /* @layer MeetMemo-theme */
 
 /* ---------------- header "More" menu (ui/panelMenu.js) ----------------
-   All meetings, Settings and Help, then Delete under a divider; the header keeps the privacy
-   shield, this menu and the collapse arrow. Each row: icon, label (+ confirm note), new-tab arrow. */
+   Pause/Resume and Privacy, the "This meeting" section (F26: live answers, documents, AI behaviour,
+   shared-screen switch), All meetings, Settings, Open transcript and Help, then Delete under a
+   divider. Each row: icon, label (+ grey status or confirm note), new-tab arrow or switch. */
 .mm-more { position: relative !important; display: flex !important; }
 .mm-more-btn {
   display: grid !important; place-items: center !important;
@@ -402,7 +405,8 @@ textarea.mm-input:focus-visible { border-color: var(--mm-green-line) !important;
 .mm-more-menu {
   position: absolute !important; top: calc(100% + 8px) !important; right: -4px !important; z-index: 20 !important;
   display: flex !important; flex-direction: column !important; gap: 2px !important;
-  width: 236px !important; padding: 6px !important; box-sizing: border-box !important;
+  width: 252px !important; padding: 6px !important; box-sizing: border-box !important;
+  max-height: calc(var(--mm-widget-h, 540px) - 56px) !important; overflow-y: auto !important; overscroll-behavior: contain !important;
   background: #2a2c31 !important; border: 1px solid var(--mm-border-strong) !important; border-radius: 14px !important;
   box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.3) !important;
   transform-origin: top right !important;
@@ -410,7 +414,7 @@ textarea.mm-input:focus-visible { border-color: var(--mm-green-line) !important;
 }
 @keyframes mm-menu-in { from { opacity: 0; transform: translateY(-4px) scale(0.97); } to { opacity: 1; transform: none; } }
 .mm-more-item {
-  display: flex !important; align-items: center !important; gap: 11px !important;
+  display: flex !important; align-items: center !important; gap: 11px !important; flex: none !important;
   width: 100% !important; min-height: 38px !important; padding: 8px 10px !important; box-sizing: border-box !important;
   border: 0 !important; border-radius: 9px !important; background: transparent !important;
   color: var(--mm-text) !important; font: 500 13.5px/1.3 var(--mm-font) !important; text-align: left !important; cursor: pointer !important;
@@ -424,7 +428,27 @@ textarea.mm-input:focus-visible { border-color: var(--mm-green-line) !important;
 .mm-more-sub { font: 400 11.5px/1.3 var(--mm-font) !important; color: var(--mm-danger) !important; opacity: 0.9 !important; white-space: normal !important; }
 .mm-more-ext { width: 14px !important; height: 14px !important; flex: none !important; color: var(--mm-text-3) !important; opacity: 0 !important; transition: opacity 0.12s !important; }
 .mm-more-item:hover .mm-more-ext, .mm-more-item:focus .mm-more-ext { opacity: 1 !important; }
-.mm-more-sep { height: 1px !important; margin: 4px 6px !important; background: var(--mm-border-strong) !important; }
+.mm-more-hint { font: 400 11.5px/1.3 var(--mm-font) !important; color: var(--mm-text-3) !important; white-space: normal !important; }
+/* "This meeting" section (F26): its heading, and the shared-screen switch. */
+.mm-more-head { flex: none !important; padding: 6px 10px 2px !important; font: 600 11px/1.2 var(--mm-font) !important; color: var(--mm-text-3) !important; letter-spacing: 0.02em !important; }
+.mm-more-switch {
+  position: relative !important; flex: none !important; width: 28px !important; height: 16px !important; border-radius: 8px !important;
+  background: var(--mm-surface-3) !important; box-shadow: inset 0 0 0 1px var(--mm-border-strong) !important; transition: background 0.15s !important;
+}
+.mm-more-switch::after {
+  content: "" !important; position: absolute !important; top: 2px !important; left: 2px !important; width: 12px !important; height: 12px !important;
+  border-radius: 50% !important; background: #d3d5d9 !important; transition: transform 0.15s !important;
+}
+.mm-more-item.is-on .mm-more-switch { background: var(--mm-green) !important; box-shadow: none !important; }
+.mm-more-item.is-on .mm-more-switch::after { transform: translateX(12px) !important; background: #0e2a19 !important; }
+.mm-more-item.is-on .mm-more-icon { color: var(--mm-green) !important; }
+/* Shared-screen reading is on (set by sync/assist-dock.js): a green dot on the ⋯ button. */
+.mm-more-btn { position: relative !important; }
+#MeetMemo-content-div[data-mm-screen] .mm-more-btn::after {
+  content: "" !important; position: absolute !important; top: 5px !important; right: 5px !important; width: 7px !important; height: 7px !important;
+  border-radius: 50% !important; background: var(--mm-green) !important; box-shadow: 0 0 0 2px var(--mm-surface-1, #1f2023) !important;
+}
+.mm-more-sep { flex: none !important; height: 1px !important; margin: 4px 6px !important; background: var(--mm-border-strong) !important; }
 .mm-more-item.danger, .mm-more-item.danger .mm-more-icon { color: var(--mm-danger) !important; }
 .mm-more-item.danger:hover, .mm-more-item.danger:focus { background: rgba(255, 138, 122, 0.1) !important; }
 .mm-more-item.danger.is-armed { background: rgba(255, 138, 122, 0.16) !important; box-shadow: inset 0 0 0 1px rgba(255, 138, 122, 0.45) !important; }

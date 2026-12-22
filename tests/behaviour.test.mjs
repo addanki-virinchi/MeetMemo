@@ -28,8 +28,8 @@ test('BEHAVIOUR-EXT-01: the page has every control its script uses, and is reach
   assert.match(read('extension-auth/links.js'), /PAGES = \[[^\]]*'behaviour'/);
   assert.match(read('content.js'), /\{id:"behaviour",label:"AI behaviour",hidden:!!t,onClick:\(\)=>self\.MEETMEMO_LINKS\?\.openPage\("behaviour"\)\}/, 'in-meeting More menu');
   const dock = read('sync/assist-dock.js');
-  assert.match(dock, /scopeItem\('AI behaviour'[^)]*\) => self\.MEETMEMO_LINKS\?\.openPage\('behaviour'\)/, 'Claude tab menu');
-  assert.match(dock, /behBtn\.addEventListener\('click', \(\) => self\.MEETMEMO_LINKS\?\.openPage\('behaviour'\)\)/, 'Claude tab chip');
+  // F26: the panel's ⋯ menu "This meeting" section (MEETMEMO_ASSIST.menuItems) has it, with its on/off state.
+  assert.match(dock, /\{ id: 'behaviour', label: 'AI behaviour', sub: behaviourSub\(\)[^}]*\n\s*onClick: \(\) => self\.MEETMEMO_LINKS\?\.openPage\('behaviour'\) \}/, 'meeting menu item');
 });
 
 function engine(routes) {
