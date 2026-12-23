@@ -12,6 +12,7 @@ import { errorHandler, notFound } from '../src/middleware/error.js';
 import { createFakeFirestore, FieldValue, FieldPath } from './fakeFirestore.js';
 import {
   buildDocsBlock, mergeTranscript, identifyUser, nameTokens, buildAssistRequest, findExcerpts, MAX_DOCS_CHARS, MAX_TRANSCRIPT_LINES, ASSIST_SYSTEM, ACTIONS, OUTPUT_SCHEMAS,
+  isRepeatSuggestion, overlap,
 } from '../src/ai/assist.js';
 
 // ---- scripted provider ----
@@ -22,7 +23,10 @@ const anthropic = {
     async parse(params, options) {
       calls.push({ kind: 'parse', params, options });
       if (script.throwError) throw script.throwError;
-      return { stop_reason: script.stopReason || 'end_turn', parsed_output: script.parsed ?? null, usage: { input_tokens: 900, output_tokens: 60 } };
+      // script.sequence: one parsed_output per call, in order (for retry tests); otherwise every
+      // call gets script.parsed.
+      const parsed = script.sequence ? script.sequence[Math.min(calls.length - 1, script.sequence.length - 1)] : (script.parsed ?? null);
+      return { stop_reason: script.stopReason || 'end_turn', parsed_output: parsed, usage: { input_tokens: 900, output_tokens: 60 } };
     },
     stream(params, options) {
       calls.push({ kind: 'stream', params, options });
@@ -267,6 +271,55 @@ test('ASSIST-02: Next Best Question sends earlier suggestions; Close the Convers
   assert.equal(close.status, 200);
   assert.equal(close.body.nextStep, 'Send a proposal');
   assert.ok(userText(calls[1]).includes('Action: STEER TO CLOSE'));
+});
+
+test('ASSIST-NEXT-01: overlap() and isRepeatSuggestion() catch a reworded repeat, not an unrelated question', () => {
+  assert.ok(overlap('How many invoices do you send each month?', 'How many invoices do you send every month?') >= 0.72);
+  assert.ok(overlap('How many invoices do you send each month?', 'Who signs off on the budget?') < 0.72);
+  const previous = [{ action: 'next', text: 'How many invoices do you send each month?' }, { action: 'answer', text: 'How many invoices do you send each month?' }];
+  assert.equal(isRepeatSuggestion('How many invoices do you send every month, roughly?', previous), true);
+  assert.equal(isRepeatSuggestion('Who signs off on the budget?', previous), false);
+  // Only matched against the same action: a matching "answer" text does not block "next".
+  assert.equal(isRepeatSuggestion('How many invoices do you send each month?', [{ action: 'answer', text: 'How many invoices do you send each month?' }]), false);
+});
+
+test('ASSIST-NEXT-02: a repeated Next Best Question is retried once, naming the repeat, and the fresh one wins', async () => {
+  const id = await meeting('N2');
+  script = { sequence: [
+    { text: 'How many invoices do you send each month?', why: 'volume', covered: [] }, // same as before: a repeat
+    { text: 'Who signs off on the budget?', why: 'owner', covered: [] }, // genuinely different
+  ] };
+  const r = await call('N2', 'POST', `/v1/meetings/${id}/ai/assist`, {
+    action: 'next', previous: [{ action: 'next', text: 'How many invoices do you send each month?' }],
+  });
+  assert.equal(r.status, 200);
+  assert.equal(calls.length, 2, 'retried once');
+  assert.equal(r.body.text, 'Who signs off on the budget?');
+  const retryText = userText(calls[1]);
+  assert.ok(retryText.includes('How many invoices do you send each month?'), 'retry names the rejected text');
+  assert.ok(retryText.includes('rejected as a repeat'));
+});
+
+test('ASSIST-NEXT-03: no retry when the first answer is already new; a second repeat still returns an answer', async () => {
+  const id = await meeting('N3');
+  script = { parsed: { text: 'Who signs off on the budget?', why: 'owner', covered: [] } };
+  const fresh = await call('N3', 'POST', `/v1/meetings/${id}/ai/assist`, {
+    action: 'next', previous: [{ action: 'next', text: 'How many invoices do you send each month?' }],
+  });
+  assert.equal(fresh.status, 200);
+  assert.equal(calls.length, 1, 'no retry needed');
+
+  calls.length = 0;
+  script = { sequence: [
+    { text: 'How many invoices do you send each month?', why: 'volume', covered: [] },
+    { text: 'How many invoices do you send every month?', why: 'volume', covered: [] }, // still a repeat
+  ] };
+  const stillRepeats = await call('N3', 'POST', `/v1/meetings/${id}/ai/assist`, {
+    action: 'next', previous: [{ action: 'next', text: 'How many invoices do you send each month?' }],
+  });
+  assert.equal(stillRepeats.status, 200, 'a second repeat still answers, rather than failing the click');
+  assert.equal(calls.length, 2, 'retried exactly once, never looped');
+  assert.equal(stillRepeats.body.text, 'How many invoices do you send each month?', 'keeps the first reply when the retry repeats too');
 });
 
 test('ASSIST-03: ownership, validation and failure mapping', async () => {

@@ -216,6 +216,25 @@ export function terms(text) {
     .map((w) => (w.length > 4 ? w.replace(/(ies|ing|ed|es|s)$/, (m) => (m === 'ies' ? 'y' : '')) : w));
 }
 
+// Next Best Question (F9): <earlier_suggestions> asks the model not to repeat itself, but a fast,
+// low-effort model sometimes does anyway, especially when nothing new was said since the last
+// click. This is a hard check behind that prompt rule: two "next" suggestions count as the same
+// question when most of one's significant words are also in the other (overlap coefficient on
+// stemmed terms), not only on an exact string match. aiAssistRouter.js retries once, with `avoid`
+// naming the repeated text, when this is true.
+const REPEAT_OVERLAP = 0.72;
+export function overlap(a, b) {
+  const sa = new Set(terms(a));
+  const sb = new Set(terms(b));
+  if (!sa.size || !sb.size) return 0;
+  let shared = 0;
+  for (const t of sa) if (sb.has(t)) shared += 1;
+  return shared / Math.min(sa.size, sb.size);
+}
+export function isRepeatSuggestion(text, previous, action = 'next') {
+  return previous.some((p) => p.action === action && overlap(p.text, text) >= REPEAT_OVERLAP);
+}
+
 // Documents cut into passages of about EXCERPT_CHUNK_CHARS at paragraph boundaries, each
 // remembering the heading it falls under so an excerpt still says where it came from.
 function chunkDocs(docs) {
@@ -433,7 +452,7 @@ export function sourcesBlock({ lines = [], docs = [], docsBlock, excerpts = 0, b
 
 export function buildAssistRequest({
   action, model, docsBlock, docs = [], lines, meeting, userName, userNames = [], previous = [], screens = null, timeZone = 'UTC', answerLanguage,
-  behaviour = null,
+  behaviour = null, avoid = null,
 }) {
   const { self, speakers, known } = identifyUser(lines, [userName, ...userNames]);
   // The whole call; a long one keeps its recent part word for word and the key lines before it.
@@ -467,6 +486,7 @@ export function buildAssistRequest({
   const behaviourText = behaviour && String(behaviour.text || '').trim() ? behaviour.text : null;
   const instruction = [
     INSTRUCTIONS[action],
+    avoid ? `Your last reply here was: "${clean(avoid, 600)}" (also listed in <earlier_suggestions>). That exact question was rejected as a repeat: give a different one now, open a different topic or angle, not just the same question reworded.` : null,
     behaviourText ? BEHAVIOUR_REMINDER : null,
     lang ? `Write in ${lang}.` : null,
   ].filter(Boolean).join('\n');

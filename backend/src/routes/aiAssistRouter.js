@@ -10,7 +10,7 @@ import { resolveTimeZone } from '../ai/transcript.js';
 import { AI_MESSAGES, mapAiError } from '../ai/errors.js';
 import { modelField, effortField, applyModelChoice, slowness, DEFAULT_EFFORT } from '../ai/models.js';
 import {
-  ACTIONS, OUTPUT_SCHEMAS, MAX_CLIENT_LINES, buildDocsBlock, mergeTranscript, buildAssistRequest,
+  ACTIONS, OUTPUT_SCHEMAS, MAX_CLIENT_LINES, buildDocsBlock, mergeTranscript, buildAssistRequest, isRepeatSuggestion,
 } from '../ai/assist.js';
 import { createSegmentCache, meetingDocs, meetingScreens, screenBlock } from '../ai/context.js';
 import { activeBehaviour } from './aiBehaviourRouter.js';
@@ -89,48 +89,68 @@ export function createAssistRouter({
     const timeZone = resolveTimeZone(body.timeZone);
     // What the shared screen showed (F18), if screen reading is on for this meeting.
     const screens = screenBlock(shown, { timeZone, latestTs: lines[lines.length - 1]?.ts || Date.now() });
-    const params = applyModelChoice(buildAssistRequest({
-      action: body.action,
-      model,
-      docsBlock,
-      docs, // for the per-click relevant passages
-      behaviour, // the user's AI behaviour instructions, or null for the default behaviour
-      lines,
-      meeting: snap.data(),
-      userName: body.userName,
-      // Every name the user may appear under in captions; assist.js matches them tolerantly.
-      userNames: [body.accountName, req.user.name],
-      previous: body.previous,
-      screens,
-      timeZone,
-      answerLanguage: body.answerLanguage,
-    }), { model: body.model, effort: body.effort || defaultEffort }, { fallback: model });
-    const usedModel = params.model;
     const usedEffort = body.effort || defaultEffort;
-    params.output_config = { ...params.output_config, format: zodOutputFormat(OUTPUT_SCHEMAS[body.action]) };
+    let usedModel = model;
 
-    const startedAt = Date.now();
-    let message;
-    try {
-      message = await anthropic.messages.parse(params, { signal: AbortSignal.timeout(Math.round(timeoutMs * slowness({ model: usedModel, effort: usedEffort }, model))) });
-    } catch (err) {
-      if (err instanceof Anthropic.APIUserAbortError || err?.name === 'TimeoutError' || err?.name === 'AbortError') {
-        throw httpError(504, 'ai_timeout', AI_MESSAGES.ai_timeout);
+    // One attempt at the model call; `avoid`, when set, names a reply just rejected as a repeat
+    // (Next Best Question, F9) so the retry is told explicitly not to give it again.
+    async function ask(avoid) {
+      const params = applyModelChoice(buildAssistRequest({
+        action: body.action,
+        model,
+        docsBlock,
+        docs, // for the per-click relevant passages
+        behaviour, // the user's AI behaviour instructions, or null for the default behaviour
+        lines,
+        meeting: snap.data(),
+        userName: body.userName,
+        // Every name the user may appear under in captions; assist.js matches them tolerantly.
+        userNames: [body.accountName, req.user.name],
+        previous: body.previous,
+        avoid,
+        screens,
+        timeZone,
+        answerLanguage: body.answerLanguage,
+      }), { model: body.model, effort: usedEffort }, { fallback: model });
+      usedModel = params.model;
+      params.output_config = { ...params.output_config, format: zodOutputFormat(OUTPUT_SCHEMAS[body.action]) };
+
+      const startedAt = Date.now();
+      let message;
+      try {
+        message = await anthropic.messages.parse(params, { signal: AbortSignal.timeout(Math.round(timeoutMs * slowness({ model: usedModel, effort: usedEffort }, model))) });
+      } catch (err) {
+        if (err instanceof Anthropic.APIUserAbortError || err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+          throw httpError(504, 'ai_timeout', AI_MESSAGES.ai_timeout);
+        }
+        const { code, log } = mapAiError(err);
+        logger[log]({ err: { name: err?.name, status: err?.status, message: err?.message }, action: body.action }, 'Assist request failed');
+        throw httpError(code === 'ai_busy' ? 503 : 502, code, AI_MESSAGES[code] || AI_MESSAGES.ai_failed);
       }
-      const { code, log } = mapAiError(err);
-      logger[log]({ err: { name: err?.name, status: err?.status, message: err?.message }, action: body.action }, 'Assist request failed');
-      throw httpError(code === 'ai_busy' ? 503 : 502, code, AI_MESSAGES[code] || AI_MESSAGES.ai_failed);
-    }
-    const u = message.usage || {};
-    logger.info({
-      action: body.action, model: usedModel, effort: usedEffort, ms: Date.now() - startedAt, lines: lines.length, docs: docsBlock.used, behaviour: !!behaviour,
-      stopReason: message.stop_reason,
-      usage: { input: u.input_tokens ?? 0, output: u.output_tokens ?? 0, cacheRead: u.cache_read_input_tokens ?? 0 },
-    }, 'Assist answered');
+      const u = message.usage || {};
+      logger.info({
+        action: body.action, model: usedModel, effort: usedEffort, ms: Date.now() - startedAt, lines: lines.length, docs: docsBlock.used, behaviour: !!behaviour, retry: !!avoid,
+        stopReason: message.stop_reason,
+        usage: { input: u.input_tokens ?? 0, output: u.output_tokens ?? 0, cacheRead: u.cache_read_input_tokens ?? 0 },
+      }, 'Assist answered');
 
-    if (message.stop_reason === 'refusal') throw httpError(422, 'ai_declined', AI_MESSAGES.ai_declined);
-    const out = message.parsed_output;
-    if (!out || !String(out.text || '').trim()) throw httpError(502, 'empty_answer', AI_MESSAGES.empty_answer);
+      if (message.stop_reason === 'refusal') throw httpError(422, 'ai_declined', AI_MESSAGES.ai_declined);
+      const parsed = message.parsed_output;
+      if (!parsed || !String(parsed.text || '').trim()) throw httpError(502, 'empty_answer', AI_MESSAGES.empty_answer);
+      return parsed;
+    }
+
+    let out = await ask(null);
+    // Next Best Question (F9): the prompt already says not to repeat <earlier_suggestions>, but a
+    // fast, low-effort model sometimes does, especially when nothing new was said since the last
+    // click. One retry, naming the rejected text, catches most of those; if it repeats again the
+    // reply still goes out rather than failing the click.
+    if (body.action === 'next' && isRepeatSuggestion(out.text, body.previous)) {
+      try {
+        const retried = await ask(out.text);
+        if (!isRepeatSuggestion(retried.text, body.previous)) out = retried;
+      } catch { /* keep the first reply: a repeat beats no answer */ }
+    }
 
     // Instructions Claude could not follow on this click (rule A6), shown under the reply. Only the
     // user's own instructions can be "skipped"; without them the list is always empty.
