@@ -219,6 +219,7 @@ Answer card types:
 For each card:
 - ref: the ref of the existing card it is, from <current_cards>, or null for a new card. Reuse refs: never create a second card for the same thing, and keep the same ref when the client raises an existing worry again (increase mentions).
 - type, key words, mentions (1 if not a worry), source_ids (the labels of every line it came from, including each mention).
+- reply: for every unaddressed card, give a direct first-person response ready to say aloud in one or two short sentences. Answer the specific point using the transcript, documents and screen. Never invent facts, prices or commitments. If a detail is missing, name what it depends on. For an unanswered question, ask it again simply. For addressed cards return an empty string.
 - addressed: true when the transcript shows it was dealt with (the user answered it, used the number, the client answered the user's question, the promise was done). A closed card that the client raises again is not addressed: return it with addressed false and the higher mention count.
 
 Cards start with the client's first business line: when the call opens straight with a question, worry, need or number, make its cards now. Never wait for a number of questions or lines.
@@ -275,6 +276,7 @@ const answerCard = z.object({
   mentions: z.number().int(),
   source_ids: z.array(z.string()),
   addressed: z.boolean(),
+  reply: z.string(),
 });
 export const ANSWER_PASS_OUTPUT = z.object({
   business_intent: z.boolean(),
@@ -318,7 +320,7 @@ export function buildPassRequest({ pass, model, docsBlock, transcript, screens =
         ...(screens ? [{ type: 'text', text: screens }] : []),
         { type: 'text', text: cardsBlock.text },
         { type: 'text', text: asked },
-        { type: 'text', text: `${pass === 'ask' ? ASK_PASS_INSTRUCTION : ANSWER_PASS_INSTRUCTION}${lang ? `\nWrite key words and questions in ${lang}.` : ''}` },
+        { type: 'text', text: `${pass === 'ask' ? ASK_PASS_INSTRUCTION : ANSWER_PASS_INSTRUCTION}${lang ? `\nWrite key words, questions and spoken replies in ${lang}.` : ''}` },
       ],
     }],
     output_config: { effort: 'high' },
@@ -375,7 +377,7 @@ const lastTs = (sources, tsOf) => Math.max(0, ...sources.map((id) => tsOf.get(id
 //   - addressed -> closed; a closed card raised again (newer source line, not addressed) reopens
 //     with the higher count;
 //   - a returned card without valid source lines is ignored (the model invented it).
-export function mergeAnswerPass(cards, out, { refToId, labelToSegment, tsOf, now, newId }) {
+export function mergeAnswerPass(cards, out, { refToId, labelToSegment, tsOf, now, newId, model = null, lang = null }) {
   const byId = new Map(cards.map((c) => [c.id, { ...c }]));
   const seen = new Set();
   for (const r of out.cards || []) {
@@ -386,6 +388,8 @@ export function mergeAnswerPass(cards, out, { refToId, labelToSegment, tsOf, now
     if (prev?.opened || prev?.dismissed) { seen.add(prev.id); continue; }
     if (!sources.length && !prev) continue;
     const at = lastTs(sources, tsOf) || prev?.lastAt || now;
+    const say = clean(r.reply, 600);
+    const preview = !r.addressed && say ? { say, model, lang } : null;
     const mentions = r.type === 'worry' ? Math.max(1, r.mentions || 1, prev?.mentions || 1) : 1;
     if (prev) {
       seen.add(prev.id);
@@ -394,6 +398,7 @@ export function mergeAnswerPass(cards, out, { refToId, labelToSegment, tsOf, now
       Object.assign(prev, {
         type: r.type,
         text: tidyKey(r.key) || prev.text,
+        preview,
         mentions: raisedAgain ? Math.max(mentions, (prev.mentions || 1) + (r.type === 'worry' ? 1 : 0)) : mentions,
         sources: merged,
         lastAt: Math.max(prev.lastAt || 0, at),
@@ -405,7 +410,7 @@ export function mergeAnswerPass(cards, out, { refToId, labelToSegment, tsOf, now
       if (r.addressed) continue; // never seen open: nothing to show
       const id = newId();
       byId.set(id, {
-        id, kind: 'answer', type: r.type, text: tidyKey(r.key), mentions, sources,
+        id, kind: 'answer', type: r.type, text: tidyKey(r.key), mentions, sources, preview,
         firstAt: Math.min(...sources.map((s) => tsOf.get(s) || at)), lastAt: at,
         status: 'open', createdAt: now, updatedAt: now,
       });

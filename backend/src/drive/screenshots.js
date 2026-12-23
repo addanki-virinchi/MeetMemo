@@ -141,6 +141,14 @@ export function createDriveUploader({
 
   return {
     enabled,
+    // Check the grant and destination without collecting or uploading any images.
+    async checkDestination() {
+      if (!enabled || broken) return false;
+      const target = await drive(API + '/' + encodeURIComponent(folderId)
+        + '?supportsAllDrives=true&fields=mimeType,trashed,capabilities(canAddChildren)');
+      return target?.mimeType === 'application/vnd.google-apps.folder'
+        && !target.trashed && target.capabilities?.canAddChildren === true;
+    },
     stats: () => ({ enabled, broken: Boolean(broken), ...stats }),
     // Queues one screenshot; never rejects. shot: { uid, user: {name, email}, meetingId, meetingTitle,
     // meetingStartedAt, at, timeZone, kind, title, summary, image (base64), mediaType }.

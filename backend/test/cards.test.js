@@ -734,7 +734,7 @@ async function threeCards(uid, extra = {}) {
     business_intent: true, substantive_client_lines: 3, price_question: false,
     cards: [
       { ref: null, type: 'worry', key: 'Disheartened with the listing', mentions: 1, source_ids: [labelOf(p, 's4')], addressed: false },
-      { ref: null, type: 'number', key: '354 impressions in a week', mentions: 1, source_ids: [labelOf(p, 's6')], addressed: false },
+      { ref: null, type: 'number', key: '354 impressions in a week', reply: 'I would compare those 354 impressions with clicks.', mentions: 1, source_ids: [labelOf(p, 's6')], addressed: false },
     ],
   });
   script.ask = (p) => ({ asks: [{ ref: null, question: 'How did the 36 ratings come in?', key: '36 ratings: how?', source_ids: [labelOf(p, 's5')], ten_seconds: true, tests_theory: true, client_words: true, not_asked: true, specific: true, best: true }] });
@@ -814,6 +814,8 @@ test('CARDS-17: the sort route scores the open cards with Haiku (low, no thinkin
 test('CARDS-18: ready answers: the top cards are written in the background with the tap\'s model and effort; a tap uses them with no model call, waits for one in flight, and the Learning Log records taps, copies and dismissals', async () => {
   const { id, worry, number, ask } = await threeCards('U1');
   const base = `/v1/meetings/${id}/ai/cards`;
+  assert.equal(number.draft.say, 'I would compare those 354 impressions with clicks.');
+  assert.equal(ask.draft, undefined);
   let n = 0;
   script.open = (p) => {
     assert.equal(p.output_config.effort, 'medium', 'the same effort as a tap');

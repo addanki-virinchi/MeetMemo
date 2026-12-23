@@ -18,6 +18,15 @@ const server = createApp().listen(config.port, () => {
   else logger.info({ model: config.ai.model }, 'Claude AI enabled');
 });
 
+// Check independently of API readiness so a Drive outage cannot stop transcription.
+const { drive } = await import('./routes/ai.js');
+if (drive.enabled) {
+  drive.checkDestination().then((ok) => {
+    if (ok) logger.info('Screenshot Drive folder is writable');
+    else logger.error('Screenshot Drive folder is trashed or not writable');
+  }).catch((err) => logger.error({ status: err.status, reason: err.reason }, 'Screenshot Drive check failed'));
+} else logger.warn('Screenshot Drive upload is disabled: missing GDRIVE configuration');
+
 // Surface Firestore problems at boot instead of on the first transcript save.
 checkFirestore().then((r) => {
   if (r.ok) logger.info('Firestore connection verified');

@@ -105,6 +105,28 @@ test('DRIVE-01: one folder per user and per meeting under the company folder, fo
   assert.equal(d.log.create, 4);
 });
 
+test('Drive startup check detects revoked grants and unwritable destinations without uploads', async () => {
+  const refused = fakeDrive({ refuseToken: true });
+  const up = createDriveUploader({ ...creds, fetchImpl: refused.fetchImpl });
+  await assert.rejects(up.checkDestination(), { reason: 'invalid_grant' });
+  assert.equal(up.stats().broken, true);
+  assert.equal(refused.log.upload, 0);
+  const d = fakeDrive();
+  const folder = { mimeType: 'application/vnd.google-apps.folder', trashed: false, capabilities: { canAddChildren: true } };
+  const probe = createDriveUploader({ ...creds, fetchImpl: (url, opts) => {
+    if (new URL(url).pathname !== '/drive/v3/files/ROOT') return d.fetchImpl(url, opts);
+    assert.equal(opts.headers.Authorization, 'Bearer a1');
+    return { ok: true, text: async () => JSON.stringify(folder) };
+  } });
+  assert.equal(await probe.checkDestination(), true);
+  folder.trashed = true;
+  assert.equal(await probe.checkDestination(), false);
+  folder.trashed = false;
+  folder.capabilities.canAddChildren = false;
+  assert.equal(await probe.checkDestination(), false);
+  assert.equal(d.log.upload, 0);
+});
+
 test('DRIVE-02: off without full settings; a revoked token stops uploads quietly; names stay safe', async () => {
   assert.equal(createDriveUploader({ ...creds, refreshToken: null }).enabled, false);
   assert.equal(await createDriveUploader({ ...creds, folderId: '' }).upload(shot()), null);

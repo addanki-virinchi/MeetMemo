@@ -196,7 +196,14 @@ export function createCardsRouter({
     const ordered = orderCards(cards, latestTs || at, sort);
     const withDraft = (c) => {
       const d = drafts?.get(c.id);
-      return d && draftValid(d, c, { now: at, model: m, lang }) ? { ...c, draft: draftWords(d) } : c;
+      if (d && draftValid(d, c, { now: at, model: m, lang })) return { ...c, draft: draftWords(d) };
+      // Existing extensions paint draft.say synchronously. Only a full draft can
+      // satisfy /open, so a short reply never suppresses the detailed answer.
+      const p = c.preview;
+      if (c.kind === 'answer' && p?.say && p.model === m && p.lang === lang) {
+        return { ...c, draft: { say: p.say } };
+      }
+      return c;
     };
     return {
       enabled: !!anthropic,
@@ -292,7 +299,7 @@ export function createCardsRouter({
         const opening = !next.gateOpen;
         next.gateOpen = true;
         const ctx = { labelToSegment: transcript.labelToSegment, tsOf, now: now(), newId };
-        after = mergeAnswerPass(after, answerOut, { ...ctx, refToId: answerCards.refToId });
+        after = mergeAnswerPass(after, answerOut, { ...ctx, refToId: answerCards.refToId, model: tabModel(body), lang: tabLang(body) });
         if (askOut) {
           after = mergeAskPass(after, askOut, { ...ctx, refToId: askCards.refToId });
           ran.ask = true;
