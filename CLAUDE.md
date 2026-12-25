@@ -409,6 +409,22 @@ Each entry gives what the feature does, where it lives, what must keep working, 
 - Known limits: Zoom and Teams have no per-side sound signal, so a missing side is not detected there (the report says so). Shared video or music can look like `others-missing`; the card says so.
 - Tests: `REPORT-01..15`. A real call needs manual check 18.
 
+### F30. The 352px strip the panel reserves, given back when collapsed (2026-12-25)
+- What: on Meet, Zoom and Teams, MeetMemo **reserves a strip about 352px wide on the right of the meeting page** for its panel, so the panel doesn't cover the call. While the panel is open the page is that much narrower. While it is **collapsed to its header, the strip is given back**, so the shared screen uses the full width. Expanding reserves it again. (Before, the strip stayed reserved while collapsed and showed as a large black area beside the shared screen.)
+- **If a black or empty area shows on the right of a meeting, look here first.** Every rule that takes the space is in `content.js`:
+  | Platform | Rule | Set in |
+  |---|---|---|
+  | Google Meet | `.crqnQb, .cNfpK { max-width: calc(100% - 352px) }` | `sRt` |
+  | Zoom web | `#root { width: calc(100% - 356px) }` | `sRt` |
+  | Teams | `#app { margin-right: 352px }`, `iframe.embedded-electron-webview… { width: calc(100vw - 352px) }` | `sRt` |
+  | Teams light meetings | `[data-tid="stage-layout"] { margin-right: 352px }`; `call-screen-wrapper` `padding-right: 352px`; `stage-layout` `width: innerWidth - 352` | `sRt`; `aRt` |
+  | Upwork | none | |
+- How: the panel's collapse is local state (`mmCol`, `sessionStorage["mm-collapsed"]`), not `isWidgetExpanded` (`Cb`), which is what the layout code watched. The panel now fires the window event `meetmemo-collapsed` (`detail` = collapsed); `mmFolded()` reads it in `sRt` and passes it to `ZNe` (`aRt`), and both skip the reserving rules (`mmF||…`). `sRt`'s cleanup removes the old rules, and it dispatches `resize` so the page lays itself out again.
+- The collapsed header floats over the meeting, so it shrinks to its controls (about 190px, was 360px). On Teams it sits 112px from the top, below Leave and the call toolbar (`ui/widget-theme.css`).
+- Must keep: a new rule that takes space from the page must be skipped while collapsed, like these. Never dispatch `isWidgetExpanded = false` to free the strip: that swaps the panel for the separate minimised widget. The strip is a fixed width: a panel dragged wider (F28) covers part of the page.
+- Known limits: the class names belong to Meet, Zoom and Teams and can change. Where the shared screen and the faces go inside the freed space is each platform's own layout.
+- Tests: `STRIP-01..05` (runs the layout code cut from the bundle on each platform: reserved when open, freed when collapsed, not brought back by a window resize, identical after expanding, starts collapsed). The real pages need manual check 19.
+
 ### F21. GitHub Actions CI and gated deploy (2026-12-14)
 - What: every push to `main` runs the extension tests (one file at a time, `--test-concurrency=1`), the backend tests and `check:secrets`, then uploads the extension as the artifact `meetmemo-extension-<sha>`. Render deploys the backend only after those checks pass.
 - Where: `.github/workflows/ci.yml`, `render.yaml` (`autoDeployTrigger: checksPass`), `docs/GITHUB_ACTIONS_SETUP.md` (setup steps written for a browser agent).
@@ -445,9 +461,9 @@ npm run test:backend   # backend    (cd backend && npm test; run `npm install` t
 npm run test:all       # both
 ```
 
-Baseline: **extension 204 pass, backend 114 pass, 0 fail** (2026-12-25, one-click call report, F29). Run the extension suite one file at a time (`npm test -- --test-concurrency=1`, as CI does) when timing tests flake. `PLATFORM-04` and `SYNC-01` use real timers and can time out once under a heavily loaded machine (for example during `test:all`); they pass on re-run. A new feature adds tests with a new id prefix and updates the counts here.
+Baseline: **extension 209 pass, backend 114 pass, 0 fail** (2026-12-25, reserved strip, F30). Run the extension suite one file at a time (`npm test -- --test-concurrency=1`, as CI does) when timing tests flake. `PLATFORM-04` and `SYNC-01` use real timers and can time out once under a heavily loaded machine (for example during `test:all`); they pass on re-run. A new feature adds tests with a new id prefix and updates the counts here.
 
-Test id prefixes: `SYNC`, `PLATFORM`, `UPWORK`, `ROUTING`, `ROUTE`, `AUTH`, `GOOGLE`, `SHARE`, `VIEW`, `VIEW-LIVE`, `VIEW-AI`, `PAGES`, `PRIVACY`, `UI`, `PANEL-PAUSE`, `PANEL-FOLLOW`, `PANEL-PERF`, `SYNC-PERF`, `BUNDLE`, `EXPORT`, `FORMAT`, `BUGS`, `V2-ASK`, `V2-CALC`, `V2-PROMPT`, `V2-EXT`, `V2-RECAP`, `V2-MOD`, `MOD`, `AI-CLIENT`, `AI-ROUTE`, `ASSIST*`, `CTX`, `BEHAVIOUR*`, `LIVE*`, `CARDS*` (incl. `CARDS-INTERVAL`), `CONTEXT`, `DUAL`, `SCREEN`, `SCREEN-EXT`, `ASK-IMG`, `ASK-IMG-EXT`, `CACHE`, `SCREENSHOT`, `AI-LOG`, `AI-LOG-EXT`, `CARDS-PICK`, `CARDS-OFF`, `DRIVE`, `MEET-CAPTURE`, `MEET-SYNC`, `CARDS-SORT-EXT`, `CARDS-READY-UI`, `LEARN`, `RESIZE`, `CARDS-CLOSE`, `REPORT`.
+Test id prefixes: `SYNC`, `PLATFORM`, `UPWORK`, `ROUTING`, `ROUTE`, `AUTH`, `GOOGLE`, `SHARE`, `VIEW`, `VIEW-LIVE`, `VIEW-AI`, `PAGES`, `PRIVACY`, `UI`, `PANEL-PAUSE`, `PANEL-FOLLOW`, `PANEL-PERF`, `SYNC-PERF`, `BUNDLE`, `EXPORT`, `FORMAT`, `BUGS`, `V2-ASK`, `V2-CALC`, `V2-PROMPT`, `V2-EXT`, `V2-RECAP`, `V2-MOD`, `MOD`, `AI-CLIENT`, `AI-ROUTE`, `ASSIST*`, `CTX`, `BEHAVIOUR*`, `LIVE*`, `CARDS*` (incl. `CARDS-INTERVAL`), `CONTEXT`, `DUAL`, `SCREEN`, `SCREEN-EXT`, `ASK-IMG`, `ASK-IMG-EXT`, `CACHE`, `SCREENSHOT`, `AI-LOG`, `AI-LOG-EXT`, `CARDS-PICK`, `CARDS-OFF`, `DRIVE`, `MEET-CAPTURE`, `MEET-SYNC`, `CARDS-SORT-EXT`, `CARDS-READY-UI`, `LEARN`, `RESIZE`, `CARDS-CLOSE`, `REPORT`, `STRIP`.
 
 ### Manual checks (not covered by automated tests)
 The real panel in a live meeting, and replay runs against the real Claude API, can't be tested here. Before pushing a change to the panel, capture, sync or AI, reload the extension (`chrome://extensions` → Reload), refresh the meeting tab, and on **each platform the change can affect (Meet, Zoom web, Teams, Upwork)** check:
@@ -491,7 +507,10 @@ The real panel in a live meeting, and replay runs against the real Claude API, c
 
 18. One-click call report (F29), on Meet: the flag sits left of the camera and the header still drags. In a normal call it has no dot, and a click says no fault was found, shows an `MM-` number, and Copy report pastes. Both sides talk for 10+ minutes: no dot. Turn Wi-Fi off for 60 s while talking: the dot appears, and a click names the lost connection. Click again a few minutes after it recovers: the report still names it, with its time. On Zoom and Teams the button is there; on Upwork it is not. Captions keep flowing the whole time.
 
+19. Reserved strip (F30), on Meet, Zoom web and Teams, while someone shares a screen: with the panel open, the share sits beside it. Click the collapse arrow: the share grows into the space on the right, with no black strip, and only a small bar floats in the corner without covering Leave or the call controls. Expand: the panel comes back beside the share. Collapse, then reload the tab and resize the window: still no strip. Captions keep flowing the whole time.
+
 ## 5. Change log
+- 2026-12-25: Collapsing the panel gives its reserved 352px strip back to the meeting on Meet, Zoom and Teams, so the shared screen fills the width instead of leaving a black area on the right (F30). The collapsed header shrinks to its controls, and on Teams it sits below the call toolbar. Tests `STRIP-01..05`, manual check 19.
 - 2026-12-25: One-click call report (F29). A flag button left of Screenshot saves a report that says which stage of the transcription broke, for whom and since when, from a rolling log of timings and counts (no audio, video, text or names). Read-only: the capture path is unchanged. Tests `REPORT-01..15`; `V2-EXT-05` no longer fails on a Windows (CRLF) checkout.
 - 2026-12-25: Resizable panel height and width (drag the bottom and left edges; CSS-only, persisted per account, re-clamped on window resize without losing the chosen size), Close the Conversation added as the Cards tab's reserved second card (reuses the Claude tab's existing close action over its own connection; cached, with a Refresh when the call has moved on), and the existing card-ranking logic (F27) re-verified and given compact visible rank numbers that never affect a card's own relevance or its element's identity (F28). Tests `RESIZE-01..04`, `CARDS-CLOSE-01`; `CARDS-UI-03`/`CARDS-READY-UI-01`/`CARDS-PICK-01`/`viewer-routing.test.mjs` updated for the Close card's position and the new script/CSS.
 - 2026-12-23: "Next Best Question" no longer repeats a question it already suggested in the meeting (F9). The prompt's `<earlier_suggestions>` rule stays, but a repeat is now also checked for directly (stemmed-word overlap, catches a reworded repeat too) and, if found, the model is asked again once, told explicitly what to avoid. Tests `ASSIST-NEXT-01..03`.

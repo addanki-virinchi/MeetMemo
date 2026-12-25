@@ -189,6 +189,13 @@
   pointer-events: none !important;
   transition: max-height 0.24s ease, opacity 0.18s ease, visibility 0s linear 0.24s !important;
 }
+/* Collapsed, the page gets its reserved strip back (F30), so the header floats over the meeting: it
+   shrinks to its controls to cover as little as possible. */
+.mm-widget.mm-collapsed { align-self: flex-start !important; height: auto !important; }
+.mm-widget.mm-collapsed .mm-widget-inner { width: max-content !important; min-width: 0 !important; margin-left: auto !important; }
+.mm-widget.mm-collapsed .mm-brand-row { gap: 10px !important; }
+/* Teams keeps Leave and its toolbar in the top right corner: sit below them. */
+#MeetMemo-content-div:has(.mm-widget.mm-docked.mm-collapsed) { top: 112px !important; }
 .mm-widget.mm-floating.mm-collapsed .mm-header { border-radius: 22px !important; border-bottom-color: transparent !important; }
 @media (prefers-reduced-motion: reduce) {
   .mm-widget .mm-widget-col > .mm-main, .mm-widget .mm-widget-col > .select-text { transition: none !important; }
