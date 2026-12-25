@@ -47,6 +47,7 @@
   --mm-radius: 12px;
   --mm-radius-sm: 10px;
   --mm-widget-h: min(540px, calc(100vh - 24px));
+  --mm-widget-w: 360px;
   --mm-header-h: 40px;
   --mm-tabs-h: 40px;
 
@@ -75,7 +76,38 @@
   color: var(--mm-text) !important;
 }
 .mm-widget.mm-floating { border-radius: 22px !important; }
-.mm-widget-inner { width: 360px !important; max-width: calc(100vw - 16px) !important; }
+.mm-widget-inner {
+  width: var(--mm-widget-w, 360px) !important;
+  max-width: calc(100vw - 16px) !important;
+  min-width: 300px !important;
+  position: relative !important;
+}
+/* ---------------- resize handles (sync/resize-dock.js) ---------------- */
+/* Bottom edge: height. A thin strip with a small grip bar, visible on hover. */
+.mm-resize-h {
+  position: absolute !important; left: 0 !important; right: 0 !important; bottom: 0 !important;
+  height: 7px !important; cursor: ns-resize !important; z-index: 5 !important;
+}
+.mm-resize-h::after {
+  content: "" !important; position: absolute !important; left: 50% !important; bottom: 2px !important;
+  transform: translateX(-50%) !important; width: 32px !important; height: 3px !important;
+  border-radius: 2px !important; background: var(--mm-border-strong) !important; opacity: 0 !important;
+  transition: opacity 0.12s ease !important;
+}
+.mm-resize-h:hover::after { opacity: 1 !important; }
+/* Left edge: width. Same idea, rotated. */
+.mm-resize-w {
+  position: absolute !important; top: 0 !important; bottom: 0 !important; left: 0 !important;
+  width: 7px !important; cursor: ew-resize !important; z-index: 5 !important;
+}
+.mm-resize-w::after {
+  content: "" !important; position: absolute !important; top: 50% !important; left: 2px !important;
+  transform: translateY(-50%) !important; height: 32px !important; width: 3px !important;
+  border-radius: 2px !important; background: var(--mm-border-strong) !important; opacity: 0 !important;
+  transition: opacity 0.12s ease !important;
+}
+.mm-resize-w:hover::after { opacity: 1 !important; }
+.mm-widget.mm-collapsed .mm-resize-h, .mm-widget.mm-collapsed .mm-resize-w { display: none !important; }
 .mm-widget-col { display: flex !important; flex-direction: column !important; }
 .mm-main-float {
   height: calc(var(--mm-widget-h) - var(--mm-header-h)) !important;

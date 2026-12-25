@@ -414,7 +414,7 @@ test('ROUTE-01: bundle bridge anchors are present exactly once', () => {
   const manifest = JSON.parse(read('manifest.json'));
   const sync = manifest.content_scripts.find((c) => c.js.includes('sync/content.js'));
   // debug/bug-tracker.js first: the internal V1 bug tracker captures errors from everything after it.
-  assert.deepEqual(sync.js, ['debug/bug-tracker.js', 'extension-auth/session.js', 'extension-auth/localBridge.js', 'extension-auth/links.js', 'extension-auth/panelPrivacy.js', 'ui/panelMenu.js', 'sync/live-detect.js', 'sync/platforms.js', 'sync/upwork-captions.js', 'sync/content.js', 'sync/claude-dock.js', 'ui/markdown.js', 'sync/assist-dock.js', 'sync/cards-dock.js']);
+  assert.deepEqual(sync.js, ['debug/bug-tracker.js', 'extension-auth/session.js', 'extension-auth/localBridge.js', 'extension-auth/links.js', 'extension-auth/panelPrivacy.js', 'ui/panelMenu.js', 'sync/live-detect.js', 'sync/platforms.js', 'sync/upwork-captions.js', 'sync/content.js', 'sync/claude-dock.js', 'ui/markdown.js', 'sync/assist-dock.js', 'sync/cards-dock.js', 'sync/resize-dock.js']);
   // Two equal tabs (Transcript | Claude); the Notes tab was removed. The Claude switch moved from the tab bar into the
   // Claude tab's controls row: sync/assist-dock.js hands its host to sync/claude-dock.js.
   assert.equal(content.split('data-meetmemo-claude-toggle').length - 1, 0, 'no toggle placeholder left in the tab bar');
@@ -446,7 +446,7 @@ test('ROUTE-01: bundle bridge anchors are present exactly once', () => {
   // The widget is compact (360 x 540, header 40 + tabs 40 since F25) so shared screens stay
   // visible: mmBodyH (content.js) and ui/widget-theme.css must agree.
   once(content, '"mm-widget-inner box-content h-auto w-[360px]"');
-  assert.ok(read('ui/widget-theme.css').includes('.mm-widget-inner { width: 360px !important;'), 'CSS width matches');
+  assert.ok(read('ui/widget-theme.css').includes('width: var(--mm-widget-w, 360px) !important;'), 'CSS width matches, resizable via --mm-widget-w (sync/resize-dock.js)');
   // Share opens this meeting's saved transcript (MEETMEMO_LINKS), never the hosted share menu.
   once(content, 'ee=()=>(G("Transcript Sharing Started",{source:fv,team_id:n?.team?.id}),Za("share-button"),!1)');
   once(content, 'var mmBodyH=()=>Math.max(160,(_n()?window.innerHeight-108:Math.min(540,window.innerHeight-24)-40)-40)');

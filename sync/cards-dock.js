@@ -106,6 +106,8 @@
       border-radius: 999px; font-size: 11.5px; font-weight: 700; }
     .key { flex: 1; min-width: 0; overflow-wrap: anywhere; }
     .count { flex: none; min-width: 24px; color: var(--t2); font-size: 12.5px; text-align: right; }
+    .rank { flex: none; min-width: 16px; color: var(--t3); font-size: 11.5px; font-weight: 600; text-align: right; }
+    .close-mark { background: rgba(245,165,36,.16); color: var(--mm-orange, #f5a524); }
     .body { display: flex; flex-direction: column; gap: 10px; padding: 2px 12px 4px 78px; font-size: 14px; line-height: 1.5; }
     .say { color: var(--t1); white-space: pre-wrap; overflow-wrap: anywhere; }
     .then, .why { color: var(--t1); overflow-wrap: anywhere; }
@@ -183,6 +185,20 @@
   let activeUntil = 0; // the order stays as shown until then (the reader is using the list)
   let holdTimer = null;
 
+  // ---- Close the Conversation, reserved as the second visible card (never a server card) ----
+  // Reuses the Claude tab's existing "close" action (backend/src/ai/assist.js, aiAssistRouter.js)
+  // over its own "meetmemo-assist" connection: same action, same prompt, same route as the Claude
+  // tab's button; no second AI pipeline. Not one of state.cards: excluded from the server's
+  // ranking, duplicate/covered/stale detection and the Learning Log's card positions.
+  const idleClose = () => ({ status: 'idle', text: '', nextStep: '', mark: null, error: null });
+  let closeState = idleClose();
+  let closeExpanded = false;
+  let closeNodeCache = null;
+  let closePort = null;
+  let closeDead = false;
+  let closeSeq = 0;
+  const closeWaiting = new Map();
+
   // ---- worker connection ----
   function connect() {
     if (port || dead) return port;
@@ -220,7 +236,7 @@
     if (!meeting) return;
     const p = connect();
     if (!p || watching === meeting.sessionId) return;
-    if (watching) { expanded = null; expandedCard = null; order = []; nodes.clear(); spoken.clear(); gone.clear(); seenSent.clear(); } // another meeting
+    if (watching) { expanded = null; expandedCard = null; order = []; nodes.clear(); spoken.clear(); gone.clear(); seenSent.clear(); closeState = idleClose(); closeExpanded = false; closeNodeCache = null; } // another meeting
     state = null;
     watching = meeting.sessionId;
     try { p.postMessage({ type: 'watch', meeting }); } catch { port = null; watching = null; }
@@ -234,6 +250,78 @@
       waiting.set(reqId, resolve);
       try { p.postMessage({ ...msg, reqId }); } catch { waiting.delete(reqId); resolve({ ok: false, error: { code: 'network' } }); }
     });
+  }
+
+  // A second, independent port to the Claude tab's own route ("meetmemo-assist"), only for the
+  // "close" action: a Cards pass and a Close request never share a connection, a lock or a retry
+  // queue (invariant 10/11 - a Cards change never touches the Claude tab's own state or timing).
+  function connectClose() {
+    if (closePort || closeDead) return closePort;
+    try {
+      closePort = chrome.runtime.connect({ name: 'meetmemo-assist' });
+    } catch {
+      closeDead = true;
+      return null;
+    }
+    closePort.onMessage.addListener((msg) => {
+      if (msg?.type !== 'result') return;
+      const done = closeWaiting.get(msg.reqId);
+      if (!done) return;
+      closeWaiting.delete(msg.reqId);
+      done(msg);
+    });
+    closePort.onDisconnect.addListener(() => {
+      void chrome.runtime.lastError;
+      closePort = null;
+      for (const done of closeWaiting.values()) done({ ok: false, error: { code: 'network' } });
+      closeWaiting.clear();
+    });
+    return closePort;
+  }
+  function requestClose(msg) {
+    return new Promise((resolve) => {
+      const p = connectClose();
+      if (!p) { resolve({ ok: false, error: { code: 'reload' } }); return; }
+      const reqId = ++closeSeq;
+      closeWaiting.set(reqId, resolve);
+      try { p.postMessage({ ...msg, reqId }); } catch { closeWaiting.delete(reqId); resolve({ ok: false, error: { code: 'network' } }); }
+    });
+  }
+  // What "the conversation moved on" means: the newest line's id, the line count and its length.
+  // Changes whenever a new line arrives or an existing one is revised; cheap, no model call.
+  function closeMark(lines) {
+    if (!lines.length) return 'none';
+    const last = lines[lines.length - 1];
+    return `${last.id || ''}:${lines.length}:${(last.text || '').length}`;
+  }
+  const closeStale = () => closeState.status === 'ready' && closeMark(self.MEETMEMO_SYNC?.recentLines?.(600) || []) !== closeState.mark;
+
+  async function runClose() {
+    const meeting = self.MEETMEMO_SYNC?.currentMeeting?.();
+    if (!meeting) { closeState = { ...idleClose(), status: 'error', error: 'no_meeting' }; render(); return; }
+    closeState = { ...closeState, status: 'loading', error: null };
+    render();
+    const lines = self.MEETMEMO_SYNC?.recentLines?.(600) || [];
+    const r = await requestClose({
+      type: 'assist', action: 'close', meeting, lines,
+      userName: self.MEETMEMO_SYNC?.userName?.() || undefined,
+    });
+    if (!closeExpanded) return; // collapsed while it was writing: keep whatever it had before
+    if (r.ok && String(r.data?.text || '').trim()) {
+      closeState = { status: 'ready', text: r.data.text, nextStep: r.data.nextStep || '', mark: closeMark(lines), error: null };
+    } else {
+      closeState = { ...closeState, status: 'error', error: r.error?.code || 'failed' };
+    }
+    render();
+  }
+  // Tapping Close: expand/collapse like any card. The first time (idle) or after a failed try, a
+  // tap fetches; a saved reply opens at once, with no new model call, even if the conversation has
+  // since moved on (closeStale) - that only adds a note and a manual Refresh button, since writing
+  // it again costs a model call and the saved words are still a reasonable close to offer.
+  function toggleClose() {
+    closeExpanded = !closeExpanded;
+    render();
+    if (closeExpanded && (closeState.status === 'idle' || closeState.status === 'error')) runClose();
   }
 
   // ---- the list ----
@@ -319,15 +407,29 @@
 
   const words = (s) => ({ say: s.say, ask: s.ask || null, why: s.why || null, listenFor: s.listenFor || null });
 
-  // A card element is rebuilt only when what it shows changed.
-  function cardNode(c, latest) {
+  // A card element is rebuilt only when what it shows changed. `rank` (the visible list position,
+  // 1, 2, 3, ... with Close the Conversation holding position 2) is never part of that: it is only
+  // where the card sits, never its relevance (c.score/c.rank from orderCards() still decides what
+  // `shown` contains and in what order). Keeping it out of the cache key means a card moving to a
+  // new rank, while its own content is unchanged, still reuses its element (setRank only touches
+  // the number), so node reuse and scroll anchoring (CARDS-UI-03) hold exactly as before ranks existed.
+  function cardNode(c, latest, rank) {
     const sig = JSON.stringify([c.kind, c.text, c.question || '', c.mentions || 1, latest, expanded === c.id,
       opening.has(c.id), spoken.get(c.id) || null, c.flag || '', expanded === c.id && (c.draft?.say || '')]);
     const had = nodes.get(c.id);
-    if (had && had.sig === sig) return had.node;
-    const node = renderCard(c, latest);
+    const node = had && had.sig === sig ? had.node : renderCard(c, latest);
     nodes.set(c.id, { sig, node });
+    setRank(node, rank);
     return node;
+  }
+
+  // Updates a card's rank badge in place, without touching the rest of the element.
+  function setRank(node, rank) {
+    const row = node.querySelector('.row');
+    if (!row) return;
+    let r = row.querySelector('.rank');
+    if (!r) { r = el('span', 'rank'); row.append(r); }
+    r.textContent = String(rank);
   }
 
   // Puts `list` into `parent` moving as few nodes as possible (nodes that stay keep their place, so
@@ -385,6 +487,54 @@
     return box;
   }
 
+  // The Close the Conversation card: never one of state.cards (not scored, not duplicate/covered
+  // checked, not in the Learning Log's sort). Reuses the Claude tab's "close" action (runClose);
+  // closeMark/closeStale decide only whether a saved reply is offered a Refresh, not whether it is
+  // shown at all.
+  function closeNode(rank) {
+    const stale = closeStale();
+    const sig = JSON.stringify([closeExpanded, closeState.status, closeState.text, closeState.nextStep, closeState.error, stale]);
+    if (closeNodeCache && closeNodeCache.sig === sig) { setRank(closeNodeCache.node, rank); return closeNodeCache.node; }
+    const box = el('div', `card close${closeExpanded ? ' open' : ''}`);
+    const row = btn('row');
+    row.setAttribute('aria-expanded', String(closeExpanded));
+    const pill = el('span', 'mark close-mark', 'Close');
+    row.append(pill, el('span', 'key', 'Close the Conversation'));
+    row.title = 'Tap for how to wrap up this call';
+    row.addEventListener('click', toggleClose);
+    box.append(row);
+    if (closeExpanded) {
+      const body = el('div', 'body');
+      if (closeState.status === 'loading') {
+        body.append(el('div', 'writing', 'Writing how to close…'));
+      } else if (closeState.status === 'error') {
+        body.append(el('div', 'note', closeState.error === 'no_meeting' ? 'Join the meeting first.' : "Couldn't write this yet."));
+        const retry = btn('act', 'Retry', 'Try again');
+        retry.addEventListener('click', runClose);
+        const acts = el('div', 'acts');
+        acts.append(retry);
+        body.append(acts);
+      } else if (closeState.status === 'ready') {
+        body.append(el('div', 'say', closeState.text));
+        if (closeState.nextStep) { const t = el('div', 'then'); t.append(el('b', '', 'Next step '), closeState.nextStep); body.append(t); }
+        if (stale) body.append(el('div', 'note', 'The conversation has moved on since this was written.'));
+        const acts = el('div', 'acts');
+        const cp = btn('act', 'Copy', 'Copy what to say');
+        cp.addEventListener('click', async () => {
+          const text = closeState.nextStep ? `${closeState.text} ${closeState.nextStep}` : closeState.text;
+          try { await navigator.clipboard.writeText(text); cp.textContent = 'Copied'; setTimeout(() => { cp.textContent = 'Copy'; }, 1500); } catch { return; /* blocked */ }
+        });
+        acts.append(cp);
+        if (stale) { const rf = btn('act', 'Refresh', 'Write it again for how the call has moved on'); rf.addEventListener('click', runClose); acts.append(rf); }
+        body.append(acts);
+      }
+      box.append(body);
+    }
+    closeNodeCache = { sig, node: box };
+    setRank(box, rank);
+    return box;
+  }
+
   function renderList(root) {
     let wrap = root.querySelector('.wrap');
     if (!wrap) {
@@ -433,10 +583,18 @@
     if (expanded && !latest.has(expanded) && expandedCard && !gone.has(expanded)) {
       shown.splice(Math.min(Math.max(order.indexOf(expanded), 0), shown.length), 0, expandedCard);
     } else if (expanded && latest.has(expanded)) expandedCard = copy(latest.get(expanded));
-    order = shown.map((c) => c.id);
+    order = shown.map((c) => c.id); // real cards only: Close the Conversation is never in this order
     for (const id of [...nodes.keys()]) if (!order.includes(id)) nodes.delete(id);
     if (!shown.length && !setup) parts.push(...emptyStatus());
-    for (const c of shown) parts.push(cardNode(c, latest.has(c.id)));
+    // Close the Conversation (reused from the Claude tab) always offered, reserved as the second
+    // visible card once a real one exists; with none yet it is shown on its own, never behind a
+    // fake first card. The visible rank numbers (1, 2, 3, ...) count this combined list, which is
+    // display order only - it never reorders `shown` itself or feeds back into `order`/`placed()`.
+    const slots = shown.length ? [shown[0], 'close', ...shown.slice(1)] : ['close'];
+    slots.forEach((s, i) => {
+      const rank = i + 1;
+      parts.push(s === 'close' ? closeNode(rank) : cardNode(s, latest.has(s.id), rank));
+    });
     reconcile(wrap, parts);
     return shown.map((c) => c.id).filter((id) => latest.has(id));
   }
@@ -465,7 +623,7 @@
 
   function render() {
     for (const m of [...mounts]) if (!m.host.isConnected) mounts.delete(m);
-    if (!tabOpen()) { expanded = null; expandedCard = null; order = []; nodes.clear(); }
+    if (!tabOpen()) { expanded = null; expandedCard = null; order = []; nodes.clear(); closeExpanded = false; closeNodeCache = null; }
     // Spoken lines that came back with the state (another tab, or a reload) are kept.
     for (const c of state?.cards || []) if (c.spoken?.say && !spoken.has(c.id)) spoken.set(c.id, words(c.spoken));
     const visibleIds = [];

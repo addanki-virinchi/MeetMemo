@@ -428,25 +428,27 @@ test('CARDS-UI-03: count while closed; new cards appear in the open list with no
   await wait();
   const rows = () => list.shadowRoot.querySelectorAllByClass('row');
   const keys = () => rows().map((r) => r.querySelector('.key').textContent);
-  assert.deepEqual(keys(), ['Still optimistic?', '354 impressions']);
+  // Close the Conversation (reused from the Claude tab) is always reserved as the second card.
+  assert.deepEqual(keys(), ['Still optimistic?', 'Close the Conversation', '354 impressions']);
   assert.equal(rows()[0].querySelector('.mark').textContent, 'Answer');
   assert.equal(badge.hidden, true, 'no count while the tab is open');
   assert.ok(sent.some((m) => m.type === 'seen' && m.ids.includes('k1') && m.ids.includes('k2')), 'shown cards are marked seen');
 
   // New and changed cards appear at once, in rank order: no "N new" marker to click.
-  const k2Node = list.shadowRoot.querySelectorAllByClass('card')[1];
+  const byKey = (text) => list.shadowRoot.querySelectorAllByClass('card').find((c) => c.querySelector('.key')?.textContent === text);
+  const k2Node = byKey('354 impressions');
   await push([card('k3', 'Is it price, or reviews?', { type: 'client_question' }), card('k1', 'Still optimistic?', { mentions: 2 }), card('k2', '354 impressions', { type: 'number' })]);
-  assert.deepEqual(keys(), ['Is it price, or reviews?', 'Still optimistic?', '354 impressions']);
+  assert.deepEqual(keys(), ['Is it price, or reviews?', 'Close the Conversation', 'Still optimistic?', '354 impressions']);
   assert.equal(list.shadowRoot.querySelector('.marker'), null, 'no marker');
-  assert.equal(rows()[1].querySelector('.count').textContent, '×2');
-  assert.equal(list.shadowRoot.querySelectorAllByClass('card')[2], k2Node, 'an unchanged card keeps its element, so the scroll position holds');
+  assert.equal(rows()[2].querySelector('.count').textContent, '×2');
+  assert.equal(byKey('354 impressions'), k2Node, 'an unchanged card keeps its element, so the scroll position holds');
   assert.ok(sent.some((m) => m.type === 'seen' && m.ids.includes('k3')), 'the new card is seen');
 
   // Every card shows (the panel scrolls): no "N more" button.
   await push(Array.from({ length: 7 }, (_, i) => card(`k${i + 10}`, `Card ${i + 1}`, i % 2 ? { kind: 'ask', type: 'ask', question: `Question ${i + 1}?` } : {})));
-  assert.equal(rows().length, 7);
+  assert.equal(rows().length, 8, '7 real cards plus the reserved Close card');
   assert.equal(list.shadowRoot.querySelector('.more'), null, 'no "N more"');
-  assert.equal(rows()[1].querySelector('.mark').textContent, 'Ask');
+  assert.equal(rows()[2].querySelector('.mark').textContent, 'Ask');
 
   // Tap: the spoken line is written once, then shown with "Then ask".
   rows()[0].click();
@@ -464,7 +466,7 @@ test('CARDS-UI-03: count while closed; new cards appear in the open list with no
   assert.ok(list.shadowRoot.querySelectorAllByClass('card')[0].className.includes('closed'));
 
   // An Ask card: the question to say, then why to ask it and what to listen for.
-  rows()[1].click();
+  rows()[2].click();
   assert.match(bodyOf(0).textContent, /Question 2\?/, 'Ask is readable before the worker replies');
   await wait();
   assert.equal(keys()[0], 'Card 2', 'opening another card lets the closed one go');
@@ -483,6 +485,120 @@ test('CARDS-UI-03: count while closed; new cards appear in the open list with no
   dom.removeHost(list);
   await wait();
   assert.equal(badge.hidden, false);
+});
+
+test('CARDS-CLOSE-01: Close the Conversation is always offered (alone at position 1 with no cards, reserved at position 2 with any), reuses the Claude tab\'s close action over its own port, caches its reply, offers Refresh when stale, retries on error, and resets on a meeting switch', async () => {
+  const browser = createBrowser();
+  const dom = fakeDom();
+  const sent = [];
+  const assistSent = [];
+  let workerPort = null;
+  let assistPort = null;
+  let closeReply = () => ({ ok: true, data: { text: 'Thanks for your time today.', nextStep: 'Send the proposal by Friday.' } });
+  browser.connectListeners.add((p) => {
+    if (p.name === 'meetmemo-cards') {
+      workerPort = p;
+      p.onMessage.addListener((m) => {
+        sent.push(m);
+        if (m.reqId) p.postMessage({ type: 'result', reqId: m.reqId, ok: true, data: true });
+      });
+    } else if (p.name === 'meetmemo-assist') {
+      assistPort = p;
+      p.onMessage.addListener((m) => {
+        assistSent.push(m);
+        const r = closeReply();
+        p.postMessage({ type: 'result', reqId: m.reqId, ...r });
+      });
+    }
+  });
+  let lines = [];
+  let meeting = { sessionId: 'tab-1' };
+  runClassic(['sync/cards-dock.js'], {
+    chrome: browser.chromeFor({ url: 'https://meet.google.com/abc-defg-hij' }),
+    document: dom.document,
+    MutationObserver: dom.MutationObserver,
+    navigator: { clipboard: { writeText: async () => {} } },
+    MEETMEMO_SYNC: { currentMeeting: () => meeting, recentLines: () => lines, userName: () => null },
+  });
+  const wait = (ms = 200) => new Promise((r) => setTimeout(r, ms));
+  const push = async (cards) => { workerPort.postMessage({ type: 'state', signedIn: true, on: true, enabled: true, cards, warning: null }); await wait(50); };
+
+  const list = dom.addHost('[data-meetmemo-cards]');
+  await wait();
+  const rows = () => list.shadowRoot.querySelectorAllByClass('row');
+  const keys = () => rows().map((r) => r.querySelector('.key').textContent);
+
+  // No cards yet: Close shown alone, no fake first card.
+  await push([]);
+  assert.deepEqual(keys(), ['Close the Conversation'], 'no real cards: Close alone, at position 1');
+
+  // A real card arrives: Close holds position 2.
+  await push([{ id: 'k1', kind: 'answer', type: 'worry', text: 'Still optimistic?', mentions: 1, status: 'open' }]);
+  assert.deepEqual(keys(), ['Still optimistic?', 'Close the Conversation']);
+
+  // Tap: fetches over the separate assist port with the existing close action.
+  rows()[1].click();
+  await wait();
+  assert.equal(assistSent.length, 1);
+  assert.equal(assistSent[0].type, 'assist');
+  assert.equal(assistSent[0].action, 'close');
+  assert.ok(!sent.some((m) => m.type === 'assist'), 'the cards port never carries the close request');
+  const bodyOf = () => list.shadowRoot.querySelectorAllByClass('card')[1].querySelector('.body');
+  assert.match(bodyOf().textContent, /Thanks for your time today\./);
+  assert.match(bodyOf().textContent, /Next step Send the proposal by Friday\./);
+
+  // Collapse and reopen: the cached reply shows at once, no second fetch.
+  rows()[1].click();
+  rows()[1].click();
+  await wait();
+  assert.equal(assistSent.length, 1, 'a cached reply is reused, not re-fetched');
+
+  // The conversation moves on: a stale note plus a Refresh button appear.
+  lines = [{ id: 'new-1', text: 'One more thing before we go.' }];
+  rows()[1].click(); // collapse
+  rows()[1].click(); // reopen
+  await wait();
+  assert.match(bodyOf().textContent, /moved on since this was written/);
+  const refresh = bodyOf().querySelectorAllByClass('act').find((b) => b.textContent === 'Refresh');
+  assert.ok(refresh, 'stale reply offers Refresh');
+  refresh.click();
+  await wait();
+  assert.equal(assistSent.length, 2, 'Refresh makes exactly one more call');
+  assert.equal(bodyOf().querySelectorAllByClass('act').find((b) => b.textContent === 'Refresh'), undefined, 'fresh again: no Refresh');
+
+  // Copy works without logging to the server (unlike a real card's Copy).
+  const before = sent.length;
+  const cp = bodyOf().querySelectorAllByClass('act').find((b) => b.textContent === 'Copy');
+  cp.click();
+  await wait();
+  assert.equal(sent.length, before, 'Close never sends a "used" log entry');
+
+  // Error + Retry: make the saved reply stale again, then fail its refresh.
+  lines = [{ id: 'new-2', text: 'Another new line.' }];
+  closeReply = () => ({ ok: false, error: { code: 'failed' } });
+  rows()[1].click(); // collapse
+  rows()[1].click(); // reopen: stale, shows Refresh, no fetch yet
+  await wait();
+  bodyOf().querySelectorAllByClass('act').find((b) => b.textContent === 'Refresh').click();
+  await wait();
+  assert.match(bodyOf().textContent, /Couldn't write this yet\./);
+  closeReply = () => ({ ok: true, data: { text: 'All set, thanks.' } });
+  bodyOf().querySelectorAllByClass('act').find((b) => b.textContent === 'Retry').click();
+  await wait();
+  assert.match(bodyOf().textContent, /All set, thanks\./);
+
+  // Switching meetings resets Close back to idle (no stale text carried over).
+  meeting = { sessionId: 'tab-2' };
+  dom.addHost('[data-meetmemo-cards-count]'); // triggers a scan, which notices the new sessionId
+  await wait(400);
+  await push([]);
+  assert.deepEqual(keys(), ['Close the Conversation']);
+  closeReply = () => ({ ok: true, data: { text: 'Fresh close for the new meeting.' } });
+  rows()[0].click();
+  await wait();
+  const newBody = () => list.shadowRoot.querySelectorAllByClass('card')[0].querySelector('.body');
+  assert.match(newBody().textContent, /Fresh close for the new meeting\./, 'a fresh tap fetches again (no stale cache leaking in)');
+  assert.doesNotMatch(newBody().textContent, /All set, thanks\./);
 });
 
 test('CARDS-UI-04: an empty tab says why (waiting, reading, nothing to act on); failed passes and taps show no error; setup problems are a grey note; no old warning', async () => {
@@ -608,7 +724,8 @@ test('CARDS-PICK-01: the Cards tab has its own model and effort picker: default 
   // The cards list still works under it.
   workerPort.postMessage({ type: 'state', signedIn: true, on: true, enabled: true, cards: [{ id: 'k1', kind: 'answer', type: 'worry', text: 'Downtime', mentions: 1, status: 'open' }] });
   await wait(50);
-  assert.equal(root.querySelector('.wrap').textContent, 'AnswerDowntime');
+  // Close the Conversation (reused from the Claude tab) always shows reserved as the second card.
+  assert.equal(root.querySelector('.wrap').textContent, 'AnswerDowntime1CloseClose the Conversation2');
 
   const dock = read('sync/cards-dock.js');
   assert.doesNotMatch(dock, /aiModel|aiEffort/, 'Cards never read or write the Claude tab choice');
@@ -801,23 +918,24 @@ test('CARDS-READY-UI-01: a ready answer shows at once on tap (no waiting text), 
   const wrap = () => list.shadowRoot.querySelector('.wrap');
 
   await push([card('k1'), card('k2', { draft: { say: 'Ready words' } }), card('k3', { flag: 'duplicate' }), card('k4', { kind: 'ask', type: 'ask', question: 'Why now?', draft: { say: 'Bridge. Why now?', why: 'Timing tells urgency.', listenFor: 'A date.' } })]);
-  assert.deepEqual(keys(), ['Card k1', 'Card k2', 'Card k3', 'Card k4']);
-  assert.equal(rows()[2].querySelector('.tag').textContent, 'Duplicate', 'a duplicate is tagged');
+  // Close the Conversation (reused from the Claude tab) is always reserved as the second card.
+  assert.deepEqual(keys(), ['Card k1', 'Close the Conversation', 'Card k2', 'Card k3', 'Card k4']);
+  assert.equal(rows()[3].querySelector('.tag').textContent, 'Duplicate', 'a duplicate is tagged');
   assert.equal(rows()[0].querySelector('.tag'), null);
 
   // Tap a card with a ready answer: the words show before the worker replies, with no "Writing…".
-  rows()[1].click();
+  rows()[2].click();
   const body = () => list.shadowRoot.querySelector('.body');
   assert.match(body().textContent, /Ready words/);
   assert.doesNotMatch(body().textContent, /Writing what to say|Checking/);
   await wait(20);
   const open = sent.find((m) => m.type === 'open');
   assert.equal(open.cardId, 'k2');
-  assert.equal(open.position, 2, 'the position it was shown at');
+  assert.equal(open.position, 2, 'the position it was shown at (real cards only; Close is never in this count)');
 
   // While it is open, a new order from the server does not move the cards; a new card slots in.
   await push([card('k3', { flag: 'duplicate' }), card('k5'), card('k2', { draft: { say: 'Ready words' } }), card('k1'), card('k4', { kind: 'ask', type: 'ask', question: 'Why now?' })]);
-  assert.deepEqual(keys(), ['Card k1', 'Card k2', 'Card k3', 'Card k5', 'Card k4'], 'old cards keep their order; the new one goes right after the card ranked above it (k3)');
+  assert.deepEqual(keys(), ['Card k1', 'Close the Conversation', 'Card k2', 'Card k3', 'Card k5', 'Card k4'], 'old cards keep their order; the new one goes right after the card ranked above it (k3)');
   answer();
   await wait(50);
   assert.match(body().textContent, /Ready wordsThen ask Then this\?/, 'the saved words add Then ask');
@@ -828,17 +946,17 @@ test('CARDS-READY-UI-01: a ready answer shows at once on tap (no waiting text), 
   assert.ok(sent.some((m) => m.type === 'used' && m.cardId === 'k2' && m.action === 'copy'));
 
   // Closing the card applies the new order.
-  assert.equal(keys()[1], 'Card k2');
-  rows()[1].click();
+  assert.equal(keys()[2], 'Card k2');
+  rows()[2].click();
   await wait(20);
-  assert.deepEqual(keys(), ['Card k3', 'Card k5', 'Card k2', 'Card k1', 'Card k4']);
+  assert.deepEqual(keys(), ['Card k3', 'Close the Conversation', 'Card k5', 'Card k2', 'Card k1', 'Card k4']);
 
   // Using the list (pointer) holds the order for a few seconds, then the new order applies.
   wrap().listeners.pointermove();
   await push([card('k4', { kind: 'ask', type: 'ask', question: 'Why now?', draft: { say: 'Bridge. Why now?', why: 'Timing tells urgency.', listenFor: 'A date.' } }), card('k1'), card('k2'), card('k3'), card('k5')]);
-  assert.deepEqual(keys(), ['Card k3', 'Card k5', 'Card k2', 'Card k1', 'Card k4'], 'held while the reader uses the list');
+  assert.deepEqual(keys(), ['Card k3', 'Close the Conversation', 'Card k5', 'Card k2', 'Card k1', 'Card k4'], 'held while the reader uses the list');
   await wait(4300);
-  assert.deepEqual(keys(), ['Card k4', 'Card k1', 'Card k2', 'Card k3', 'Card k5'], 'applied once they stop');
+  assert.deepEqual(keys(), ['Card k4', 'Close the Conversation', 'Card k1', 'Card k2', 'Card k3', 'Card k5'], 'applied once they stop');
 
   // An Ask card with a ready answer shows the bridge, why and listen-for at once.
   rows()[0].click();
