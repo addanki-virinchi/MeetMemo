@@ -84,6 +84,7 @@ function backend() {
     const open = tail.match(/^\/ai\/cards\/([^/]+)\/open$/);
     if (open) return json(200, { card: { id: open[1], kind: 'answer', type: 'worry', text: 'Still optimistic?', opened: true, spoken: { say: "Yes, I'm still optimistic.", ask: 'How did the 36 ratings come in?' } } });
     if (/\/ai\/cards\/[^/]+\/dismiss$/.test(tail)) return json(200, { card: { dismissed: true } });
+    if (tail === '/ai/cards/close') return st.close ? json(200, st.close(body)) : json(404, { error: 'not_found' });
     if (tail === '/ai/cards/seen') return json(200, { updated: body.ids.length });
     if (tail === '/ai/live/answer') return json(500, { error: 'should_not_be_called' });
     if (tail === '/ai/live') return json(200, { enabled: true, cards: [] });
@@ -487,7 +488,7 @@ test('CARDS-UI-03: count while closed; new cards appear in the open list with no
   assert.equal(badge.hidden, false);
 });
 
-test('CARDS-CLOSE-01: Close the Conversation is always offered (alone at position 1 with no cards, reserved at position 2 with any), reuses the Claude tab\'s close action over its own port, caches its reply, offers Refresh when stale, retries on error, and resets on a meeting switch', async () => {
+test('CARDS-CLOSE-01: Close the Conversation is always offered (alone at position 1 with no cards, reserved at position 2 with any), falls back to the Claude tab\'s close action over its own port on an older server, caches its reply, offers Refresh when stale, retries on error, and resets on a meeting switch', async () => {
   const browser = createBrowser();
   const dom = fakeDom();
   const sent = [];
@@ -500,7 +501,8 @@ test('CARDS-CLOSE-01: Close the Conversation is always offered (alone at positio
       workerPort = p;
       p.onMessage.addListener((m) => {
         sent.push(m);
-        if (m.reqId) p.postMessage({ type: 'result', reqId: m.reqId, ok: true, data: true });
+        if (m.type === 'close') p.postMessage({ type: 'result', reqId: m.reqId, ok: false, error: { code: 'route_not_found' } }); // a server from before F31
+        else if (m.reqId) p.postMessage({ type: 'result', reqId: m.reqId, ok: true, data: true });
       });
     } else if (p.name === 'meetmemo-assist') {
       assistPort = p;
@@ -842,6 +844,7 @@ test('CARDS-SORT-EXT-01: after a pass that read new client words the worker sort
   releaseSort();
   assert.ok(await waitFor(() => calls('ready').length >= 1), 'then the ready answers');
   assert.equal(calls('ready')[0].body.model, 'claude-haiku-5-5', 'ready answers use the Cards model');
+  assert.equal(calls('sort')[0].body.model, 'claude-haiku-5-5', 'the Cards model ranks the cards');
   assert.ok(Array.isArray(calls('sort')[0].body.lines) && calls('sort')[0].body.lines.length >= 1);
   assert.ok(await waitFor(() => s.state().cards[0]?.draft?.say === 'Ready words'));
   assert.deepEqual(s.state().cards.map((c) => c.id), ['kb', 'ka'], 'sorted order');
@@ -1000,4 +1003,98 @@ test('CARDS-OFF-01: Cards are on by default; Settings (cardsEnabled false) turns
   const html = read('settings.html');
   assert.match(html, /<input type="checkbox" id="cards-enabled">/);
   assert.match(read('settings.js'), /\$\('cards-enabled'\)\.checked = prefs\.cardsEnabled !== false;/);
+});
+
+// ---------------------------------------------------------------- F31: time to close
+
+test('CLOSE-EXT-01: the worker checks for the closing moment on its own lane with the Cards model, about every 30 s, and never asks an older server again', async () => {
+  const s = await setup();
+  let at = 1000;
+  s.be.st.pass = () => ({ enabled: true, gateOpen: true, ran: { answer: true }, at: ++at, cards: [] });
+  s.be.st.close = () => ({ close: { alert: true, text: 'Shall we start?', nextStep: 'Start the contract', at: ++at }, ran: { source: 'live' } });
+  await s.browser.local.set({ meetmemo_prefs: { cardsModel: 'claude-sonnet-5-6', cardsEffort: 'low', aiModel: 'claude-opus-5-5' } });
+  const checks = () => s.be.st.requests.filter((r) => r.path.endsWith('/ai/cards/close'));
+  s.tab.speak('cap/1', 'When could you start with us?', 1, 'Munirah');
+  assert.ok(await waitFor(() => s.state()?.close?.alert === true), 'the alert reaches the stored state');
+  assert.deepEqual([checks()[0].body.model, checks()[0].body.effort, checks()[0].body.open], ['claude-sonnet-5-6', 'low', undefined]);
+  const passes = s.be.passes().length;
+  s.tab.speak('cap/2', 'And what do you need from me to begin?', 1, 'Munirah');
+  assert.ok(await waitFor(() => s.be.passes().length > passes));
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(checks().length, 1, 'the next check waits; passes do not');
+
+  const old = await setup(); // no close route
+  old.be.st.pass = () => ({ enabled: true, gateOpen: true, ran: { answer: true }, at: ++at, cards: [] });
+  old.tab.speak('cap/1', 'When could you start with us?', 1, 'Munirah');
+  assert.ok(await waitFor(() => old.be.st.requests.some((r) => r.path.endsWith('/ai/cards/close'))));
+  await new Promise((r) => setTimeout(r, 100));
+  const lane = [...old.worker.MeetMemoSync.cards._closers.values()][0];
+  assert.equal(lane.off, true);
+  assert.equal(old.state().error ?? null, null, 'no error shown');
+});
+
+test('CLOSE-EXT-02: when it is time to close an orange "!" shows on the Cards tab and on the collapsed bar, Close moves to first place, its words are there on the tap, and the "!" goes once opened', async () => {
+  const browser = createBrowser();
+  const dom = fakeDom();
+  const sent = [];
+  let workerPort = null;
+  browser.connectListeners.add((p) => {
+    if (p.name !== 'meetmemo-cards') return;
+    workerPort = p;
+    p.onMessage.addListener((m) => { sent.push(m); if (m.reqId) p.postMessage({ type: 'result', reqId: m.reqId, ok: true, data: true }); });
+  });
+  const row = dom.document.createElement('div');
+  const brand = dom.document.createElement('span');
+  row.append(brand);
+  dom.document.documentElement.append(row);
+  const clicks = [];
+  Object.defineProperty(brand, 'nextSibling', { get: () => null });
+  Object.defineProperty(brand, 'parentNode', { get: () => row });
+  const count = dom.addHost('[data-meetmemo-cards-count]');
+  count.closest = () => ({ click: () => clicks.push('cards') });
+  dom.document.querySelector = (sel) => (sel === '.mm-widget .mm-brand' ? brand : sel === '[data-meetmemo-cards-count]' ? count : sel.endsWith('.mm-collapse-btn') ? { click: () => clicks.push('expand') } : null);
+  runClassic(['sync/cards-dock.js'], {
+    chrome: browser.chromeFor({ url: 'https://meet.google.com/abc-defg-hij' }),
+    document: dom.document,
+    MutationObserver: dom.MutationObserver,
+    navigator: { clipboard: { writeText: async () => {} } },
+    MEETMEMO_SYNC: { currentMeeting: () => ({ sessionId: 'tab-1' }), recentLines: () => [], userName: () => null },
+  });
+  const wait = (ms = 200) => new Promise((r) => setTimeout(r, ms));
+  const cards = [{ id: 'k1', kind: 'answer', type: 'worry', text: 'Still optimistic?', mentions: 1, status: 'open' }];
+  const push = async (close) => { workerPort.postMessage({ type: 'state', meetingId: 'M1', signedIn: true, on: true, enabled: true, cards, close }); await wait(50); };
+  await wait();
+  const bang = () => count.shadowRoot.querySelector('.bang');
+  const bar = () => row.children.find((c) => c.className === 'mm-close-bang');
+
+  await push({ alert: false, text: 'Written early.', nextStep: 'Audit', at: 5 });
+  assert.equal(bang().hidden, true, 'words ready, not yet time: no alert');
+  assert.equal(bar().hidden, true);
+  await push({ alert: true, text: 'Shall we start with the audit?', nextStep: 'Agree to the audit', at: 9 });
+  assert.equal(bang().hidden, false);
+  assert.equal(bang().textContent, '!', 'only the sign, no words');
+  assert.equal(count.shadowRoot.querySelector('.badge').textContent, '1', 'the count stays');
+  assert.equal(bar().hidden, false);
+  bar().onclick();
+  assert.deepEqual(clicks, ['expand', 'cards'], 'the bar unfolds the panel on Cards');
+
+  const list = dom.addHost('[data-meetmemo-cards]');
+  await wait();
+  const rows = () => list.shadowRoot.querySelectorAllByClass('row');
+  const keys = () => rows().map((r) => r.querySelector('.key').textContent);
+  assert.deepEqual(keys(), ['Close the Conversation', 'Still optimistic?'], 'first while it is time to close');
+  assert.equal(list.shadowRoot.querySelector('.body'), null, 'it opens on the second click, not by itself');
+  rows()[0].click();
+  assert.match(list.shadowRoot.querySelector('.body').textContent, /Shall we start with the audit\?Next step Agree to the audit/, 'at once, nothing to wait for');
+  await wait(20);
+  assert.equal(sent.filter((m) => m.type === 'close').length, 1, 'the server records that it was opened');
+  assert.equal(bang().hidden, true, 'opened: the sign goes');
+
+  await push({ alert: true, text: 'A newer line.', nextStep: '', at: 12 });
+  assert.match(list.shadowRoot.querySelector('.body').textContent, /Shall we start with the audit/, 'the open words never change while they are read');
+  rows()[0].click();
+  await push({ alert: false, text: '', nextStep: '', at: 15 }); // a new worry
+  assert.deepEqual(keys(), ['Still optimistic?', 'Close the Conversation'], 'back to second place');
+  await push({ alert: true, text: 'Ready again.', nextStep: '', at: 20 });
+  assert.equal(bang().hidden, false, 'a later alert shows again');
 });

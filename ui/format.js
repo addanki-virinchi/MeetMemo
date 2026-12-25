@@ -197,7 +197,7 @@
   function learningText(entries) {
     if (!Array.isArray(entries) || !entries.length) return '';
     const secs = (ms) => (ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`);
-    const cardKind = (e) => (e.kind === 'ask' ? 'Ask' : 'Answer');
+    const cardKind = (e) => (e.kind === 'ask' ? 'Ask' : e.kind === 'close' ? 'Close' : 'Answer');
     const rows = entries.map((e, i) => {
       const when = clockAt(e.at) || 'time unknown';
       if (e.event === 'sort') {
@@ -209,6 +209,7 @@
         return [`${i + 1}. [${when}] Sorted ${plural((e.cards || []).length, 'card')}${e.model ? ` · ${MODEL_NAMES[e.model] || e.model}` : ''}${e.ms ? ` · ${secs(e.ms)}` : ''}`,
           e.top ? `   Top card: ${e.top.text}` : null, ...cards].filter(Boolean).join('\n');
       }
+      if (e.event === 'close-alert') return `${i + 1}. [${when}] ${e.alert ? 'Time to close: alert shown' : 'Alert removed'}${e.sure != null ? ` · sure ${e.sure}/10` : ''}${e.text ? `\n   Why: ${e.text}` : ''}`;
       const what = e.event === 'open' ? 'Opened' : e.event === 'copy' ? 'Copied' : e.event === 'dismiss' ? 'Dismissed' : e.event;
       const where = e.position ? ` · shown at ${e.position}` : '';
       const how = e.event === 'open' && SOURCE_NAMES[e.source] ? ` · ${SOURCE_NAMES[e.source]}${e.ms != null ? `, ${secs(e.ms)}` : ''}` : '';

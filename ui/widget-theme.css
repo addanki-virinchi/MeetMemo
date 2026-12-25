@@ -243,6 +243,17 @@
 /* Three tabs share the row (version 3): a little tighter, and the Cards count sits after its label. */
 .mm-tabs .mm-tab { gap: 5px !important; padding: 0 4px !important; }
 .mm-tab-count { display: inline-flex !important; flex: none !important; }
+/* Time to close (F31): the "!" of sync/cards-dock.js sits on the Cards tab's corner. */
+.mm-tab { position: relative !important; }
+/* The same "!" on the collapsed bar, over the corner of the MeetMemo mark. */
+.mm-close-bang { display: none !important; }
+.mm-widget.mm-collapsed .mm-close-bang:not([hidden]) {
+  position: absolute !important; top: 3px !important; left: 40px !important; z-index: 2 !important;
+  display: block !important; box-sizing: border-box !important; width: 17px !important; height: 17px !important; margin: 0 !important; padding: 0 !important;
+  border: 0 !important; border-radius: 50% !important; background: #ff6b35 !important; color: #fff !important;
+  font: 800 12px/17px var(--mm-font, system-ui, sans-serif) !important; text-align: center !important; cursor: pointer !important;
+}
+.mm-close-bang:focus-visible { outline: 2px solid var(--mm-green, #66dd95) !important; outline-offset: 1px !important; }
 
 /* ---------------- Cards tab (sync/cards-dock.js fills it) ---------------- */
 .mm-cards-host { display: block !important; box-sizing: border-box !important; padding: 4px 12px 12px !important; background: var(--mm-bg) !important; }

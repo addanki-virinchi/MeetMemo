@@ -12,7 +12,8 @@ import { AI_MESSAGES, mapAiError } from '../ai/errors.js';
 import { modelField, effortField, applyModelChoice, slowness, costOf } from '../ai/models.js';
 import { createSegmentCache, meetingDocs, meetingScreens, screenBlock, screensMark } from '../ai/context.js';
 import { hit, miss } from '../ai/cacheStats.js';
-import { buildDocsBlock, mergeTranscript } from '../ai/assist.js';
+import { buildDocsBlock, mergeTranscript, identifyUser } from '../ai/assist.js';
+import { ASSIST_LOG } from './aiAssistRouter.js';
 import {
   MIN_SUBSTANCE, ANSWER_PASS_OUTPUT, ASK_PASS_OUTPUT, OPEN_OUTPUT, ASK_OPEN_OUTPUT, OPEN_EFFORT,
   transcriptBlock, currentCardsBlock, askedBlock, buildPassRequest, buildOpenRequest,
@@ -21,6 +22,8 @@ import {
   DRAFT_TOP, cardRev, draftValid, draftTargets, draftWords,
   SORT_OUTPUT, buildSortRequest, sortable, sortMark, applySort, orderCards, sortLogEntry,
 } from '../ai/cards.js';
+import { CLOSING_OUTPUT, buildClosingRequest, closeVerdict, publicClose } from '../ai/closing.js';
+import { activeBehaviour } from './aiBehaviourRouter.js';
 
 // Version 3: the Cards tab. Mounted at /v1/meetings/:id/ai/cards behind requireAuth; every route
 // checks meeting ownership first (404 for someone else's meeting, before any model call).
@@ -37,6 +40,10 @@ import {
 //                          newest line nor the open cards changed. Every sort is logged.
 //   POST /ready            ready answers (F27): writes the spoken line of the top DRAFT_TOP cards in
 //                          the background, so a tap shows it at once and costs no model call
+//   POST /close            the Close card (F31, ai/closing.js): is this the moment to close, and the
+//                          words for it, on the Cards model and effort. In the background it runs once
+//                          per new client line; { open: true } is a tap: the line already written, at
+//                          once, or a new one ({ refresh: true } always writes a new one)
 //   GET  /log              the Learning Log of this meeting: sorts and card taps, oldest first
 //   POST /seen             { ids } cards the user has seen in the open tab
 //   POST /:cardId/prepare  short-lived suggestion only, never writes an interaction (older tabs)
@@ -52,8 +59,10 @@ import {
 //                                         lastAskAt, passes }
 //   meetings/{id}/aiCardsMeta/sort      { at, mark, latestTs, scores: { id: { score, flag, dupOf } },
 //                                         topId, model } the latest successful sort
+//   meetings/{id}/aiCardsMeta/close     { mark, stage, sure, worry, signals, alert, text, nextStep,
+//                                         model, effort, lang, at, logged } the latest closing check
 //   meetings/{id}/aiCardDrafts/{cardId} { say, why?, listenFor?, rev, model, effort, lang, at }
-//   meetings/{id}/aiCardsLog/{auto}     Learning Log: { event: sort | open | copy | dismiss, at, ... }
+//   meetings/{id}/aiCardsLog/{auto}     Learning Log: { event: sort | open | copy | dismiss | close-alert, at, ... }
 // Transcript text is never stored here; cards hold key words and segment ids only.
 //
 // Documents: every active Meeting document is context for every call, used by topic (see
@@ -82,8 +91,9 @@ const common = {
 };
 const passSchema = z.object({ ...common, force: z.enum(['ask']).optional(), model: modelField, effort: effortField, prepare: z.boolean().optional() }).strict();
 const openSchema = z.object({ ...common, model: modelField, position: z.number().int().min(0).max(1000).optional() }).strict();
-const sortSchema = z.object({ ...common }).strict();
+const sortSchema = z.object({ ...common, model: modelField }).strict(); // model: the Cards choice (F31); effort stays low
 const readySchema = z.object({ ...common, model: modelField }).strict();
+const closeSchema = z.object({ ...common, model: modelField, effort: effortField, open: z.boolean().optional(), refresh: z.boolean().optional() }).strict();
 const usedSchema = z.object({ action: z.enum(['copy']) }).strict();
 const seenSchema = z.object({ ids: z.array(z.string().regex(CARD_ID)).max(200) }).strict();
 
@@ -102,6 +112,7 @@ export function createCardsRouter({
   const opening = new Map(); // meetingId/cardId -> open promise (the spoken line is written once)
   const sorting = new Map(); // meetingId -> sort promise (one at a time per meeting)
   const readying = new Map(); // meetingId -> ready promise
+  const closing = new Map(); // meetingId -> closing check or tapped close (one at a time per meeting)
   const drafting = new Map(); // meetingId/cardId -> { rev, model, lang, job } a ready answer being written
   const newId = () => `k${crypto.randomBytes(8).toString('hex')}`;
 
@@ -111,6 +122,16 @@ export function createCardsRouter({
     standardHeaders: true,
     legacyHeaders: false,
     keyGenerator: (req) => `ai-cards:${req.user.uid}`,
+    handler: (req, res) => res.status(429).json({ error: 'ai_rate_limited', message: 'Many requests in a short time. Try again in a few minutes.' }),
+  });
+
+  // The closing check has its own allowance: it can never use up the one the cards need.
+  const closeLimiter = rateLimit({
+    windowMs,
+    limit: Math.max(60, Math.round(perWindow / 2)),
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req) => `ai-cards-close:${req.user.uid}`,
     handler: (req, res) => res.status(429).json({ error: 'ai_rate_limited', message: 'Many requests in a short time. Try again in a few minutes.' }),
   });
 
@@ -575,7 +596,8 @@ export function createCardsRouter({
     else if (prev?.mark === mark) { ran.unchanged = true; hit('cards', { calls: 1 }); }
     else {
       const cardsBlock = currentCardsBlock(open, transcript.segmentToLabel);
-      const params = withFormat(applyModelChoice(buildSortRequest({ model: sortModel, transcript, cardsBlock, asked: askedBlock(cards) }), { model: sortModel, effort: 'low' }, { fallback: sortModel, thinkingOff: true, minTokens: 3000 }), SORT_OUTPUT);
+      const chosen = body.model || sortModel;
+      const params = withFormat(applyModelChoice(buildSortRequest({ model: chosen, transcript, cardsBlock, asked: askedBlock(cards) }), { model: chosen, effort: 'low' }, { fallback: sortModel, thinkingOff: true, minTokens: 3000 }), SORT_OUTPUT);
       const started = now();
       const out = await callModel(params, sortTimeoutMs, 'sort');
       const { scores, topId } = applySort(out, cardsBlock.refToId);
@@ -625,6 +647,66 @@ export function createCardsRouter({
     const job = runReady(req, body, ref, snap);
     readying.set(ref.id, job);
     try { res.json(await job); } finally { readying.delete(ref.id); }
+  }));
+
+  // ---- The Close card (F31) ----
+  async function runClose(req, body, ref, snap, waited) {
+    const started = now();
+    const closeRef = ref.collection('aiCardsMeta').doc('close');
+    const [closeSnap, state, lines] = await Promise.all([closeRef.get(), loadState(ref), loadLines(ref, body.lines)]);
+    const prev = closeSnap.exists ? closeSnap.data() : null;
+    const m = tabModel(body);
+    const effort = body.effort || defaultEffort;
+    const lang = tabLang(body);
+    const names = [body.accountName, req.user.name];
+    const { self } = identifyUser(lines, [body.userName, ...names]);
+    const mark = latestClientMark(lines, self);
+
+    if (!body.open) {
+      if (!state.gateOpen || !mark) return { close: publicClose(prev), ran: { skipped: 'waiting' } };
+      if (prev && prev.mark === mark && prev.model === m && prev.effort === effort && (prev.lang ?? null) === lang) return { close: publicClose(prev), ran: { unchanged: true } };
+    }
+    let next = prev;
+    let source = waited ? 'waited' : 'ready';
+    if (!body.open || body.refresh || !prev?.text || (prev.lang ?? null) !== lang) {
+      source = 'live';
+      const [docs, behaviour, shown] = await Promise.all([activeDocs(req.user.uid, ref.id), activeBehaviour(db, req.user.uid), meetingScreens(db, ref, now())]);
+      const timeZone = resolveTimeZone(body.timeZone);
+      const params = withFormat(applyModelChoice(buildClosingRequest({
+        prev, asked: !!body.open, model, docs, docsBlock: buildDocsBlock(docs), behaviour, lines, meeting: snap.data(),
+        userName: body.userName, userNames: names, timeZone, answerLanguage: body.answerLanguage,
+        screens: screenBlock(shown, { timeZone, latestTs: lines[lines.length - 1]?.ts || now() }),
+      }), { model: body.model, effort }, { fallback: model }), CLOSING_OUTPUT);
+      const verdict = closeVerdict(await callModel(params, passTimeoutMs, body.open ? 'close-open' : 'close-check'));
+      if (body.open && !verdict.text) throw httpError(502, 'empty_answer', AI_MESSAGES.empty_answer);
+      next = { ...verdict, mark, model: params.model, effort, lang, at: now(), logged: prev?.logged || null };
+      // When the alert came on or went away, and why: to check its timing later.
+      if (!!prev?.alert !== next.alert) learn(ref, { event: 'close-alert', at: next.at, kind: 'close', alert: next.alert, stage: next.stage, sure: next.sure, text: next.worry || next.signals, model: next.model });
+    }
+    if (body.open) {
+      learn(ref, { event: 'open', at: now(), kind: 'close', type: null, text: next.nextStep || next.text, source, ms: now() - started });
+      // The interaction history (F22): each line the user opened, once.
+      if (next.logged !== next.at) {
+        next = { ...next, logged: next.at };
+        ref.collection(ASSIST_LOG).doc().set({ action: 'close', at: now(), model: next.model, effort: next.effort, text: next.text, nextStep: next.nextStep })
+          .catch((err) => logger.warn({ err: { message: err?.message } }, 'Close answer not saved'));
+      }
+    }
+    if (next !== prev) await closeRef.set(next);
+    return { close: publicClose(next), ran: { source } };
+  }
+
+  router.post('/close', closeLimiter, asyncHandler(async (req, res) => {
+    const body = closeSchema.parse(req.body || {});
+    const { ref, snap } = await ownedMeeting(req);
+    if (!anthropic) throw httpError(503, 'ai_unavailable', AI_MESSAGES.ai_unavailable);
+    if (closing.has(ref.id) && !body.open) { res.json({ busy: true, ran: {} }); return; }
+    // A tap waits for the check in flight: it is probably writing the very line the tap needs.
+    let waited = false;
+    while (closing.has(ref.id)) { waited = true; await closing.get(ref.id).catch(() => {}); }
+    const job = runClose(req, body, ref, snap, waited);
+    closing.set(ref.id, job);
+    try { res.json(await job); } finally { closing.delete(ref.id); }
   }));
 
   // ---- Learning Log (F27) ----

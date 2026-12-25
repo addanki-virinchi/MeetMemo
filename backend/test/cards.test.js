@@ -10,6 +10,8 @@ import { createContextDocsRouter } from '../src/routes/contextDocsRouter.js';
 import { errorHandler, notFound } from '../src/middleware/error.js';
 import { createFakeFirestore, FieldValue, FieldPath } from './fakeFirestore.js';
 import { POINTS, pointsFor, rankCards, followUpAsk, isPriceQuestion, substantiveClientLines, meaningfulClientLines, isMeaningful, passOutcome, withoutRetired, CARDS_SYSTEM, OPEN_INSTRUCTION, ASK_PASS_INSTRUCTION, ASK_OPEN_INSTRUCTION, mergeAskPass } from '../src/ai/cards.js';
+import { closeVerdict, CLOSE_SURE } from '../src/ai/closing.js';
+import { MODELS, DEFAULT_MODEL } from '../src/ai/models.js';
 import { createCardsRouter } from '../src/routes/aiCardsRouter.js';
 import { orderCards, applySort, sortMark, cardRev, draftValid, draftTargets, sortLogEntry, DRAFT_MAX_AGE_MS } from '../src/ai/cards.js';
 
@@ -18,6 +20,7 @@ const calls = [];
 let script;
 const kindOf = (params) => {
   const last = params.messages[0].content.at(-1).text;
+  if (/JUDGE THE MOMENT/.test(last)) return 'close';
   if (/Answer pass/.test(last)) return 'answer';
   if (/Ask pass/.test(last)) return 'ask';
   if (/tapped a card/.test(last)) return 'open';
@@ -746,11 +749,11 @@ async function threeCards(uid, extra = {}) {
 }
 const refOf = (p, text) => p.messages[0].content.map((b) => b.text).join('\n').split("\n").find((l) => l.includes("<card ref") && l.includes(text))?.match(/ref="(C\d+)"/)?.[1];
 
-test('CARDS-17: the sort route scores the open cards with Haiku (low, no thinking), reorders, skips unchanged input, keeps the order on failure, and logs every sort', async () => {
+test('CARDS-17: the sort route scores the open cards (server default model, low effort), reorders, skips unchanged input, keeps the order on failure, and logs every sort', async () => {
   const { id, worry, number, ask } = await threeCards('U1');
   const sortUrl = `/v1/meetings/${id}/ai/cards/sort`;
   script.sort = (p) => {
-    assert.equal(p.model, 'claude-haiku-5-5');
+    assert.equal(p.model, DEFAULT_MODEL);
     assert.equal(p.output_config.effort, 'low');
     assert.deepEqual(p.thinking, { type: 'disabled' });
     const text = p.messages[0].content.map((b) => b.text).join('\n');
@@ -802,7 +805,7 @@ test('CARDS-17: the sort route scores the open cards with Haiku (low, no thinkin
   const sorts = log.body.entries.filter((e) => e.event === 'sort');
   assert.equal(sorts.length, 1, 'the unchanged and failed sorts write nothing');
   assert.equal(sorts[0].top.id, ask.id);
-  assert.equal(sorts[0].model, 'claude-haiku-5-5');
+  assert.equal(sorts[0].model, DEFAULT_MODEL);
   const w = sorts[0].cards.find((c) => c.id === worry.id);
   assert.deepEqual([w.score, w.flag, w.to], [2, 'covered', 3]);
   assert.ok(w.from >= 1 && w.text);
@@ -913,4 +916,103 @@ test('CARDS-19: a pass that finds a new client question starts its ready answer 
   const o = await call('U1', 'POST', `/v1/meetings/${id2}/ai/cards/${card.id}/open`, { lines: [...SUBSTANCE, ...MORE], accountName: R, model: 'claude-haiku-5-5' });
   assert.equal(o.body.card.spoken.say, 'Yes, and here is why.');
   assert.equal(calls.length, 0, 'the tap used it');
+});
+
+// ---- F31: the Close card watches for the moment and writes the words ahead of time ----
+const verdict = (over = {}) => ({ signals: 'They asked when you can start.', open_worry: '', stage: 'close_now', sure: 9, text: 'Shall we start with the audit this week?', nextStep: 'Agree to the audit', skipped: [], ...over });
+
+test('CLOSE-01: the alert needs a ready client, enough certainty, no open worry and words to say', () => {
+  assert.equal(closeVerdict(verdict()).alert, true);
+  assert.equal(closeVerdict(verdict({ sure: CLOSE_SURE - 1 })).alert, false, 'not sure enough');
+  assert.equal(closeVerdict(verdict({ open_worry: 'Is 354 impressions normal?' })).alert, false, 'a worry is open');
+  assert.equal(closeVerdict(verdict({ stage: 'getting_close' })).alert, false, 'near: written, not alerted');
+  assert.equal(closeVerdict(verdict({ stage: 'getting_close' })).text, 'Shall we start with the audit this week?');
+  assert.equal(closeVerdict(verdict({ stage: 'done' })).alert, false);
+  assert.equal(closeVerdict(verdict({ text: ' ' })).alert, false);
+  assert.deepEqual([closeVerdict({}).stage, closeVerdict(null).alert], ['not_yet', false]);
+});
+
+test('CLOSE-02: the check runs on the Cards model once per new client line, never before the call is about business, reads the documents and the behaviour instructions, and goes quiet on a new worry', async () => {
+  const id = await meeting('U1');
+  const url = `/v1/meetings/${id}/ai/cards/close`;
+  await db.collection('users').doc('U1').collection('aiBehaviour').doc('current').set({ name: 'me.txt', text: 'Always speak slowly.', enabled: true });
+  const body = { lines: SUBSTANCE, accountName: R, model: 'claude-sonnet-5-6', effort: 'low' };
+  const early = await call('U1', 'POST', url, body);
+  assert.equal(early.status, 200, JSON.stringify(early.body));
+  assert.equal(early.body.ran.skipped, 'waiting');
+  assert.equal(calls.length, 0, 'no call before the gate opens');
+
+  await db.collection('meetings').doc(id).collection('aiCardsMeta').doc('state').set({ gateOpen: true });
+  script.close = () => verdict();
+  const r = await call('U1', 'POST', url, body);
+  assert.deepEqual([r.body.close.alert, r.body.close.text, r.body.close.nextStep], [true, 'Shall we start with the audit this week?', 'Agree to the audit']);
+  const p = calls[0].params;
+  assert.deepEqual([p.model, p.output_config.effort], ['claude-sonnet-5-6', 'low'], 'the Cards model and effort');
+  assert.match(p.system.map((b) => b.text).join('\n'), /Always speak slowly\./, 'the behaviour instructions still steer the words');
+  const task = p.messages[0].content.at(-1).text;
+  assert.match(task, /look in the context documents first/);
+  assert.match(task, /agreeing to start the contract, or to an audit/);
+  assert.match(task, /Mirror the client/);
+  assert.match(task, /leave "text" and "nextStep" empty/);
+
+  calls.length = 0;
+  assert.equal((await call('U1', 'POST', url, body)).body.ran.unchanged, true);
+  assert.equal(calls.length, 0, 'same client line: no call');
+
+  script.close = () => verdict({ stage: 'close_now', open_worry: 'Not sure it can work', text: 'x' });
+  const worry = await call('U1', 'POST', url, { ...body, lines: [...SUBSTANCE, ...MORE] });
+  assert.equal(worry.body.close.alert, false, 'a new worry removes the alert');
+  assert.match(calls[0].params.messages[0].content.at(-2).text, /your_last_check[\s\S]*Shall we start with the audit/, 'it builds on the last check');
+
+  await new Promise((res) => setTimeout(res, 20));
+  const log = (await call('U1', 'GET', `/v1/meetings/${id}/ai/cards/log`)).body.entries;
+  assert.deepEqual(log.map((e) => [e.event, e.alert]), [['close-alert', true], ['close-alert', false]]);
+  assert.equal((await call('U2', 'POST', url, body)).status, 404);
+  await db.collection('users').doc('U1').collection('aiBehaviour').doc('current').delete();
+});
+
+test('CLOSE-03: a tap gets the words already written with no model call and saves them once; without any it always writes; Refresh writes again; a tap waits for the check in flight', async () => {
+  const id = await meeting('U1');
+  const url = `/v1/meetings/${id}/ai/cards/close`;
+  await db.collection('meetings').doc(id).collection('aiCardsMeta').doc('state').set({ gateOpen: true });
+  const body = { lines: SUBSTANCE, accountName: R };
+  let release;
+  const gate = new Promise((res) => { release = res; });
+  script.close = async () => { await gate; return verdict(); };
+  const check = call('U1', 'POST', url, body);
+  await new Promise((res) => setTimeout(res, 50));
+  assert.equal((await call('U1', 'POST', url, body)).body.busy, true, 'one check at a time');
+  const tap = call('U1', 'POST', url, { ...body, open: true });
+  await new Promise((res) => setTimeout(res, 50));
+  release();
+  await check;
+  const t = await tap;
+  assert.deepEqual([t.body.ran.source, t.body.close.text], ['waited', 'Shall we start with the audit this week?']);
+  assert.equal(calls.length, 1, 'one model call for the check and the tap');
+  assert.equal((await call('U1', 'POST', url, { ...body, open: true })).body.ran.source, 'ready');
+  assert.equal(calls.length, 1);
+
+  script.close = () => verdict({ text: 'Written again', stage: 'not_yet' });
+  clock += 1000;
+  const again = await call('U1', 'POST', url, { ...body, open: true, refresh: true });
+  assert.deepEqual([again.body.ran.source, again.body.close.text, again.body.close.alert], ['live', 'Written again', false]);
+  assert.match(calls[1].params.messages[0].content.at(-1).text, /always fill "text"/);
+  await new Promise((res) => setTimeout(res, 20));
+  const saved = (await call('U1', 'GET', `/v1/meetings/${id}/ai/claude-log`)).body.entries;
+  assert.deepEqual(saved.map((e) => [e.kind, e.text]).sort(), [['close', 'Shall we start with the audit this week?'], ['close', 'Written again']], 'each opened line once');
+
+  script.close = () => verdict({ text: '' });
+  assert.equal((await call('U1', 'POST', url, { ...body, open: true, refresh: true })).status, 502);
+  assert.equal((await call('U1', 'DELETE', `/v1/meetings/${id}`)).status, 204);
+  assert.equal((await db.collection('meetings').doc(id).collection('aiCardsMeta').get()).docs.length, 0);
+});
+
+test('CLOSE-04: the ranking uses whichever Cards model the tab sends (every model in the dropdown), always at low effort; without one, the server default', async () => {
+  const { id } = await threeCards('U1');
+  script.sort = () => { throw Object.assign(new Error('stop here'), { status: 529 }); }; // only the request matters
+  for (const model of [...MODELS, undefined]) {
+    calls.length = 0;
+    await call('U1', 'POST', `/v1/meetings/${id}/ai/cards/sort`, { lines: SUBSTANCE, accountName: R, model });
+    assert.deepEqual(calls.map((c) => [c.params.model, c.params.output_config.effort]), [[model || DEFAULT_MODEL, 'low']]);
+  }
 });

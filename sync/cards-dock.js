@@ -91,6 +91,9 @@
     button:focus-visible { outline: 2px solid var(--g); outline-offset: 2px; }
     .badge { min-width: 20px; padding: 1px 6px; border-radius: 999px; background: var(--g); color: #10241a;
       font: 700 12px/1.4 var(--mm-font, system-ui, sans-serif); text-align: center; }
+    /* Time to close (F31): sits on the tab's corner, takes no room. */
+    .bang { position: absolute; top: -8px; right: -5px; width: 18px; height: 18px; border-radius: 50%; background: #ff6b35; color: #fff;
+      font: 800 13px/18px var(--mm-font, system-ui, sans-serif); text-align: center; box-shadow: 0 0 0 2px var(--mm-bg, #212226); }
     .wrap { display: flex; flex-direction: column; gap: 8px; padding: 6px 0 8px; }
     .empty { margin: 16px 4px; color: var(--t2); font-size: 14px; line-height: 1.5; }
     .offrow { display: flex; align-items: center; gap: 10px; margin: 16px 4px; color: var(--t2); font-size: 14px; line-height: 1.4; }
@@ -185,15 +188,21 @@
   let activeUntil = 0; // the order stays as shown until then (the reader is using the list)
   let holdTimer = null;
 
-  // ---- Close the Conversation, reserved as the second visible card (never a server card) ----
-  // Reuses the Claude tab's existing "close" action (backend/src/ai/assist.js, aiAssistRouter.js)
-  // over its own "meetmemo-assist" connection: same action, same prompt, same route as the Claude
-  // tab's button; no second AI pipeline. Not one of state.cards: excluded from the server's
-  // ranking, duplicate/covered/stale detection and the Learning Log's card positions.
-  const idleClose = () => ({ status: 'idle', text: '', nextStep: '', mark: null, error: null });
+  // ---- Close the Conversation: the second visible card, or the first while it is time to close ----
+  // The Cards model watches the call and writes the words ahead of time (F31: state.close, from
+  // sync/cards-worker.js). When the client is ready (state.close.alert) an orange "!" shows on the
+  // Cards tab, and on the bar while the panel is collapsed, until the card is opened. A tap shows the
+  // words already written, or asks for them. With an older server the tap uses the Claude tab's
+  // "close" action over its own "meetmemo-assist" connection, as before F31. Not one of
+  // state.cards: excluded from the server's ranking, duplicate/covered/stale detection and the
+  // Learning Log's card positions.
+  const idleClose = () => ({ status: 'idle', text: '', nextStep: '', mark: null, error: null, at: 0 });
   let closeState = idleClose();
   let closeExpanded = false;
   let closeNodeCache = null;
+  let closeOpened = false; // the reader opened the card since this alert came on: no more "!"
+  let closeFirst = false; // the card is in first place
+  let bar = null; // the "!" on the collapsed bar
   let closePort = null;
   let closeDead = false;
   let closeSeq = 0;
@@ -236,7 +245,7 @@
     if (!meeting) return;
     const p = connect();
     if (!p || watching === meeting.sessionId) return;
-    if (watching) { expanded = null; expandedCard = null; order = []; nodes.clear(); spoken.clear(); gone.clear(); seenSent.clear(); closeState = idleClose(); closeExpanded = false; closeNodeCache = null; } // another meeting
+    if (watching) { expanded = null; expandedCard = null; order = []; nodes.clear(); spoken.clear(); gone.clear(); seenSent.clear(); closeState = idleClose(); closeExpanded = false; closeNodeCache = null; closeOpened = closeFirst = false; } // another meeting
     state = null;
     watching = meeting.sessionId;
     try { p.postMessage({ type: 'watch', meeting }); } catch { port = null; watching = null; }
@@ -296,32 +305,61 @@
   }
   const closeStale = () => closeState.status === 'ready' && closeMark(self.MEETMEMO_SYNC?.recentLines?.(600) || []) !== closeState.mark;
 
-  async function runClose() {
+  const writtenClose = (c, lines) => ({ status: 'ready', text: c.text, nextStep: c.nextStep || '', mark: closeMark(lines), error: null, at: c.at || 0 });
+  // `refresh`: write it again even if there is one.
+  async function runClose(refresh = false) {
     const meeting = self.MEETMEMO_SYNC?.currentMeeting?.();
     if (!meeting) { closeState = { ...idleClose(), status: 'error', error: 'no_meeting' }; render(); return; }
     closeState = { ...closeState, status: 'loading', error: null };
     render();
     const lines = self.MEETMEMO_SYNC?.recentLines?.(600) || [];
-    const r = await requestClose({
-      type: 'assist', action: 'close', meeting, lines,
-      userName: self.MEETMEMO_SYNC?.userName?.() || undefined,
-    });
-    if (!closeExpanded) return; // collapsed while it was writing: keep whatever it had before
+    const userName = self.MEETMEMO_SYNC?.userName?.() || undefined;
+    let r = await request({ type: 'close', lines, userName, refresh });
+    if (r.error?.code === 'route_not_found') r = await requestClose({ type: 'assist', action: 'close', meeting, lines, userName });
+    if (watching !== meeting.sessionId) return; // another meeting meanwhile
     if (r.ok && String(r.data?.text || '').trim()) {
-      closeState = { status: 'ready', text: r.data.text, nextStep: r.data.nextStep || '', mark: closeMark(lines), error: null };
+      closeState = writtenClose(r.data, lines);
     } else {
       closeState = { ...closeState, status: 'error', error: r.error?.code || 'failed' };
     }
     render();
   }
-  // Tapping Close: expand/collapse like any card. The first time (idle) or after a failed try, a
-  // tap fetches; a saved reply opens at once, with no new model call, even if the conversation has
+  // Tapping Close: expand/collapse like any card. Words written ahead of time show at once (the
+  // request then only records that they were used). Without any, the first tap (idle) or one after a
+  // failed try fetches; a saved reply opens at once, with no new model call, even if the conversation has
   // since moved on (closeStale) - that only adds a note and a manual Refresh button, since writing
   // it again costs a model call and the saved words are still a reasonable close to offer.
   function toggleClose() {
     closeExpanded = !closeExpanded;
+    const ahead = state?.close;
+    if (closeExpanded) {
+      closeOpened = true;
+      const lines = self.MEETMEMO_SYNC?.recentLines?.(600) || [];
+      if (ahead?.text && closeState.status !== 'loading' && (ahead.at || 0) > closeState.at) {
+        closeState = writtenClose(ahead, lines);
+        request({ type: 'close', lines, userName: self.MEETMEMO_SYNC?.userName?.() || undefined });
+      }
+    }
     render();
     if (closeExpanded && (closeState.status === 'idle' || closeState.status === 'error')) runClose();
+  }
+  const timeToClose = () => !!(state?.signedIn && state.on && state.close?.alert);
+  const alerting = () => timeToClose() && !closeOpened;
+
+  // The "!" on the collapsed bar, where the tabs are folded away: a click unfolds the panel on Cards.
+  // It floats over the bar's corner and takes no room (ui/widget-theme.css shows it only collapsed).
+  function mountBar() {
+    if (bar?.isConnected) return;
+    const brand = document.querySelector?.('.mm-widget .mm-brand');
+    if (!brand?.parentNode) return;
+    bar ||= btn('mm-close-bang', '!', 'Time to close');
+    bar.removeAttribute?.('title');
+    bar.onclick = (e) => {
+      e?.stopPropagation?.();
+      document.querySelector('.mm-widget.mm-collapsed .mm-collapse-btn')?.click();
+      document.querySelector(COUNT_SEL)?.closest?.('button')?.click();
+    };
+    brand.parentNode.insertBefore(bar, brand.nextSibling);
   }
 
   // ---- the list ----
@@ -510,7 +548,7 @@
       } else if (closeState.status === 'error') {
         body.append(el('div', 'note', closeState.error === 'no_meeting' ? 'Join the meeting first.' : "Couldn't write this yet."));
         const retry = btn('act', 'Retry', 'Try again');
-        retry.addEventListener('click', runClose);
+        retry.addEventListener('click', () => runClose());
         const acts = el('div', 'acts');
         acts.append(retry);
         body.append(acts);
@@ -525,7 +563,7 @@
           try { await navigator.clipboard.writeText(text); cp.textContent = 'Copied'; setTimeout(() => { cp.textContent = 'Copy'; }, 1500); } catch { return; /* blocked */ }
         });
         acts.append(cp);
-        if (stale) { const rf = btn('act', 'Refresh', 'Write it again for how the call has moved on'); rf.addEventListener('click', runClose); acts.append(rf); }
+        if (stale) { const rf = btn('act', 'Refresh', 'Write it again for how the call has moved on'); rf.addEventListener('click', () => runClose(true)); acts.append(rf); }
         body.append(acts);
       }
       box.append(body);
@@ -586,11 +624,13 @@
     order = shown.map((c) => c.id); // real cards only: Close the Conversation is never in this order
     for (const id of [...nodes.keys()]) if (!order.includes(id)) nodes.delete(id);
     if (!shown.length && !setup) parts.push(...emptyStatus());
-    // Close the Conversation (reused from the Claude tab) always offered, reserved as the second
+    // Close the Conversation is always offered: first while it is time to close, otherwise the second
     // visible card once a real one exists; with none yet it is shown on its own, never behind a
-    // fake first card. The visible rank numbers (1, 2, 3, ...) count this combined list, which is
-    // display order only - it never reorders `shown` itself or feeds back into `order`/`placed()`.
-    const slots = shown.length ? [shown[0], 'close', ...shown.slice(1)] : ['close'];
+    // fake first card. Like the cards, it does not move while the reader is using the list. The
+    // visible rank numbers (1, 2, 3, ...) count this combined list, which is display order
+    // only - it never reorders `shown` itself or feeds back into `order`/`placed()`.
+    if (!holding() && !closeExpanded) closeFirst = timeToClose();
+    const slots = closeFirst || !shown.length ? ['close', ...shown] : [shown[0], 'close', ...shown.slice(1)];
     slots.forEach((s, i) => {
       const rank = i + 1;
       parts.push(s === 'close' ? closeNode(rank) : cardNode(s, latest.has(s.id), rank));
@@ -618,7 +658,10 @@
     const n = state?.signedIn && state.on ? fresh().length : 0;
     b.hidden = tabOpen() || !n;
     b.textContent = String(n);
-    root.host.setAttribute('aria-label', n ? `${n} card${n === 1 ? '' : 's'}` : '');
+    let bang = root.querySelector('.bang');
+    if (!bang) { bang = el('span', 'bang', '!'); bang.setAttribute('aria-hidden', 'true'); root.append(bang); }
+    bang.hidden = !alerting();
+    root.host.setAttribute('aria-label', [n ? `${n} card${n === 1 ? '' : 's'}` : '', bang.hidden ? '' : 'time to close'].filter(Boolean).join(', '));
   }
 
   function render() {
@@ -626,6 +669,9 @@
     if (!tabOpen()) { expanded = null; expandedCard = null; order = []; nodes.clear(); closeExpanded = false; closeNodeCache = null; }
     // Spoken lines that came back with the state (another tab, or a reload) are kept.
     for (const c of state?.cards || []) if (c.spoken?.say && !spoken.has(c.id)) spoken.set(c.id, words(c.spoken));
+    if (!timeToClose()) closeOpened = false; // the next alert shows again
+    mountBar();
+    if (bar) bar.hidden = !alerting();
     const visibleIds = [];
     for (const m of mounts) {
       if (m.kind === 'list') visibleIds.push(...renderList(m.root));
@@ -794,7 +840,7 @@
     for (const m of [...mounts]) if (!m.host.isConnected) mounts.delete(m);
     if (!mounts.size) return;
     watch();
-    if (mounted || before !== mounts.size) render();
+    if (mounted || before !== mounts.size || (bar && !bar.isConnected)) render();
   }
   const schedule = () => { if (!scanTimer) scanTimer = setTimeout(scan, 120); };
 

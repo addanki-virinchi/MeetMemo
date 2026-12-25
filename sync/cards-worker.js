@@ -27,7 +27,10 @@
 // After a pass that read new client words (F27), a second lane per meeting asks the backend to
 // sort the cards by usefulness (POST .../cards/sort, Haiku) and then to write the ready answers of
 // the top cards (POST .../cards/ready, only while "Prepare answers" is on). It never holds up a pass:
-// passes keep their own lane. Replies carry the server time `at`; the stored list (`viewAt`) only
+// passes keep their own lane. The Close card (F31) has a third lane: after such a pass, at most every
+// 30 s, the server checks whether this is the moment to close and writes the words ahead of time
+// (POST .../cards/close, the Cards model and effort). The result is `close` in the stored state
+// ({ alert, text, nextStep, at, model, effort }). Replies carry the server time `at`; the stored list (`viewAt`) only
 // ever moves forward, so a slow sort can't undo a newer pass. A failed sort keeps the last order.
 // No wrong-person warning: an older version stored one; it is no longer read or passed on.
 (() => {
@@ -41,6 +44,7 @@
     const v = Number(self.MEETMEMO_CONFIG?.cardsIntervalMs);
     return Number.isFinite(v) && v >= 1000 ? v : MIN_GAP_MS;
   };
+  const CLOSE_GAP_MS = 30_000; // between two closing checks of one meeting: a minute late is fine
   const MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5-6', 'claude-opus-5-5', 'claude-opus-5-6'];
   const EFFORTS = ['low', 'medium', 'high', 'xhigh'];
   const DEFAULT_MODEL = 'claude-haiku-5-5';
@@ -55,10 +59,12 @@
   function createCardsEngine({
     storage, sessionStorage, authority, sync, baseUrl, segmentDocId,
     fetchImpl = (...a) => fetch(...a), now = () => Date.now(),
-    setTimer = (f, ms) => setTimeout(f, ms), log = console, minGapMs = MIN_GAP_MS,
+    setTimer = (f, ms) => setTimeout(f, ms), log = console, minGapMs = MIN_GAP_MS, closeGapMs = CLOSE_GAP_MS,
   }) {
     const lanes = new Map(); // cardsKey -> { running, again, timer, lastRunAt, job }
     const follows = new Map(); // cardsKey -> { running, again, job, noSort, noReady } sort + ready answers
+
+    const closers = new Map(); // cardsKey -> { running, again, timer, lastRunAt, job, off } the closing check
 
     async function call(uid, path, body, retried = false) {
       const auth = await authority.getAuth(retried ? { forceRefresh: true } : undefined);
@@ -201,6 +207,7 @@
         await applyView(job.uid, job.meetingId, data, { error: null, running: false });
         // New client words were read: sort the cards and get the top ones' answers ready.
         if (data.ran?.answer || data.ran?.ask) follow(key, job);
+        if (data.ran?.answer) watchClose(key, job);
       } catch (err) {
         const code = err?.name === 'TimeoutError' ? 'timeout' : err instanceof TypeError ? 'network' : err?.code || 'failed';
         if (code !== 'signed_out' && code !== 'account_changed') {
@@ -236,9 +243,14 @@
         if ((await authority.getUser())?.uid !== job.uid || !(await isOn(job.uid, job.meetingId))) return;
         const base = `/v1/meetings/${encodeURIComponent(job.meetingId)}/ai/cards`;
         const body = { lines: await toLines(job.lines, job.scheme), ...(await commonBody(job.user, job)) };
+        const model = (await cardsChoice()).model;
         const step = async (name, path, b) => {
           try {
-            const data = await call(job.uid, path, b);
+            const data = await call(job.uid, path, b).catch((err) => {
+              // A server from before F31 sorts with its own model and refuses the field.
+              if (name === 'noSort' && err?.code === 'invalid_request') return call(job.uid, path, body);
+              throw err;
+            });
             if (data.busy || (await authority.getUser())?.uid !== job.uid) return;
             await applyView(job.uid, job.meetingId, data);
           } catch (err) {
@@ -248,14 +260,62 @@
             else if (err?.code !== 'signed_out' && err?.code !== 'account_changed') log.warn?.(`[MeetMemo cards] ${name === 'noSort' ? 'sort' : 'ready answers'} failed:`, err?.code || err?.name);
           }
         };
-        if (!f.noSort) await step('noSort', `${base}/sort`, body);
-        if (!f.noReady && await prepareOn()) await step('noReady', `${base}/ready`, { ...body, model: (await cardsChoice()).model });
+        if (!f.noSort) await step('noSort', `${base}/sort`, { ...body, model });
+        if (!f.noReady && await prepareOn()) await step('noReady', `${base}/ready`, { ...body, model });
       } catch (err) {
         log.warn?.('[MeetMemo cards] follow-up failed:', err?.code || err?.message);
       } finally {
         f.running = false;
         if (f.again) runFollow(key, f);
       }
+    }
+
+    // ---- the closing check (F31): its own lane, newest job wins; a failed check changes nothing ----
+    const closePath = (meetingId) => `/v1/meetings/${encodeURIComponent(meetingId)}/ai/cards/close`;
+    async function keepClose(uid, meetingId, close) {
+      const st = await getState(uid, meetingId);
+      if (!close || (st?.close?.at || 0) > (close.at || 0)) return;
+      await patchState(uid, meetingId, { close });
+    }
+    function watchClose(key, job) {
+      let c = closers.get(key);
+      if (!c) { c = { running: false, again: false, timer: null, lastRunAt: 0, job: null, off: false }; closers.set(key, c); }
+      c.job = job;
+      if (c.off) return;
+      if (c.running) { c.again = true; return; }
+      if (c.timer) return;
+      c.timer = setTimer(() => { c.timer = null; runWatchClose(key, c); }, Math.max(0, c.lastRunAt + closeGapMs - now()));
+    }
+    async function runWatchClose(key, c) {
+      const job = c.job;
+      c.running = true;
+      c.again = false;
+      c.lastRunAt = now();
+      try {
+        if ((await authority.getUser())?.uid !== job.uid || !(await isOn(job.uid, job.meetingId))) return;
+        const data = await call(job.uid, closePath(job.meetingId), { lines: await toLines(job.lines, job.scheme), ...(await commonBody(job.user, job)), ...(await cardsChoice()) });
+        if ((await authority.getUser())?.uid !== job.uid) return;
+        if (!data.busy) await keepClose(job.uid, job.meetingId, data.close);
+      } catch (err) {
+        if (err?.code === 'route_not_found') c.off = true; // an older server: not asked again for this meeting
+        else if (err?.code !== 'signed_out' && err?.code !== 'account_changed') log.warn?.('[MeetMemo cards] closing check failed:', err?.code || err?.name);
+      } finally {
+        c.running = false;
+        if (c.again && closers.get(key) === c) watchClose(key, c.job);
+      }
+    }
+    // A tap on the Close card: the words written ahead of time, or new ones.
+    async function close({ tab, meeting, lines, userName, refresh }) {
+      const user = await authority.getUser();
+      if (!user) throw fail('signed_out');
+      const mapping = await mappingFor(user.uid, tab, meeting);
+      if (!mapping?.meetingId) throw fail('no_meeting');
+      const data = await call(user.uid, closePath(mapping.meetingId), {
+        lines: await toLines(lines, mapping.scheme), ...(await commonBody(user, { userName })), ...(await cardsChoice()), open: true, ...(refresh ? { refresh: true } : {}),
+      });
+      if ((await authority.getUser())?.uid !== user.uid) throw fail('account_changed');
+      await keepClose(user.uid, mapping.meetingId, data.close);
+      return data.close;
     }
 
     // ---- tab requests ----
@@ -293,7 +353,7 @@
       return {
         signedIn: true, on, offBy, meetingId: mapping.meetingId,
         cards: st.cards || [], gateOpen: !!st.gateOpen, needed: st.needed || null, lastPass: st.lastPass || null,
-        enabled: st.enabled !== false, error: st.error || null, running: !!st.running,
+        enabled: st.enabled !== false, error: st.error || null, running: !!st.running, close: st.close || null,
       };
     }
 
@@ -359,10 +419,10 @@
     }
 
     function onAccount(user) {
-      for (const map of [lanes, follows]) for (const key of [...map.keys()]) if (!user || !key.startsWith(`${CARDS_PREFIX}${user.uid}:`)) map.delete(key);
+      for (const map of [lanes, follows, closers]) for (const key of [...map.keys()]) if (!user || !key.startsWith(`${CARDS_PREFIX}${user.uid}:`)) map.delete(key);
     }
 
-    return { onTurn, view, open, dismiss, seen, used, onAccount, _lanes: lanes, _follows: follows };
+    return { onTurn, view, open, close, dismiss, seen, used, onAccount, _lanes: lanes, _follows: follows, _closers: closers };
   }
 
   self.MeetMemoCards = { createCardsEngine, cardsKey, CARDS_PREFIX };
@@ -419,11 +479,11 @@
         await push(d);
         return;
       }
-      if (!d.tab || !['open', 'dismiss', 'seen', 'used'].includes(msg?.type)) return;
+      if (!d.tab || !['open', 'close', 'dismiss', 'seen', 'used'].includes(msg?.type)) return;
       let reply;
       try {
-        const args = { meetingId: msg.meetingId, tab: d.tab, meeting: d.meeting, cardId: String(msg.cardId || ''), lines: msg.lines, userName: msg.userName, ids: msg.ids, position: msg.position, action: msg.action };
-        const data = msg.type === 'open' ? await cards.open(args) : msg.type === 'dismiss' ? await cards.dismiss(args) : msg.type === 'used' ? await cards.used(args) : await cards.seen(args);
+        const args = { meetingId: msg.meetingId, tab: d.tab, meeting: d.meeting, cardId: String(msg.cardId || ''), lines: msg.lines, userName: msg.userName, ids: msg.ids, position: msg.position, action: msg.action, refresh: msg.refresh === true };
+        const data = msg.type === 'open' ? await cards.open(args) : msg.type === 'close' ? await cards.close(args) : msg.type === 'dismiss' ? await cards.dismiss(args) : msg.type === 'used' ? await cards.used(args) : await cards.seen(args);
         reply = { type: 'result', reqId: msg.reqId, ok: true, data };
       } catch (err) {
         const code = err?.name === 'TimeoutError' ? 'timeout' : err instanceof TypeError ? 'network' : err?.code || 'failed';
