@@ -74,6 +74,12 @@
    "run_at": "document_start"
   },
   {
+   "matches": ["*://meet.google.com/*-*-*"],
+   "js": ["sync/meet-audio.js"],
+   "run_at": "document_start",
+   "world": "MAIN"
+  },
+  {
    "matches": [
     "*://meet.google.com/*-*-*",
     "*://*.zoom.us/*",
@@ -128,6 +134,7 @@
     "sync/platforms.js",
     "sync/upwork-captions.js",
     "sync/content.js",
+    "sync/report-dock.js",
     "sync/claude-dock.js",
     "ui/markdown.js",
     "sync/assist-dock.js",

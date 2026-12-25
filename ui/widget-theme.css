@@ -283,6 +283,26 @@
   font: 700 9px/13px var(--mm-font, system-ui, sans-serif) !important; text-align: center !important;
 }
 
+/* Report a problem (sync/report-dock.js, F29): left of Screenshot, drawn like it. The amber dot
+   means the call log sees a fault right now. */
+.mm-report {
+  position: relative !important; display: grid !important; place-items: center !important; box-sizing: border-box !important;
+  flex: none !important; width: 30px !important; height: 30px !important; margin: 0 !important; padding: 0 !important;
+  border: 0 !important; border-radius: 9px !important;
+  background: transparent !important; color: #d3d5d9 !important; cursor: pointer !important;
+  transition: background 0.15s, color 0.15s, transform 0.1s !important;
+}
+.mm-report:hover, .mm-report[aria-expanded="true"] { background: var(--mm-surface-2) !important; color: var(--mm-text) !important; }
+.mm-report:active { transform: scale(0.96) !important; }
+.mm-report[aria-busy="true"] { opacity: 0.55 !important; }
+.mm-report:focus-visible { outline: 2px solid var(--mm-green, #66dd95) !important; outline-offset: 1px !important; }
+.mm-report svg { width: 18px !important; height: 18px !important; display: block !important; }
+.mm-header-actions .mm-report.mm-report[data-state="alert"] { color: #ffb057 !important; }
+.mm-report[data-state="alert"]::after {
+  content: '' !important; position: absolute !important; top: 3px !important; right: 3px !important;
+  width: 7px !important; height: 7px !important; border-radius: 50% !important; background: #ffb057 !important;
+}
+
 /* "Back to live": shown when the reader scrolled up and the transcript is not following. */
 .mm-jump-live {
   position: absolute !important;

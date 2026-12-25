@@ -237,7 +237,7 @@ test('V2-EXT-05: the meeting panel has no save-status icon; the header is the Me
   assert.deepEqual(flips, ['screen']);
   // The dock exports them, and the CSS styles the section and shows a dot while the screen is read.
   const dock = read('sync/assist-dock.js');
-  assert.match(dock, /self\.MEETMEMO_ASSIST = \{\n\s*menuItems,/);
+  assert.match(dock, /self\.MEETMEMO_ASSIST = \{\s*menuItems,/);
   for (const id of ['answers', 'documents', 'behaviour', 'screen']) assert.match(dock, new RegExp(`\\{ id: '${id}', label: `), id);
   assert.match(dock, /onClick: \(\) => setScreen\(!screenOn\)/);
   assert.match(dock, /window\.dispatchEvent\(new Event\('meetmemo-menu-changed'\)\)/);

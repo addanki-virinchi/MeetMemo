@@ -426,7 +426,8 @@
       store.add({ ...msg.bug, source: 'auto' }).catch(() => {});
     });
 
-    // The tracker page edits through this port, so the worker stays the only writer.
+    // The tracker page edits through this port, so the worker stays the only writer. The panel's
+    // Report button (sync/report-dock.js) also adds through it, to get the new bug's id back.
     chrome.runtime.onConnect.addListener((port) => {
       if (port.name !== PORT_NAME || port.sender?.id !== chrome.runtime.id) return;
       port.onMessage.addListener(async (msg) => {
