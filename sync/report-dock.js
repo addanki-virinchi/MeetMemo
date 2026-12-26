@@ -18,6 +18,11 @@
 // Each tick turns these into at most one finding (evaluate()); findings are kept as episodes with a
 // start and an end. The button gets an amber dot while a finding is active.
 //
+// Halts (F32): next to the findings, every time captions stop while people talk (from about 10 s of
+// missed speech) is kept with its start, end, likely cause and what ended it, also when it repaired
+// itself. They are written to chrome.storage.local per call and shown on halts.html, which loads this
+// file for CAUSES and describeHalt(). They raise no dot and file no bug.
+//
 // Privacy: counts, times and states only. Caption text is compared in memory (the last three lines)
 // and never stored; speakers are only "you" and "others", never names.
 // Reports go to the internal bug tracker (debug/bug-tracker.js), in this browser only.
@@ -40,6 +45,9 @@
     panelMissingMs: 15000, // lines missing from the panel for this long -> display fault
     savingMs: 30000, // lines waiting this long for the extension's background -> saving fault
     lookBackMs: 30 * 60000, // how far back a click looks for a fault that is already over
+    haltMs: 8000, // speech without any caption for this long -> a halt (checked every tick)
+    asleepMs: 90000, // no tick for this long -> the tab was frozen (a hidden tab still ticks once a minute)
+    maxHalts: 100,
   };
 
   // What the reader sees. `now` / `past`: the headline while it is happening / after it ended.
@@ -53,6 +61,18 @@
     upload: { feature: 'saving', now: 'Lines are kept on this computer but not uploaded', past: 'Uploading failed for a while', next: 'Check your internet connection and that you are signed in. MeetMemo keeps retrying.' },
   };
 
+  // Why captions halted, as far as the tab can tell. `fix` is for whoever repairs it.
+  const CAUSES = {
+    offline: { why: 'The meeting lost its connection', fix: 'Network. Captions can only return after Google Meet reconnects.' },
+    asleep: { why: 'The tab was frozen (computer asleep, or Chrome suspended the tab)', fix: 'Nothing runs in a frozen tab. Not a caption fault.' },
+    dropped: { why: 'Captions arrived but MeetMemo lost them before the panel', fix: 'Bug in MeetMemo: the path from googlemeet.inline.js to the MeetMemo-message event.' },
+    unreadable: { why: 'Google Meet sent caption data that MeetMemo could not read', fix: 'Google Meet probably changed its caption format: check the decoder in googlemeet.inline.js.' },
+    'channel-closed': { why: 'The caption connection to Google Meet was closed', fix: 'Reopening the caption data channels (sync/meet-recovery.js, googlemeet.inline.js).' },
+    'control-closed': { why: 'The control connection to Google Meet was closed, so captions could not be requested again', fix: 'The media-session channel was gone: MeetMemo must find the new one.' },
+    'meet-silent': { why: 'Connected, but Google Meet stopped sending captions', fix: 'The caption subscription probably lapsed: see how soon MeetMemo asked again, and whether that brought them back.' },
+    unknown: { why: 'No caption arrived; the cause could not be measured', fix: '' },
+  };
+
   const squash = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
   const clock = (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   function span(ms) {
@@ -60,7 +80,27 @@
     return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
   }
 
-  function createRecorder({ now = () => Date.now(), platform = 'googlemeet', config = {}, onFinding = () => {} } = {}) {
+  const haltLine = (h, t) => {
+    const d = describeHalt(h);
+    return `- ${clock(h.from)} for ${span((h.to ?? t) - h.from)}${h.heardMs ? ` (${span(h.heardMs)} of speech)` : ''}: ${d.why}. ${d.end}.${h.state ? ` [${h.state}${h.hidden ? ', tab hidden' : ''}]` : ''}`;
+  };
+  // One halt in words, for the page and the report.
+  function describeHalt(h) {
+    const f = FINDINGS[h.cause];
+    const why = f ? f.past : (CAUSES[h.cause] || CAUSES.unknown).why;
+    let end = 'Had not come back when the call was left';
+    if (h.end === 'paused') end = 'Transcription was paused';
+    else if (h.end === 'woke') end = 'The tab woke up';
+    else if (h.end === 'reloaded') end = 'Had not come back when the tab was refreshed or closed';
+    else if (h.to && f) end = 'Working again';
+    else if (h.to) {
+      const tries = [h.requests && `${h.requests} caption request${h.requests > 1 ? 's' : ''}`, h.rebuilds && `${h.rebuilds} reconnect${h.rebuilds > 1 ? 's' : ''}`].filter(Boolean).join(' and ');
+      end = tries ? `Came back ${span(h.to - h.actionAt)} after MeetMemo's last attempt (${tries})` : 'Came back by itself';
+    } else if (h.requests || h.rebuilds) end += ` (${h.requests || 0} caption requests, ${h.rebuilds || 0} reconnects did not help)`;
+    return { why, end, fix: f ? '' : (CAUSES[h.cause] || CAUSES.unknown).fix };
+  }
+
+  function createRecorder({ now = () => Date.now(), platform = 'googlemeet', config = {}, onFinding = () => {}, health = () => null } = {}) {
     const cfg = { ...DEFAULTS, ...config };
     const newSide = () => ({ lastVoiceAt: 0, lastCaptionAt: 0, owedMs: 0, owedFrom: 0, captions: 0 });
     let s;
@@ -72,6 +112,7 @@
         lines: [], // the last three captured lines, in memory only: { id, text, at }
         panelBadSince: 0, panel: 'unknown', pendingSince: 0, offlineSince: 0,
         facts: {}, current: null, episodes: [], buckets: [],
+        halts: [], halt: null, owedFrom: 0, tickAt: 0, healthy: null,
       };
     }
     reset();
@@ -101,6 +142,7 @@
         if (!m || m.type === 'chat' || m.messageId == null || !String(m.text ?? '').trim()) continue;
         const mine = isSelf(m);
         const side = mine ? s.you : s.others;
+        if (s.halt) endHalt(t, 'back');
         side.lastCaptionAt = t; side.owedMs = 0; side.captions += 1;
         s.lastCaptionAt = t; s.owedMs = 0;
         bucket(t)[mine ? 'youCap' : 'othersCap'] += 1;
@@ -134,7 +176,9 @@
       }
       if (anyone) {
         if (t - s.lastVoiceAt > cfg.sideQuietMs) s.owedMs = 0;
+        if (!s.owedMs) s.owedFrom = t - heardMs;
         s.owedMs += heardMs;
+        if (s.halt) s.halt.heardMs += heardMs;
         s.lastVoiceAt = t;
       }
     }
@@ -176,6 +220,66 @@
       return null;
     }
 
+    // ---- halts: every stop of the captions, short ones too, with cause and ending ----
+    function keepHalt(h) {
+      s.halts.push(h);
+      if (s.halts.length > cfg.maxHalts) s.halts.shift();
+      return h;
+    }
+    // Attempts of the one recovery mechanism (sync/meet-recovery.js) since captions last worked.
+    function countTries(h, w) {
+      if (!w) return;
+      const base = s.healthy || {};
+      h.requests = Math.max(0, (w.requests || 0) - (base.requests || 0));
+      h.rebuilds = Math.max(0, (w.rebuilds || 0) - (base.rebuilds || 0));
+      h.actionAt = h.requests || h.rebuilds ? w.lastActionAt || 0 : 0;
+    }
+    function endHalt(t, end) {
+      if (end === 'back') countTries(s.halt, health() || s.facts.health);
+      s.halt.to = t; s.halt.end = end;
+      s.halt = null;
+    }
+    // The strongest evidence wins and stays: later samples also see what the recovery itself changed.
+    const STRENGTH = ['unknown', 'meet-silent', 'control-closed', 'channel-closed', 'unreadable', 'dropped', 'offline'];
+    function findCause(t, h, w) {
+      if (s.offlineSince) return 'offline';
+      if (!w) return 'unknown';
+      if (w.lastRawAt > h.from && w.lastRawAt !== h.rawAt) { h.rawAt = w.lastRawAt; h.packets += 1; }
+      if (w.lastParsedAt > h.from + 2000 && t - w.lastParsedAt >= 3000) return 'dropped';
+      // A few packets that are not captions are normal after a request.
+      if (h.packets >= 3 && !(w.lastParsedAt > h.from)) return 'unreadable';
+      if (!h.rebuilds && ['closed', 'closing', 'missing'].includes(w.channel)) return 'channel-closed';
+      if (['closed', 'closing', 'missing'].includes(w.media)) return 'control-closed';
+      return 'meet-silent';
+    }
+    function trackHalt(t, f) {
+      const slept = s.tickAt && t - s.tickAt >= cfg.asleepMs && s.lastCaptionAt <= s.tickAt;
+      if (f.paused) { if (s.halt) endHalt(t, 'paused'); s.owedFrom = 0; return; }
+      if (slept && !s.halt) keepHalt({ from: s.tickAt, to: t, end: 'woke', cause: 'asleep', heardMs: 0 });
+      const w = f.health;
+      if (!s.halt) {
+        const offline = s.offlineSince && t - s.offlineSince >= cfg.haltMs;
+        const silent = s.audio && s.owedMs >= cfg.haltMs && t - s.lastVoiceAt <= cfg.tickMs * 2 && s.owedFrom >= s.lastCaptionAt - cfg.tickMs;
+        if (offline || silent) {
+          const from = Math.max(s.lastCaptionAt, offline ? s.offlineSince : s.owedFrom);
+          s.halt = keepHalt({ from, to: null, end: null, cause: 'unknown', heardMs: s.owedMs, packets: 0, never: !s.lastCaptionAt });
+        } else if (!s.owedMs) s.healthy = w; // the attempts made from here on belong to the next halt
+      }
+      if (!s.halt) return;
+      countTries(s.halt, w);
+      const cause = findCause(t, s.halt, w);
+      if (STRENGTH.indexOf(cause) > STRENGTH.indexOf(s.halt.cause)) s.halt.cause = cause;
+      if (w) s.halt.state = `peer ${w.peer}, captions ${w.channel}, control ${w.media}`;
+      if (f.hidden) s.halt.hidden = true;
+    }
+    // Everything that interrupted this call, oldest first. Findings about everyone's captions are
+    // left out because the halts already cover them.
+    function halts() {
+      const other = s.episodes.filter((e) => !['stalled', 'paused'].includes(e.code)).map((e) => ({ from: e.from, to: e.to, end: e.to ? 'back' : null, cause: e.code, detail: e.detail }));
+      return [...s.halts, ...other].sort((a, b) => a.from - b.from).map((h) => ({ ...h }));
+    }
+    const callInfo = () => ({ startedAt: s.startedAt, audio: s.audio });
+
     function detail(code) {
       if (code === 'stalled') {
         const h = s.facts.health;
@@ -201,7 +305,7 @@
         reset(facts.meeting || null);
         s.self = self;
       }
-      s.facts = { paused: !!facts.paused, sync: facts.sync || null, health: facts.health || null, upload: facts.upload || null };
+      s.facts = { paused: !!facts.paused, sync: facts.sync || null, health: facts.health || null, upload: facts.upload || null, hidden: !!facts.hidden };
       if (!s.meeting) return null;
       if (s.facts.paused) {
         // Captions are ignored on purpose while paused: nothing is owed afterwards.
@@ -213,6 +317,8 @@
       // 'missing' and 'closed' are the lobby and a call that ended, not a fault.
       if (['disconnected', 'failed'].includes(s.facts.health?.peer)) s.offlineSince ||= t; else s.offlineSince = 0;
 
+      trackHalt(t, s.facts);
+      s.tickAt = t;
       const code = evaluate(t, s.facts);
       if (code !== (s.current?.code || null)) {
         if (s.current) s.current.to = t;
@@ -279,6 +385,9 @@
           ? s.episodes.slice(-20).map((e) => `- ${clock(e.from)} to ${e.to ? clock(e.to) : 'now'} (${span((e.to ?? t) - e.from)}): ${e.code}. ${e.detail}`)
           : ['- none']),
         '',
+        '## Every caption halt in this call, short ones too',
+        ...(s.halts.length ? s.halts.slice(-20).map((h) => haltLine(h, t)) : ['- none']),
+        '',
         '## Minute by minute (seconds of sound / caption updates)',
         '| time | you | others | fault |',
         '|---|---|---|---|',
@@ -293,21 +402,24 @@
     }
 
     // For a tab refresh: everything the report needs, still counts and times only.
-    const save = () => JSON.stringify({ v: 1, meeting: s.meeting, at: now(), startedAt: s.startedAt, episodes: s.episodes, buckets: s.buckets });
+    const save = () => JSON.stringify({ v: 1, meeting: s.meeting, at: now(), startedAt: s.startedAt, episodes: s.episodes, buckets: s.buckets, halts: s.halts });
     function restore(json) {
       let d;
       try { d = JSON.parse(json); } catch { return false; }
       if (d?.v !== 1 || !d.meeting || d.meeting !== s.meeting || !Array.isArray(d.episodes) || !Array.isArray(d.buckets)) return false;
       s.startedAt = d.startedAt;
       s.episodes = [...d.episodes.map((e) => ({ ...e, to: e.to ?? d.at })), ...s.episodes].slice(-cfg.maxEpisodes);
+      const before = Array.isArray(d.halts) ? d.halts.map((h) => (h.end ? h : { ...h, to: d.at, end: 'reloaded' })) : [];
+      s.halts = [...before, ...s.halts].slice(-cfg.maxHalts);
       s.buckets = [...d.buckets.filter((b) => b.at < (s.buckets[0]?.at ?? Infinity)), ...s.buckets].slice(-cfg.maxBuckets);
       return true;
     }
 
-    return { onSelf, onSpeech, onAudio, tick, verdict, report, save, restore, reset, meeting: () => s.meeting, config: cfg };
+    return { onSelf, onSpeech, onAudio, tick, halts, callInfo, verdict, report, save, restore, reset, meeting: () => s.meeting, config: cfg };
   }
 
-  self.MeetMemoReport = { createRecorder, FINDINGS, DEFAULTS, squash };
+  const HALTS_PREFIX = 'meetmemo_halts:'; // chrome.storage.local, one entry per call (its sync session id)
+  self.MeetMemoReport = { createRecorder, FINDINGS, CAUSES, DEFAULTS, HALTS_PREFIX, describeHalt, haltLine, span, squash };
 
   // ---------------- meeting-tab glue ----------------
   const doc = self.document;
@@ -320,6 +432,7 @@
 
   const recorder = createRecorder({
     platform: self.MeetMemoPlatforms.NAMES[platform],
+    health: () => attempt(() => self.MEETMEMO_MEET_RECOVERY.stats()),
     // Logged even if nobody clicks.
     onFinding: (code) => {
       if (!['stalled', 'you-missing', 'others-missing', 'display'].includes(code)) return;
@@ -374,6 +487,31 @@
     } catch { /* extension reloaded */ }
   }
 
+  // ---- the halt log shown on halts.html ----
+  // Only this tab writes its own call's entry, so tabs never overwrite each other.
+  const KEEP_CALLS = 40;
+  let written = '';
+  let writtenAt = 0;
+  let pruned = false;
+  async function writeHalts(m) {
+    const items = recorder.halts();
+    const mark = m.sessionId + JSON.stringify(items);
+    const t = Date.now();
+    if (mark === written && t - writtenAt < 60000) return;
+    written = mark; writtenAt = t;
+    const entry = { v: 1, platform, code: m.meetingCode, version, seenAt: t, ...recorder.callInfo(), items };
+    try {
+      const uid = (await self.MeetMemoSession?.currentUser?.())?.uid ?? null;
+      await chrome.storage.local.set({ [HALTS_PREFIX + m.sessionId]: { ...entry, uid } });
+      if (pruned || !chrome.storage.local.getKeys) return;
+      pruned = true;
+      const keys = (await chrome.storage.local.getKeys()).filter((k) => k.startsWith(HALTS_PREFIX));
+      if (keys.length <= KEEP_CALLS) return;
+      const all = Object.entries(await chrome.storage.local.get(keys)).sort((a, b) => b[1].seenAt - a[1].seenAt);
+      await chrome.storage.local.remove(all.slice(KEEP_CALLS).map(([k]) => k));
+    } catch { written = ''; /* storage busy or extension reloaded: the next tick tries again */ }
+  }
+
   let restored = false;
   function sample() {
     const m = attempt(() => self.MEETMEMO_SYNC.currentMeeting());
@@ -386,6 +524,7 @@
       sync,
       health: attempt(() => { const { sync: _, ...h } = self.MEETMEMO_MEET_RECOVERY.stats(); return h; }),
       upload,
+      hidden: doc.visibilityState === 'hidden',
       inStore: (x) => attempt(() => inStore(x)),
       onScreen: (x) => attempt(() => onScreen(x)),
     });
@@ -393,6 +532,7 @@
     if (recorder.meeting()) {
       if (!restored) { restored = true; attempt(() => recorder.restore(sessionStorage.getItem(STORE))); }
       attempt(() => sessionStorage.setItem(STORE, recorder.save()));
+      if (m) writeHalts(m);
     }
     return code;
   }
@@ -528,9 +668,8 @@
 
   let last = 0;
   setInterval(() => {
-    if (!enabled) return;
     try {
-      mount();
+      if (enabled) mount(); // without the tracker there is no button, but halts are still logged
       if (card && !button?.isConnected) closeCard();
       const t = Date.now();
       if (t - last >= DEFAULTS.tickMs) { last = t; update(sample()); }

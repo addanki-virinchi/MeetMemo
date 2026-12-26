@@ -69,6 +69,7 @@ A `speech` event with more than 5 messages (or more than 1 in the first 3 s) is 
 - `meetmemo_live:<uid>:…`: live auto-answer cards (legacy and default off).
 - `meetmemo_claude:<uid>:…`: Claude-tab answers. `meetmemo_q:…`: queued questions.
 - `meetmemo_cards:<uid>:<meetingId>`: v3 Cards state.
+- `meetmemo_halts:<sessionId>` (local): one call's caption halts (F32), written only by its tab.
 - `meetmemo_prefs` (local): includes `aiModel`/`aiEffort` (Claude tab, Immediate AI) and `cardsModel`/`cardsEffort` (Cards, Background AI); they are independent (F8, F16). `screenCapture` (shared-screen reading, F18): only `true` turns it on; missing = off. `screenIntervalSec` (F18): 3, 5, 10, 15, 30 or 60; anything else = `screenIntervalMs` from config. `cardsEnabled` (F25): only `false` turns Cards off for every meeting; missing = on. `cardsPrepare` (F27, "Prepare answers" in the Cards picker): only `false` stops ready answers; missing = on. Efforts are `low`/`medium`/`high`/`xhigh` ("Extra high"). Also `meetmemo_sync_status`, `meetmemo_sync_meetings`, `meetmemo_upwork_calls`, `meetmemo_teams_call`.
 
 ### Backend routes (all behind `requireAuth` except `/v1/auth`)
@@ -425,6 +426,8 @@ Each entry gives what the feature does, where it lives, what must keep working, 
 - Known limits: the class names belong to Meet, Zoom and Teams and can change. Where the shared screen and the faces go inside the freed space is each platform's own layout.
 - Tests: `STRIP-01..05` (runs the layout code cut from the bundle on each platform: reserved when open, freed when collapsed, not brought back by a window resize, identical after expanding, starts collapsed). The real pages need manual check 19.
 
+- **Fixed 2026-12-26**: dropping the CSS strip was not enough on Meet and Zoom. `body.MeetMemo-sidebar-on` stayed on while collapsed, and while it is on `googlemeet.inline.js` and `zoom.inline.js` report `window.innerWidth` (Meet: also `clientWidth`) **320px too small**, so the page still laid itself out for a narrow window. The class is now off while collapsed, and on Meet the two background rules (`body`, `.R3Gmyc`) are skipped too, so no rule touches Meet's own elements. `STRIP-01..06` check the class and the width.
+
 ### F31. Time to close: the Close card watches the call (2026-12-25)
 - What: the Cards model follows the call and decides when the client is ready to close. Then an orange round **"!"** sits on the Cards tab's corner (and on the MeetMemo mark while the panel is collapsed), and **Close the Conversation moves to first place**. Two clicks: Cards, then Close; the line is already written. No label and no extra space: the "!" is absolutely positioned.
 - **What counts as a close comes from the user's Meeting documents** (F10), so it can differ per client: a section such as "What counts as a close" or "Goal of the call". When no document says, it is the client agreeing to start the contract or to an audit of what they have done so far.
@@ -441,6 +444,15 @@ Each entry gives what the feature does, where it lives, what must keep working, 
 - Must keep: the Claude tab's Close button and prompt are unchanged (invariant 10) and its model is never used here (invariant 13); passes, taps and captions never wait for a check (invariant 11); an open line never changes while it is read; the list never moves while in use.
 - Known limits: the timing and the mirroring are the model's judgement and are not covered by automated tests. Check them on past calls and with manual check 20.
 - Tests: backend `CLOSE-01..04`; extension `CLOSE-EXT-01..02`, `CARDS-CLOSE-01` (older server).
+
+### F32. Transcription log: every caption halt, with its reason (2026-12-26)
+- What: `halts.html`, linked as **Transcription log** in the navigation of every page. Per call: each halt's start, length, seconds of speech missed, reason and how it ended (by itself, after MeetMemo's last attempt, or not at all), plus the reasons of all calls by frequency. Copy report gives Markdown. Automatic, no click; follows a running call live.
+- Difference from F29: F29 raises a fault (amber dot, bug) after 20 s and does not say how it ended. This also keeps the short halts that repair themselves, from about 10 s of missed speech, and raises nothing. F29's report lists them too.
+- Reasons (`CAUSES` in `sync/report-dock.js`, strongest evidence wins): `offline`, `dropped` (parsed but never reached the tab), `unreadable` (3+ packets, none a caption), `channel-closed`, `control-closed` (media-session), `meet-silent` (all open, nothing sent), `asleep` (no tick for 90 s), `unknown`. F29's one-sided, display, saving and upload findings are listed as well.
+- How: `trackHalt` / `findCause` / `endHalt` in the F29 recorder, on its 5 s tick, from `MEETMEMO_MEET_RECOVERY.stats()`. The tab writes `meetmemo_halts:<sessionId>` (`chrome.storage.local`) on a change, else once a minute; the newest 40 calls are kept. The page loads `report-dock.js` for the wording.
+- Must keep: read-only like F29 (no `MeetMemo-rtc`, no second recovery); no text or names; one writer per entry (its tab); the page shows only the signed-in account's calls (and signed-out ones); works with `internalBugTracker: false`.
+- Known limits: halts under about 10 s of speech are not seen. Zoom, Teams: no sound signal, so captions that just stop are not detected. Music or a shared video can look like speech. Upwork is not logged.
+- Tests: `HALT-01..06`. A real call needs manual check 21.
 
 ### F21. GitHub Actions CI and gated deploy (2026-12-14)
 - What: every push to `main` runs the extension tests (one file at a time, `--test-concurrency=1`), the backend tests and `check:secrets`, then uploads the extension as the artifact `meetmemo-extension-<sha>`. Render deploys the backend only after those checks pass.
@@ -478,9 +490,9 @@ npm run test:backend   # backend    (cd backend && npm test; run `npm install` t
 npm run test:all       # both
 ```
 
-Baseline: **extension 211 pass, backend 118 pass, 0 fail** (2026-12-25, time to close, F31). Run the extension suite one file at a time (`npm test -- --test-concurrency=1`, as CI does) when timing tests flake. `PLATFORM-04` and `SYNC-01` use real timers and can time out once under a heavily loaded machine (for example during `test:all`); they pass on re-run. A new feature adds tests with a new id prefix and updates the counts here.
+Baseline: **extension 218 pass, backend 118 pass, 0 fail** (2026-12-26, transcription log, F32). Run the extension suite one file at a time (`npm test -- --test-concurrency=1`, as CI does) when timing tests flake. `PLATFORM-04` and `SYNC-01` use real timers and can time out once under a heavily loaded machine (for example during `test:all`); they pass on re-run. A new feature adds tests with a new id prefix and updates the counts here.
 
-Test id prefixes: `SYNC`, `PLATFORM`, `UPWORK`, `ROUTING`, `ROUTE`, `AUTH`, `GOOGLE`, `SHARE`, `VIEW`, `VIEW-LIVE`, `VIEW-AI`, `PAGES`, `PRIVACY`, `UI`, `PANEL-PAUSE`, `PANEL-FOLLOW`, `PANEL-PERF`, `SYNC-PERF`, `BUNDLE`, `EXPORT`, `FORMAT`, `BUGS`, `V2-ASK`, `V2-CALC`, `V2-PROMPT`, `V2-EXT`, `V2-RECAP`, `V2-MOD`, `MOD`, `AI-CLIENT`, `AI-ROUTE`, `ASSIST*`, `CTX`, `BEHAVIOUR*`, `LIVE*`, `CARDS*` (incl. `CARDS-INTERVAL`), `CONTEXT`, `DUAL`, `SCREEN`, `SCREEN-EXT`, `ASK-IMG`, `ASK-IMG-EXT`, `CACHE`, `SCREENSHOT`, `AI-LOG`, `AI-LOG-EXT`, `CARDS-PICK`, `CARDS-OFF`, `DRIVE`, `MEET-CAPTURE`, `MEET-SYNC`, `CARDS-SORT-EXT`, `CARDS-READY-UI`, `LEARN`, `RESIZE`, `CARDS-CLOSE`, `REPORT`, `STRIP`, `CLOSE`, `CLOSE-EXT`.
+Test id prefixes: `SYNC`, `PLATFORM`, `UPWORK`, `ROUTING`, `ROUTE`, `AUTH`, `GOOGLE`, `SHARE`, `VIEW`, `VIEW-LIVE`, `VIEW-AI`, `PAGES`, `PRIVACY`, `UI`, `PANEL-PAUSE`, `PANEL-FOLLOW`, `PANEL-PERF`, `SYNC-PERF`, `BUNDLE`, `EXPORT`, `FORMAT`, `BUGS`, `V2-ASK`, `V2-CALC`, `V2-PROMPT`, `V2-EXT`, `V2-RECAP`, `V2-MOD`, `MOD`, `AI-CLIENT`, `AI-ROUTE`, `ASSIST*`, `CTX`, `BEHAVIOUR*`, `LIVE*`, `CARDS*` (incl. `CARDS-INTERVAL`), `CONTEXT`, `DUAL`, `SCREEN`, `SCREEN-EXT`, `ASK-IMG`, `ASK-IMG-EXT`, `CACHE`, `SCREENSHOT`, `AI-LOG`, `AI-LOG-EXT`, `CARDS-PICK`, `CARDS-OFF`, `DRIVE`, `MEET-CAPTURE`, `MEET-SYNC`, `CARDS-SORT-EXT`, `CARDS-READY-UI`, `LEARN`, `RESIZE`, `CARDS-CLOSE`, `REPORT`, `STRIP`, `CLOSE`, `CLOSE-EXT`, `HALT`.
 
 ### Manual checks (not covered by automated tests)
 The real panel in a live meeting, and replay runs against the real Claude API, can't be tested here. Before pushing a change to the panel, capture, sync or AI, reload the extension (`chrome://extensions` → Reload), refresh the meeting tab, and on **each platform the change can affect (Meet, Zoom web, Teams, Upwork)** check:
@@ -528,7 +540,12 @@ The real panel in a live meeting, and replay runs against the real Claude API, c
 
 20. Time to close (F31), in a real call with a document that says what counts as a close: no "!" while the client explains the problem or has an open question. When they ask about price, start or next steps, the orange "!" appears on the Cards tab within about a minute, without moving anything. Click Cards: Close is first. Click it: the line is there at once and sounds like the client's own words; the "!" is gone. Raise a new worry before opening it: the "!" goes away until it is answered. Collapse the panel during an alert: the "!" is on the MeetMemo mark, and a click opens Cards. Captions keep flowing the whole time.
 
+21. Transcription log (F32), on Meet: open Transcription log from any page during a call; the call is listed within about 10 s. Turn Wi-Fi off for 60 s while someone talks, then on: a halt appears by itself, "The meeting lost its connection", and gets its ending when captions return. Mute everyone for 2 minutes: nothing is added. Captions keep flowing the whole time.
+
+22. Collapsed layout (F30), on Meet: same call and window size, note the tile positions with the extension disabled, then with MeetMemo collapsed: they match. Expand and collapse again without a refresh: still the same.
+
 ## 5. Change log
+- 2026-12-26: Transcription log page (F32): every caption halt is recorded by itself with length, reason and ending. Collapsed layout fix (F30): Meet and Zoom no longer see a window 320px too narrow while the panel is collapsed. Tests `HALT-01..06`, `STRIP-06`; `V2-EXT-05` passes on CRLF checkouts.
 - 2026-12-25: Time to close (F31). The Cards model watches the call and shows an orange "!" on the Cards tab when the client is ready; Close the Conversation is then first, with a line already written that mirrors the client. What counts as a close comes from the Meeting documents (default: contract or audit). Card sorting uses the user's Cards model. Tests `CLOSE-01..04`, `CLOSE-EXT-01..02`, manual check 20.
 - 2026-12-25: Collapsing the panel gives its reserved 352px strip back to the meeting on Meet, Zoom and Teams, so the shared screen fills the width instead of leaving a black area on the right (F30). The collapsed header shrinks to its controls, and on Teams it sits below the call toolbar. Tests `STRIP-01..05`, manual check 19.
 - 2026-12-25: One-click call report (F29). A flag button left of Screenshot saves a report that says which stage of the transcription broke, for whom and since when, from a rolling log of timings and counts (no audio, video, text or names). Read-only: the capture path is unchanged. Tests `REPORT-01..15`; `V2-EXT-05` no longer fails on a Windows (CRLF) checkout.

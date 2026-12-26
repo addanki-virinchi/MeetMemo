@@ -15,6 +15,7 @@
         <a href="history.html">Meetings</a>
         <a href="behaviour.html">AI behaviour</a>
         <a href="settings.html">Settings</a>
+        <a href="halts.html">Transcription log</a>
         <a href="help.html">Help</a>
         <a href="privacy.html" aria-current="page">Privacy</a>
       </nav>
@@ -59,7 +60,7 @@
       <ul>
         <li><strong>MeetMemo server:</strong> transcripts are sent over an encrypted (HTTPS) connection to the MeetMemo service, which is hosted on Render.</li>
         <li><strong>Database:</strong> the server stores them in Google Cloud Firestore, which encrypts data at rest. The database refuses every direct connection; only the MeetMemo server can read or write it.</li>
-        <li><strong>On your computer:</strong> lines waiting to be uploaded are kept briefly in your browser's extension storage, so nothing is lost if the connection drops. Lines are removed from your computer once saved. Lines waiting for a different account to sign in are kept for up to 7 days. Your sign-in session is also stored in the browser.</li>
+        <li><strong>On your computer:</strong> lines waiting to be uploaded are kept briefly in your browser's extension storage, so nothing is lost if the connection drops. Lines are removed from your computer once saved. Lines waiting for a different account to sign in are kept for up to 7 days. Your sign-in session is also stored in the browser. The <a href="halts.html">Transcription log</a> (when captions halted in recent calls, and why) is also kept only in this browser: times, connection states and the meeting code, never what was said.</li>
       </ul>
 
       <h2 id="who">Who can see your transcripts</h2>

@@ -295,3 +295,126 @@ test('REPORT-15: the panel still renders what the button and the display check r
   assert.equal(c.split('className:"mm-transcript-scroll ').length - 1, 1, 'the list the display check reads');
   assert.equal(c.split('className:"mm-jump-live"').length - 1, 1);
 });
+
+// ---------------------------------------------------------------- halts (F32)
+
+const HEALTH = { peer: 'connected', channel: 'open', media: 'open', requests: 0, rebuilds: 0, failures: 0, lastRawAt: 0, lastParsedAt: 0, lastActionAt: 0 };
+
+test('HALT-01: a short halt that repairs itself is logged with its length and ending, without raising a fault', () => {
+  const c = call({ facts: { health: HEALTH } });
+  c.step(BOTH, 5);
+  c.step({ sound: ['others'] }, 3);
+  c.step(BOTH, 3);
+  const [h, ...more] = c.r.halts();
+  assert.equal(more.length, 0);
+  assert.equal(h.cause, 'meet-silent');
+  assert.equal(h.end, 'back');
+  assert.ok(h.to - h.from >= 10000 && h.to - h.from <= 25000, String(h.to - h.from));
+  assert.ok(h.heardMs >= 10000);
+  assert.equal(load().describeHalt(h).end, 'Came back by itself');
+  assert.equal(c.found.length, 0, 'no bug filed, no dot');
+  assert.match(c.r.report(), /Every caption halt[\s\S]*Google Meet stopped sending captions/);
+});
+
+test('HALT-02: normal calls, silence and pauses are not halts', () => {
+  const c = call({ facts: { health: HEALTH } });
+  c.step(BOTH, 60);
+  c.step({}, 60);
+  c.step({ sound: ['others'], captions: ['others'] }, 60);
+  c.step({ sound: ['you', 'others'], paused: true }, 20);
+  c.step(BOTH, 5);
+  assert.equal(c.r.halts().length, 0);
+});
+
+test('HALT-03: the cause comes from the state of the connection, and the recovery attempts are counted', () => {
+  const cause = (health) => {
+    const c = call({ facts: { health: HEALTH } });
+    c.step(BOTH, 5);
+    c.step({ sound: ['others'], health: { ...HEALTH, ...health } }, 6);
+    return c.r.halts()[0].cause;
+  };
+  assert.equal(cause({ peer: 'disconnected' }), 'offline');
+  assert.equal(cause({ channel: 'closed' }), 'channel-closed');
+  assert.equal(cause({ media: 'closed' }), 'control-closed');
+  assert.equal(cause({}), 'meet-silent');
+  assert.equal(cause({ lastRawAt: 1_800_000_040_000, lastParsedAt: 1_800_000_040_000 }), 'dropped');
+
+  const c = call({ facts: { health: { ...HEALTH, requests: 7 } } });
+  c.step(BOTH, 5);
+  for (let i = 1; i <= 4; i += 1) c.step({ sound: ['others'], health: { ...HEALTH, requests: 7, lastRawAt: 1_800_000_030_000 + i * 5000 } });
+  assert.equal(c.r.halts()[0].cause, 'unreadable', 'packets keep coming, none is a caption');
+
+  const d = call({ facts: { health: { ...HEALTH, requests: 7 } } });
+  d.step(BOTH, 5);
+  d.step({ sound: ['others'], health: { ...HEALTH, requests: 9, rebuilds: 1, channel: 'missing', lastActionAt: 1_800_000_040_000 } }, 6);
+  const h = d.r.halts()[0];
+  assert.deepEqual([h.requests, h.rebuilds, h.cause, h.to], [2, 1, 'meet-silent', null], 'only this halt\'s attempts; a channel being rebuilt is not the cause');
+  assert.match(load().describeHalt(h).end, /Had not come back.*2 caption requests, 1 reconnects/);
+});
+
+test('HALT-04: a frozen tab is logged, a throttled hidden tab is not, and a refresh ends an open halt', () => {
+  const c = call({ facts: { health: HEALTH } });
+  c.step(BOTH, 5);
+  c.wait(50000);
+  c.step({});
+  assert.equal(c.r.halts().length, 0, 'hidden tabs tick once a minute');
+  c.wait(10 * 60000);
+  c.step({});
+  assert.deepEqual([...c.r.halts()].map((h) => [h.cause, h.end]), [['asleep', 'woke']]);
+  c.step({ sound: ['others'] }, 6);
+  const next = call({ facts: { health: HEALTH } });
+  assert.equal(next.r.restore(c.r.save()), true);
+  assert.deepEqual([...next.r.halts()].map((h) => h.end), ['woke', 'reloaded']);
+});
+
+test('HALT-05: every call is written for the log page, without text or names, also without the bug tracker', async () => {
+  for (const tracker of [true, false]) {
+    const p = await tab({ tracker });
+    await p.run();
+    const e = p.browser.local.data.get('meetmemo_halts:s1');
+    assert.equal(e.code, 'abc-defg-hij');
+    assert.equal(e.platform, 'googlemeet');
+    assert.deepEqual(e.items, []);
+    assert.equal(e.uid, null);
+  }
+  const c = call({ facts: { health: HEALTH } });
+  c.step(BOTH, 5);
+  c.step({ sound: ['others'] }, 6);
+  assert.doesNotMatch(JSON.stringify(c.r.halts()), /secret|Dana|spaces/);
+});
+
+test('HALT-06: the log page lists this account\'s calls with reason and ending, and every page links to it', async () => {
+  const html = read('halts.html');
+  const ids = {};
+  for (const [, id] of html.matchAll(/\sid="([^"]+)"/g)) { ids[id] = node(id); ids[id].replaceChildren = (...k) => { ids[id].children = k; }; }
+  const browser = createBrowser();
+  const base = { v: 1, platform: 'googlemeet', version: '1', audio: true, startedAt: 1_800_000_000_000, seenAt: 1_800_000_600_000 };
+  const halt = { from: 1_800_000_300_000, to: 1_800_000_330_000, end: 'back', cause: 'meet-silent', heardMs: 20000, requests: 2, rebuilds: 0, actionAt: 1_800_000_328_000 };
+  await browser.local.set({
+    meetmemo_session: { uid: 'A', email: 'a@example.com' },
+    'meetmemo_halts:1': { ...base, uid: 'A', code: 'aaa-aaaa-aaa', items: [halt] },
+    'meetmemo_halts:2': { ...base, uid: 'B', code: 'bbb-bbbb-bbb', items: [halt] },
+    'meetmemo_halts:3': { ...base, uid: 'A', code: 'ccc-cccc-ccc', items: [] },
+  });
+  const copied = [];
+  runClassic(['extension-auth/session.js', 'sync/platforms.js', 'sync/report-dock.js', 'halts.js'], {
+    chrome: browser.chromeFor(), document: { getElementById: (id) => ids[id], createElement: node, documentElement: node('html') },
+    location: { protocol: 'chrome-extension:', host: 'ext', hostname: 'ext', pathname: '/halts.html' },
+    navigator: { clipboard: { writeText: async (x) => { copied.push(x); } } },
+  });
+  await settle();
+  const text = ids.calls.children.flatMap((c) => c.all()).map((n) => n.textContent).join('|');
+  assert.match(text, /aaa-aaaa-aaa/);
+  assert.match(text, /30 s\|20 s of speech/);
+  assert.match(text, /5 min 0 s into the call/);
+  assert.match(text, /Google Meet stopped sending captions/);
+  assert.match(text, /Came back 2 s after MeetMemo's last attempt \(2 caption requests\)/);
+  assert.match(text, /No halts/);
+  assert.doesNotMatch(text, /bbb-bbbb/, 'another account\'s call');
+  assert.equal(ids.empty.hidden, true);
+  await ids.copy.dispatch('click');
+  assert.match(copied[0], /## Reasons\n- 1x Connected, but Google Meet stopped/);
+  for (const page of ['history', 'transcript', 'settings', 'behaviour', 'help', 'privacy', 'unavailable']) {
+    assert.match(read(`${page}.html`).match(/<nav[\s\S]*?<\/nav>/)[0], /href="halts\.html">Transcription log</, page);
+  }
+});

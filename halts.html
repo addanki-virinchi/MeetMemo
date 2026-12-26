@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Transcription log · MeetMemo</title>
+  <link rel="icon" type="image/png" href="icons/meetmemo-32.png">
+  <link rel="stylesheet" href="ui/pages.css">
+  <script src="extension-auth/session.js"></script>
+  <script src="sync/platforms.js"></script>
+  <script src="sync/report-dock.js"></script>
+  <script src="halts.js" defer></script>
+</head>
+<body class="app">
+  <header class="topnav">
+    <div class="inner">
+      <a class="brand" href="history.html"><img src="icons/meetmemo-48.png" alt="">MeetMemo</a>
+      <nav aria-label="Main">
+        <a href="history.html">Meetings</a>
+        <a href="behaviour.html">AI behaviour</a>
+        <a href="settings.html">Settings</a>
+        <a href="halts.html" aria-current="page">Transcription log</a>
+        <a href="help.html">Help</a>
+        <a href="privacy.html">Privacy</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="page-header">
+      <div>
+        <h1 class="page-title">Transcription log</h1>
+        <p class="page-sub">Every time transcription halted during a call, how long it lasted and why. Recorded automatically.</p>
+      </div>
+      <div class="halt-actions">
+        <button type="button" class="btn" id="copy">Copy report</button>
+        <button type="button" class="btn ghost danger" id="clear">Clear log</button>
+      </div>
+    </div>
+    <p class="small muted" id="status" aria-live="polite"></p>
+
+    <section class="card halt-causes" id="causes" aria-labelledby="causes-title" hidden>
+      <h2 id="causes-title">Reasons, most frequent first</h2>
+      <ul id="cause-list"></ul>
+    </section>
+
+    <div id="calls"></div>
+
+    <section class="card empty" id="empty" hidden>
+      <h2>No calls logged yet</h2>
+      <p>Join a call with MeetMemo running. It appears here within a few seconds, and halts are added as they happen.</p>
+    </section>
+
+    <p class="small muted">A halt is listed once about 10 seconds of speech have gone by without a caption, so shorter ones do not appear. Loud music or a shared video can look like speech. On Zoom and Teams MeetMemo cannot hear the call, so halts where captions simply stop are not detected there. Only times and connection states are kept, in this browser, for the last 40 calls; never what was said or by whom.</p>
+  </main>
+</body>
+</html>

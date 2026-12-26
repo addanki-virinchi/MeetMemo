@@ -1,4 +1,4 @@
-// STRIP-01..05: the strip MeetMemo reserves for its panel is given back while the panel is collapsed.
+// STRIP-01..06: the strip MeetMemo reserves for its panel is given back while the panel is collapsed.
 //
 // The layout code lives in the minified panel bundle (content.js). These tests cut that exact code out
 // and run it with a small hooks runtime and the bundle's own style-sheet helper, so they test what ships.
@@ -97,6 +97,7 @@ function page({ platform, path = '/', collapsed = false, appRoot = false }) {
   };
   render();
   return {
+    narrowed: () => classes.has('MeetMemo-sidebar-on'),
     css: () => rules.join('\n'),
     resizes: () => resizes,
     panelOpen(on) { state[Cb] = on; render(); },
@@ -123,10 +124,15 @@ for (const [i, [name, [options, strip]]] of Object.entries(PLATFORMS).entries())
     const p = page(options);
     assert.match(p.css(), strip, 'open panel: strip reserved');
     const open = p.css();
+    // On Meet and Zoom the page script takes 320px off window.innerWidth while this class is set.
+    const narrows = ['meet', 'zoom'].includes(options.platform);
+    assert.equal(p.narrowed(), narrows);
 
     const before = p.resizes();
     p.collapse(true);
     assert.doesNotMatch(p.css(), RESERVED, 'collapsed: nothing is reserved');
+    assert.equal(p.narrowed(), false, 'collapsed: the page sees its real width');
+    if (options.platform === 'meet') assert.doesNotMatch(p.css(), /body|crqnQb|cNfpK|R3Gmyc/, 'collapsed: no rule touches Meet itself');
     assert.ok(p.resizes() > before, 'the page is told to lay itself out again');
     assert.ok(p.css().length > 0, 'the panel itself stays placed');
 
@@ -136,6 +142,7 @@ for (const [i, [name, [options, strip]]] of Object.entries(PLATFORMS).entries())
 
     p.collapse(false);
     assert.deepEqual(p.css().split('\n').sort(), open.split('\n').sort(), 'expanded: exactly as before');
+    assert.equal(p.narrowed(), narrows);
 
     p.panelOpen(false);
     assert.doesNotMatch(p.css(), RESERVED, 'minimised widget: nothing reserved, as before');
@@ -143,11 +150,28 @@ for (const [i, [name, [options, strip]]] of Object.entries(PLATFORMS).entries())
 }
 
 test('STRIP-05: a panel that starts collapsed never reserves the strip, and the panel announces every change', () => {
-  for (const [options] of Object.values(PLATFORMS)) assert.doesNotMatch(page({ ...options, collapsed: true }).css(), RESERVED);
+  for (const [options] of Object.values(PLATFORMS)) {
+    const p = page({ ...options, collapsed: true });
+    assert.doesNotMatch(p.css(), RESERVED);
+    assert.equal(p.narrowed(), false);
+  }
   const says = '(0,Ln.useEffect)(()=>{window.dispatchEvent(new CustomEvent("meetmemo-collapsed",{detail:mmCol}))},[mmCol])';
   assert.equal(content.split(says).length - 1, 1, 'the panel announces its collapsed state');
   assert.equal(content.split('"meetmemo-collapsed"').length - 1, 3, 'one sender; one listener, added and removed');
   // Every rule that takes 352/356px from the page is one of the known, guarded ones.
   assert.equal((content.match(/- ?35[26]px|: ?352px !important|innerWidth-352/g) || []).length, 7);
   assert.match(read('ui/widget-theme.css'), /\.mm-widget\.mm-collapsed \.mm-widget-inner \{ width: max-content !important/);
+});
+
+test('STRIP-06: the Meet and Zoom page scripts report the real window width unless the class is set', () => {
+  for (const file of ['googlemeet.inline.js', 'zoom.inline.js']) {
+    const src = read(file);
+    const from = src.indexOf('window.__defineGetter__("innerWidth",function(){');
+    const body = src.slice(from + 'window.__defineGetter__("innerWidth",'.length, src.indexOf('})', from) + 1);
+    const native = body.match(/let \w+=(\w+)&&/)[1];
+    for (const [on, width] of [[true, 1587], [false, 1907]]) {
+      const get = new Function(native, 'document', `return ${body}`)(() => 1907, { body: { classList: { contains: (c) => on && c === 'MeetMemo-sidebar-on' } } });
+      assert.equal(get(), width, `${file}, class ${on}`);
+    }
+  }
 });

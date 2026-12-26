@@ -137,7 +137,7 @@ test('V2-EXT-05: the meeting panel has no save-status icon; the header is the Me
   once('className:"mm-shot-host","data-label":"Screenshot"}),self.MEETMEMO_PANEL_MENU?self.MEETMEMO_PANEL_MENU.render(ye.default,[');
   // The Pause tool stays in the header only as the orange "Paused" pill (CSS hides it unless paused).
   once('Ln.default.createElement("div",{className:"mm-tool","data-label":t?.isPaused?"Resume":"Pause"},Ln.default.createElement(Hke,');
-  const theme = read('ui/widget-theme.css');
+  const theme = read('ui/widget-theme.css').replace(/\r\n/g, '\n'); // Windows checkouts have CRLF
   assert.ok(theme.includes('.mm-header-tools .mm-tool[data-label="Pause"] { display: none !important; }'), 'Pause button hidden unless paused');
   assert.ok(theme.includes(".mm-tool[data-label=\"Resume\"]::after {\n  content: 'Paused' !important;"), 'a paused transcript still says Paused');
   assert.ok(theme.includes('.mm-header-actions .mm-privacy-anchor { visibility: hidden !important;'), 'privacy anchor invisible but laid out');

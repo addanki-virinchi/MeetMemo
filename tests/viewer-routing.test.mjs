@@ -492,7 +492,7 @@ test('ROUTE-01: bundle bridge anchors are present exactly once', () => {
 });
 
 test('PAGES-01: new pages reference files that exist and share one stylesheet', () => {
-  for (const page of ['history.html', 'transcript.html', 'settings.html', 'behaviour.html', 'help.html', 'privacy.html', 'unavailable.html']) {
+  for (const page of ['history.html', 'transcript.html', 'settings.html', 'behaviour.html', 'help.html', 'privacy.html', 'unavailable.html', 'halts.html']) {
     const html = read(page);
     assert.match(html, /href="ui\/pages\.css"/, page);
     for (const [, src] of html.matchAll(/(?:src|href)="([^"#:]+\.(?:js|css|png|svg|html))"/g)) {
