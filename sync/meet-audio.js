@@ -4,10 +4,13 @@
 // connection googlemeet.inline.js already found. It sends nothing to Meet, opens no channel, wraps
 // nothing and never touches the caption subscription (F24: exactly one recovery mechanism).
 // No audio is read or recorded, only the browser's own loudness counters.
+// It also answers with the window width this page sees: googlemeet.inline.js makes it 320px smaller while
+// the panel reserves its strip (F30), and only the page's own world can tell whether that is still so.
 (() => {
   const root = document.documentElement;
   let busy = false;
   root.addEventListener('MeetMemo-audio-probe', async () => {
+    root.dispatchEvent(new CustomEvent('MeetMemo-page-width', { detail: { told: window.innerWidth } }));
     const pc = window.MeetMemoRtc?.RTCPeerConnection;
     if (busy || !pc?.getStats || pc.connectionState !== 'connected') return;
     busy = true;

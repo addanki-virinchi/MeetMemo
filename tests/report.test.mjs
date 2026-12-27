@@ -185,7 +185,7 @@ function node(tag) {
   return n;
 }
 
-async function tab({ host = 'meet.google.com', pathname = '/abc-defg-hij', tracker = true } = {}) {
+async function tab({ host = 'meet.google.com', pathname = '/abc-defg-hij', tracker = true, find = () => null, style = () => ({}) } = {}) {
   const browser = createBrowser();
   const cfg = { ...runClassic(['meetmemo.config.js'], {}).MEETMEMO_CONFIG, internalBugTracker: tracker };
   runClassic(['debug/bug-tracker.js'], {
@@ -200,7 +200,7 @@ async function tab({ host = 'meet.google.com', pathname = '/abc-defg-hij', track
   shot.parentNode = tools;
   const document = {
     documentElement: html, body: node('body'), visibilityState: 'visible', createElement: node, createElementNS: (_, t) => node(t),
-    querySelector: (s) => (s === '[data-meetmemo-shot]' ? shot : null), addEventListener() {},
+    querySelector: (s) => (s === '[data-meetmemo-shot]' ? shot : find(s)), querySelectorAll: () => [], addEventListener() {},
   };
   const chrome = browser.chromeFor({ url: `https://${host}${pathname}` });
   chrome.runtime.getManifest = () => ({ version: '9.9' });
@@ -208,7 +208,7 @@ async function tab({ host = 'meet.google.com', pathname = '/abc-defg-hij', track
   const timers = [];
   const store = new Map();
   const ctx = runClassic(['debug/bug-tracker.js', 'sync/platforms.js', 'sync/report-dock.js'], {
-    CustomEvent, chrome, document, console: quiet(), addEventListener() {}, innerWidth: 1000, innerHeight: 800,
+    CustomEvent, chrome, document, console: quiet(), addEventListener() {}, innerWidth: 1000, innerHeight: 800, getComputedStyle: style,
     location: { protocol: 'https:', host, pathname, origin: `https://${host}` },
     navigator: { userAgent: 'test', clipboard: { writeText: async (x) => { copied.push(x); } } },
     sessionStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) },
@@ -294,6 +294,88 @@ test('REPORT-15: the panel still renders what the button and the display check r
   assert.equal(c.split('"data-meetmemo-shot":""').length - 1, 1);
   assert.equal(c.split('className:"mm-transcript-scroll ').length - 1, 1, 'the list the display check reads');
   assert.equal(c.split('className:"mm-jump-live"').length - 1, 1);
+});
+
+// ---------------------------------------------------------------- screen space (F30)
+
+const space = (panel, told = 1433, strip = 0) => ({ space: { panel, real: 1433, told, strip } });
+
+test('SPACE-01: a collapsed panel that still narrows the meeting is found, an open one is not a fault', () => {
+  const c = call();
+  assert.equal(c.step({ ...BOTH, ...space('open', 1113, 352) }, 20), null, 'open: the strip is meant to be there');
+  assert.match(c.r.verdict().space, /352 px on the right are kept for the open panel/);
+  assert.equal(c.step({ ...BOTH, ...space('collapsed') }, 20), null);
+  assert.match(c.r.verdict().space, /^Screen space: OK.* 1433 px/);
+  // 3.1.7378: the strip rule was gone, but the page was still told 320px less.
+  assert.equal(c.step({ ...BOTH, ...space('collapsed', 1113) }), null, 'not while the page is still changing');
+  assert.equal(c.step({ ...BOTH, ...space('collapsed', 1113) }, 2), 'space');
+  const v = c.r.verdict();
+  assert.match(v.detail, /told the window is 1113 px wide; it is 1433 px/);
+  assert.match(v.space, /NOT OK.*320 px too narrow \(1113 of 1433 px\)/);
+  assert.match(c.r.report({ picture: { left: 75, right: 1040, window: 1433 } }), /from 75 to 1040 px across/);
+  assert.equal(c.step({ ...BOTH, ...space('collapsed') }), null, 'over as soon as the width is back');
+  assert.match(c.r.verdict().when, /working again now/, 'a click afterwards still names it');
+  assert.deepEqual([...c.found], ['space']);
+  assert.equal(c.r.halts().length, 0, 'not a caption halt');
+  // Before 3.1.7377: the strip rule itself stayed.
+  assert.equal(c.step({ ...BOTH, ...space('collapsed', 1433, 352) }, 3), 'space');
+  assert.match(c.r.verdict().detail, /layout rule/);
+});
+
+test('SPACE-02: lost captions are reported first, and an unknown panel is not judged', () => {
+  const c = call();
+  c.step(BOTH, 5);
+  assert.equal(c.step({ sound: ['others'], ...space('collapsed', 1113) }, 8), 'stalled');
+  const d = call();
+  assert.equal(d.step({ ...BOTH, space: null }, 10), null);
+  assert.equal(d.r.verdict().space, '');
+  assert.match(d.r.report(), /could not be measured/);
+});
+
+test('SPACE-03: every change is kept for the report and over a refresh', () => {
+  const a = call();
+  a.step({ ...BOTH, ...space('collapsed') }, 5);
+  a.step({ ...BOTH, ...space('open', 1113, 352) }, 5);
+  a.step({ ...BOTH, ...space('collapsed', 1113) }, 5);
+  const log = a.r.report().split('## Screen space, every change')[1].split('##')[0].trim().split('\n');
+  assert.equal(log.length, 3, 'one line per change, not per check');
+  assert.match(log[2], /panel collapsed: window 1433 px, page told 1113 px, strip rule 0 px/);
+  const b = call();
+  b.r.restore(a.r.save());
+  assert.match(b.r.report(), /panel open: window 1433 px/);
+});
+
+test('SPACE-04: in the tab, the card says whether the meeting has its full width', async () => {
+  const seen = { '.mm-widget.mm-collapsed': {}, '.mm-widget': {}, '.crqnQb, .cNfpK': {} };
+  let told = 1000;
+  let maxWidth = 'none';
+  const p = await tab({ find: (s) => seen[s] || null, style: () => ({ maxWidth }) });
+  p.html.addEventListener('MeetMemo-audio-probe', () => { p.html.dispatchEvent(new CustomEvent('MeetMemo-page-width', { detail: { told } })); });
+  const sample = () => p.ctx.MEETMEMO_REPORT.sample();
+  const line = () => p.ctx.MEETMEMO_REPORT.recorder.verdict().space;
+  sample();
+  assert.match(line(), /OK\. The meeting has the full 1000 px/);
+  told = 680;
+  sample();
+  assert.match(line(), /NOT OK.*320 px/);
+  told = 1000; maxWidth = 'calc(100% - 352px)';
+  sample();
+  assert.match(line(), /NOT OK.*352 px/);
+  maxWidth = 'none';
+  await p.tools.children[0].dispatch('click');
+  assert.ok(p.html.children[0].all().some((n) => /^Screen space: OK/.test(n.textContent)), 'shown on the card');
+  // The rules it looks for are the ones the panel adds.
+  const c = read('content.js');
+  for (const rule of ['".crqnQb, .cNfpK"', 'max-width: calc(100% - 352px)', 'width: calc(100% - 356px)', '"margin-right: 352px !important;"', '"MeetMemo-sidebar-on"']) assert.ok(c.includes(rule), rule);
+});
+
+test('SPACE-05: the page script reports the width the meeting sees, also before the call connects', async () => {
+  const root = node('html');
+  const told = [];
+  root.addEventListener('MeetMemo-page-width', (e) => told.push(e.detail.told));
+  runClassic(['sync/meet-audio.js'], { document: { documentElement: root }, window: { innerWidth: 1113 }, CustomEvent });
+  root.dispatchEvent(new CustomEvent('MeetMemo-audio-probe'));
+  assert.deepEqual(told, [1113], 'at once, in the same step');
 });
 
 // ---------------------------------------------------------------- halts (F32)

@@ -14,6 +14,8 @@
 //   panel    whether the newest captured lines are in the panel's list and, when the Transcript tab
 //            is on screen and following, actually visible in it.
 //   saving   MEETMEMO_SYNC.stats() and the upload status written by sync/worker.js.
+//   space    whether the meeting has its full width back while the panel is collapsed (F30): the width
+//            the page is told, and the strip rules of content.js as the browser applies them.
 // Not a recording: no audio, video or words are kept, only timings and counts.
 // Each tick turns these into at most one finding (evaluate()); findings are kept as episodes with a
 // start and an end. The button gets an amber dot while a finding is active.
@@ -45,6 +47,8 @@
     panelMissingMs: 15000, // lines missing from the panel for this long -> display fault
     savingMs: 30000, // lines waiting this long for the extension's background -> saving fault
     lookBackMs: 30 * 60000, // how far back a click looks for a fault that is already over
+    spaceMs: 8000, // collapsed, and the meeting still narrowed, for this long -> space fault
+    spacePx: 100, // less than this is rounding, not the reserved strip
     haltMs: 8000, // speech without any caption for this long -> a halt (checked every tick)
     asleepMs: 90000, // no tick for this long -> the tab was frozen (a hidden tab still ticks once a minute)
     maxHalts: 100,
@@ -57,6 +61,7 @@
     'others-missing': { feature: 'transcription', now: 'The other side is not being transcribed', past: 'The other side stopped being transcribed', next: 'Refresh the meeting tab. If they are sharing a video or music, this can be a false alarm.' },
     stalled: { feature: 'transcription', now: 'Captions have stopped for everyone', past: 'Captions stopped for everyone', next: 'MeetMemo keeps trying to reconnect. If nothing comes back in a minute, refresh the meeting tab.' },
     display: { feature: 'widget', now: 'Lines are captured but the panel is not showing them', past: 'The panel stopped showing captured lines', next: 'The lines are not lost. Open the transcript from the ••• menu, or refresh the meeting tab.' },
+    space: { feature: 'widget', now: 'The meeting does not have its full width back', past: 'The meeting stayed narrow while the panel was collapsed', next: 'Expand and collapse the panel once. If the empty area stays, refresh the meeting tab.' },
     saving: { feature: 'saving', now: 'Lines are captured but not being saved', past: 'Lines were captured but not saved for a while', next: 'Refresh the meeting tab to reconnect MeetMemo.' },
     upload: { feature: 'saving', now: 'Lines are kept on this computer but not uploaded', past: 'Uploading failed for a while', next: 'Check your internet connection and that you are signed in. MeetMemo keeps retrying.' },
   };
@@ -113,6 +118,7 @@
         panelBadSince: 0, panel: 'unknown', pendingSince: 0, offlineSince: 0,
         facts: {}, current: null, episodes: [], buckets: [],
         halts: [], halt: null, owedFrom: 0, tickAt: 0, healthy: null,
+        space: null, spaceBadSince: 0, widths: [],
       };
     }
     reset();
@@ -200,6 +206,28 @@
       }
     }
 
+    // sp: { panel: 'collapsed' | 'open', real, told, strip } in px. told = the width the page sees,
+    // strip = what our own CSS still takes. Only a collapsed panel owes the meeting its full width.
+    function checkSpace(t, sp) {
+      if (!sp?.real || !sp.panel) { s.space = null; s.spaceBadSince = 0; return; }
+      const held = Math.max(sp.real - (sp.told || sp.real), sp.strip || 0);
+      const cur = { at: t, panel: sp.panel, real: sp.real, told: sp.told || sp.real, strip: sp.strip || 0, held };
+      const last = s.space;
+      s.space = cur;
+      if (!last || ['panel', 'real', 'held'].some((k) => last[k] !== cur[k])) {
+        s.widths.push(cur);
+        if (s.widths.length > 30) s.widths.shift();
+      }
+      if (sp.panel === 'collapsed' && held >= cfg.spacePx) s.spaceBadSince ||= t; else s.spaceBadSince = 0;
+    }
+    // Working or not, in one sentence, for the card and the report.
+    function spaceLine(x = s.space) {
+      if (!x) return '';
+      if (x.held < cfg.spacePx) return `Screen space: OK. The meeting has the full ${x.real} px.`;
+      if (x.panel === 'open') return `Screen space: ${x.held} px on the right are kept for the open panel. Collapse it to give them back.`;
+      return `Screen space: NOT OK. The panel is collapsed, but the meeting is still ${x.held} px too narrow (${x.real - x.held} of ${x.real} px).`;
+    }
+
     function evaluate(t, f) {
       if (f.paused) return 'paused';
       const sync = f.sync;
@@ -216,6 +244,7 @@
       if (s.audio && s.owedMs >= cfg.stalledMs && t - s.lastVoiceAt <= cfg.sideQuietMs
           && t - Math.max(s.lastCaptionAt, s.startedAt) >= cfg.stalledMs) return 'stalled';
       if (s.panelBadSince && t - s.panelBadSince >= cfg.panelMissingMs) return 'display';
+      if (s.spaceBadSince && t - s.spaceBadSince >= cfg.spaceMs) return 'space';
       if (f.upload?.state === 'error') return 'upload';
       return null;
     }
@@ -273,9 +302,9 @@
       if (f.hidden) s.halt.hidden = true;
     }
     // Everything that interrupted this call, oldest first. Findings about everyone's captions are
-    // left out because the halts already cover them.
+    // left out because the halts already cover them, and 'space' because it does not touch captions.
     function halts() {
-      const other = s.episodes.filter((e) => !['stalled', 'paused'].includes(e.code)).map((e) => ({ from: e.from, to: e.to, end: e.to ? 'back' : null, cause: e.code, detail: e.detail }));
+      const other = s.episodes.filter((e) => !['stalled', 'paused', 'space'].includes(e.code)).map((e) => ({ from: e.from, to: e.to, end: e.to ? 'back' : null, cause: e.code, detail: e.detail }));
       return [...s.halts, ...other].sort((a, b) => a.from - b.from).map((h) => ({ ...h }));
     }
     const callInfo = () => ({ startedAt: s.startedAt, audio: s.audio });
@@ -292,12 +321,13 @@
       if (code === 'you-missing') return 'Your microphone has sound and the other side is being transcribed, but no captions arrive for you.';
       if (code === 'others-missing') return 'There is sound from the other side and you are being transcribed, but no captions arrive for them.';
       if (code === 'display') return `Newest captured lines: ${s.panel}.`;
+      if (code === 'space') return s.space.held === s.space.strip ? 'MeetMemo\'s layout rule for the open panel is still applied.' : `The meeting page is told the window is ${s.space.told} px wide; it is ${s.space.real} px.`;
       if (code === 'saving') return s.facts.sync?.stopped ? 'The extension was reloaded or updated during the call.' : 'The extension background is not answering.';
       if (code === 'upload') return s.facts.upload?.message ? `Server answer: ${s.facts.upload.message}` : 'The upload to the MeetMemo server failed.';
       return '';
     }
 
-    // facts: { meeting, paused, sync, health, upload, inStore, onScreen }
+    // facts: { meeting, paused, sync, health, upload, inStore, onScreen, space }
     function tick(facts = {}) {
       const t = now();
       if ((facts.meeting || null) !== s.meeting) {
@@ -317,6 +347,7 @@
       // 'missing' and 'closed' are the lobby and a call that ended, not a fault.
       if (['disconnected', 'failed'].includes(s.facts.health?.peer)) s.offlineSince ||= t; else s.offlineSince = 0;
 
+      checkSpace(t, facts.space);
       trackHalt(t, s.facts);
       s.tickAt = t;
       const code = evaluate(t, s.facts);
@@ -346,7 +377,7 @@
         const f = FINDINGS[e.code];
         const active = e === s.current;
         const when = active ? `Since ${clock(e.from)} (${span(t - e.from)}).` : `From ${clock(e.from)} to ${clock(e.to)} (${span(e.to - e.from)}). It is working again now.`;
-        return { code: e.code, active, feature: f.feature, headline: active ? f.now : f.past, when, detail: e.detail, next: active ? f.next : '' };
+        return { code: e.code, active, feature: f.feature, headline: active ? f.now : f.past, when, detail: e.detail, next: active ? f.next : '', space: spaceLine() };
       }
       const signedOut = s.facts.upload?.state === 'signed out';
       return {
@@ -354,10 +385,11 @@
         detail: s.audio ? 'Sound, captions, panel and saving all looked normal for both sides.'
           : 'Captions, panel and saving looked normal. MeetMemo cannot hear the audio here, so it cannot tell whether someone spoke without being transcribed.',
         next: signedOut ? 'You are signed out, so lines stay on this computer until you sign in.' : 'Wrong or missing single words come from the meeting\'s own captions.',
+        space: spaceLine(),
       };
     }
 
-    function report({ version = '', console: lines = [] } = {}) {
+    function report({ version = '', console: lines = [], picture = null } = {}) {
       const t = now();
       const v = verdict();
       const f = s.facts;
@@ -379,6 +411,8 @@
         `- Saving: ${f.sync ? JSON.stringify(f.sync) : 'unknown'}`,
         `- Upload: ${f.upload ? `${f.upload.state || 'unknown'}${f.upload.queued ? `, ${f.upload.queued} queued` : ''}${f.upload.message ? `, ${f.upload.message}` : ''}` : 'unknown'}`,
         `- Paused: ${f.paused ? 'yes' : 'no'}`,
+        `- ${spaceLine() || 'Screen space: could not be measured'}`,
+        ...(picture ? [`- Largest picture in the meeting: from ${picture.left} to ${picture.right} px across, window ${picture.window} px`] : []),
         '',
         '## Faults seen in this call',
         ...(s.episodes.length
@@ -387,6 +421,9 @@
         '',
         '## Every caption halt in this call, short ones too',
         ...(s.halts.length ? s.halts.slice(-20).map((h) => haltLine(h, t)) : ['- none']),
+        '',
+        '## Screen space, every change',
+        ...(s.widths.length ? s.widths.slice(-12).map((x) => `- ${clock(x.at)} panel ${x.panel}: window ${x.real} px, page told ${x.told} px, strip rule ${x.strip} px`) : ['- not measured']),
         '',
         '## Minute by minute (seconds of sound / caption updates)',
         '| time | you | others | fault |',
@@ -402,7 +439,7 @@
     }
 
     // For a tab refresh: everything the report needs, still counts and times only.
-    const save = () => JSON.stringify({ v: 1, meeting: s.meeting, at: now(), startedAt: s.startedAt, episodes: s.episodes, buckets: s.buckets, halts: s.halts });
+    const save = () => JSON.stringify({ v: 1, meeting: s.meeting, at: now(), startedAt: s.startedAt, episodes: s.episodes, buckets: s.buckets, halts: s.halts, widths: s.widths });
     function restore(json) {
       let d;
       try { d = JSON.parse(json); } catch { return false; }
@@ -411,6 +448,7 @@
       s.episodes = [...d.episodes.map((e) => ({ ...e, to: e.to ?? d.at })), ...s.episodes].slice(-cfg.maxEpisodes);
       const before = Array.isArray(d.halts) ? d.halts.map((h) => (h.end ? h : { ...h, to: d.at, end: 'reloaded' })) : [];
       s.halts = [...before, ...s.halts].slice(-cfg.maxHalts);
+      if (Array.isArray(d.widths)) s.widths = [...d.widths, ...s.widths].slice(-30);
       s.buckets = [...d.buckets.filter((b) => b.at < (s.buckets[0]?.at ?? Infinity)), ...s.buckets].slice(-cfg.maxBuckets);
       return true;
     }
@@ -435,13 +473,14 @@
     health: () => attempt(() => self.MEETMEMO_MEET_RECOVERY.stats()),
     // Logged even if nobody clicks.
     onFinding: (code) => {
-      if (!['stalled', 'you-missing', 'others-missing', 'display'].includes(code)) return;
+      if (!['stalled', 'you-missing', 'others-missing', 'display', 'space'].includes(code)) return;
       const f = FINDINGS[code];
       attempt(() => self.MeetMemoBugs?.report?.({ feature: f.feature, platform, error: f.past, description: f.past, logs: makeReport() }));
     },
   });
   const makeReport = () => recorder.report({
     version,
+    picture: attempt(largestPicture),
     // Only capture and sync lines: other tags can quote meeting questions.
     console: attempt(() => self.MeetMemoBugs.recentConsole(), [])
       .filter((l) => /^\[MeetMemo (?:capture|sync)\]/.test(l.text)).slice(-10).map((l) => `${clock(l.t)} ${l.text.slice(0, 200)}`),
@@ -469,6 +508,34 @@
     if (doc.querySelector('.mm-widget.mm-collapsed') || self.MEETMEMO_PANEL?.currentTranscript?.()?.translation) return null;
     const text = squash(list.textContent);
     return tails.some((x) => text.includes(x));
+  }
+
+  // ---- screen space (F30): is the strip reserved for the panel given back while it is collapsed? ----
+  let told = 0; // Meet: the window width its own page sees (sync/meet-audio.js)
+  doc.documentElement.addEventListener('MeetMemo-page-width', (e) => { told = e.detail?.told || 0; });
+  // The rules content.js adds for the open panel, read back as the browser applies them.
+  const STRIPS = {
+    googlemeet: [['.crqnQb, .cNfpK', (c) => (/352px/.test(c.maxWidth) ? 352 : 0)]],
+    zoom: [['#root', (c, el, real) => { const px = Math.round(real - el.getBoundingClientRect().width); return Math.abs(px - 356) < 3 ? px : 0; }]],
+    msteams: [['#app, [data-tid="stage-layout"]', (c) => (c.marginRight === '352px' ? 352 : 0)]],
+  };
+  function space() {
+    const real = self.innerWidth; // this script's own world: never the reduced width
+    const panel = doc.querySelector('.mm-widget.mm-collapsed') ? 'collapsed' : doc.querySelector('.mm-widget') ? 'open' : null;
+    if (!panel || !real) return null;
+    const strip = Math.max(0, ...STRIPS[platform].map(([sel, px]) => { const el = doc.querySelector(sel); return el ? px(self.getComputedStyle(el), el, real) : 0; }));
+    // zoom.inline.js takes the same 320px off, while this class is set.
+    const sees = platform === 'zoom' && doc.body.classList.contains('MeetMemo-sidebar-on') ? real - 320 : platform === 'googlemeet' ? told : 0;
+    return { panel, real, told: sees, strip };
+  }
+  // Only for a report: where the biggest tile or shared screen really is.
+  function largestPicture() {
+    let best = null;
+    for (const el of doc.querySelectorAll('video, [data-participant-id]')) {
+      const r = el.getBoundingClientRect();
+      if (r.width * r.height > (best ? best.width * best.height : 0)) best = r;
+    }
+    return best && { left: Math.round(best.left), right: Math.round(best.right), window: self.innerWidth };
   }
 
   let upload = null; // this meeting's entry in the worker's upload status
@@ -516,6 +583,8 @@
   function sample() {
     const m = attempt(() => self.MEETMEMO_SYNC.currentMeeting());
     if (m) readUpload(m.sessionId);
+    // The page answers the width at once and the loudness a moment later (used by the next tick).
+    if (platform === 'googlemeet') doc.documentElement.dispatchEvent(new CustomEvent('MeetMemo-audio-probe'));
     // MEETMEMO_SYNC reports no meeting once it has stopped; the call itself is still the same one.
     const sync = attempt(() => self.MEETMEMO_SYNC.stats());
     const code = recorder.tick({
@@ -527,8 +596,8 @@
       hidden: doc.visibilityState === 'hidden',
       inStore: (x) => attempt(() => inStore(x)),
       onScreen: (x) => attempt(() => onScreen(x)),
+      space: attempt(space),
     });
-    if (platform === 'googlemeet') doc.documentElement.dispatchEvent(new CustomEvent('MeetMemo-audio-probe'));
     if (recorder.meeting()) {
       if (!restored) { restored = true; attempt(() => recorder.restore(sessionStorage.getItem(STORE))); }
       attempt(() => sessionStorage.setItem(STORE, recorder.save()));
@@ -604,6 +673,7 @@
     const why = [v.when, v.detail].filter(Boolean).join(' ');
     if (why) box.append(el('p', '', why));
     if (v.next) box.append(el('p', 'next', v.next));
+    if (v.space && v.code !== 'space') box.append(el('p', '', v.space));
     box.append(c);
     box.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Escape') { closeCard(); button?.focus(); } });
     root.append(Object.assign(el('style'), { textContent: CARD_CSS }), box);
