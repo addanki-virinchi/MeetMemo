@@ -300,10 +300,12 @@ test('REPORT-15: the panel still renders what the button and the display check r
 
 const space = (panel, told = 1433, strip = 0) => ({ space: { panel, real: 1433, told, strip } });
 
-test('SPACE-01: a collapsed panel that still narrows the meeting is found, an open one is not a fault', () => {
+test('SPACE-01: a meeting that is narrowed is found, with the panel open or collapsed', () => {
+  const o = call();
+  assert.equal(o.step({ ...BOTH, ...space('open') }, 20), null);
+  assert.match(o.r.verdict().space, /^Screen space: OK/);
+  assert.equal(o.step({ ...BOTH, ...space('open', 1113, 352) }, 3), 'space', 'an open panel takes nothing either');
   const c = call();
-  assert.equal(c.step({ ...BOTH, ...space('open', 1113, 352) }, 20), null, 'open: the strip is meant to be there');
-  assert.match(c.r.verdict().space, /352 px on the right are kept for the open panel/);
   assert.equal(c.step({ ...BOTH, ...space('collapsed') }, 20), null);
   assert.match(c.r.verdict().space, /^Screen space: OK.* 1433 px/);
   // 3.1.7378: the strip rule was gone, but the page was still told 320px less.
@@ -364,9 +366,6 @@ test('SPACE-04: in the tab, the card says whether the meeting has its full width
   maxWidth = 'none';
   await p.tools.children[0].dispatch('click');
   assert.ok(p.html.children[0].all().some((n) => /^Screen space: OK/.test(n.textContent)), 'shown on the card');
-  // The rules it looks for are the ones the panel adds.
-  const c = read('content.js');
-  for (const rule of ['".crqnQb, .cNfpK"', 'max-width: calc(100% - 352px)', 'width: calc(100% - 356px)', '"margin-right: 352px !important;"', '"MeetMemo-sidebar-on"']) assert.ok(c.includes(rule), rule);
 });
 
 test('SPACE-05: the page script reports the width the meeting sees, also before the call connects', async () => {

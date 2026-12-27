@@ -1,4 +1,4 @@
-// STRIP-01..06: the strip MeetMemo reserves for its panel is given back while the panel is collapsed.
+// STRIP-01..06: the panel floats over the meeting and never takes width from it, open or collapsed.
 //
 // The layout code lives in the minified panel bundle (content.js). These tests cut that exact code out
 // and run it with a small hooks runtime and the bundle's own style-sheet helper, so they test what ships.
@@ -16,10 +16,10 @@ function cut(start, end) {
   return content.slice(from, to);
 }
 
-const LAYOUT = cut('var $Y="#MeetMemo-content-div"', 'var JNe=sRt;');
+const LAYOUT = cut('function sRt(){', 'var JNe=sRt;');
 const SHEET = cut('class{constructor(t){this.targetDocument=t??document;', ',h9={},Ry=');
 
-function page({ platform, path = '/', collapsed = false, appRoot = false }) {
+function page({ platform, path = '/', stage = 'meeting' }) {
   const rules = [];
   const sheet = {
     cssRules: rules,
@@ -32,14 +32,11 @@ function page({ platform, path = '/', collapsed = false, appRoot = false }) {
     createTextNode: () => ({}),
     head: { appendChild() {} },
     body: { classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c) } },
-    getElementById: (id) => (id === 'app' && appRoot ? {} : null),
+    getElementById: () => null,
   };
   const window = new EventTarget();
   window.innerWidth = 1280;
   window.location = { pathname: path };
-  let resizes = 0;
-  window.addEventListener('resize', () => { resizes += 1; });
-  const sessionStorage = { getItem: () => (collapsed ? '1' : null) };
 
   // Just enough of React's hooks: state, refs, callbacks, and effects with deps and cleanup.
   const cells = [];
@@ -71,15 +68,14 @@ function page({ platform, path = '/', collapsed = false, appRoot = false }) {
 
   const Cb = Symbol('expanded');
   const Lw = Symbol('stage');
-  const state = { [Cb]: true, [Lw]: 'meeting' };
+  const state = { [Cb]: true, [Lw]: stage };
   const Sheet = new Function('document', `return ${SHEET}`)(document);
   const styles = new Sheet();
   const dispatch = () => {};
   const names = {
-    qA: hooks, mc: hooks, Cb, Lw, n1: Symbol('locale'), window, document, sessionStorage,
+    mc: hooks, Cb, Lw, n1: Symbol('locale'), window, document,
     W: (sel) => state[sel], Ge: () => dispatch, Ry: () => styles,
     XL: () => platform === 'meet', tm: () => platform === 'zoom', _n: () => platform === 'teams',
-    kl: () => (path.startsWith('/light-meetings/') ? 'LightMeetings' : 'Teams'),
     em: () => null, qi: () => null, G() {}, rTe: null, XNe: null, QNe: null, self: {},
   };
   const sRt = new Function(...Object.keys(names), `${LAYOUT};return sRt;`)(...Object.values(names));
@@ -99,68 +95,46 @@ function page({ platform, path = '/', collapsed = false, appRoot = false }) {
   return {
     narrowed: () => classes.has('MeetMemo-sidebar-on'),
     css: () => rules.join('\n'),
-    resizes: () => resizes,
     panelOpen(on) { state[Cb] = on; render(); },
-    collapse(on) {
-      const e = new Event('meetmemo-collapsed');
-      e.detail = on;
-      window.dispatchEvent(e);
-      render();
-    },
     resizeWindow(w) { window.innerWidth = w; window.dispatchEvent(new Event('resize')); },
   };
 }
 
-const RESERVED = /35[26]px|\d{3,}px !important/;
 const PLATFORMS = {
-  'Google Meet': [{ platform: 'meet' }, /\.crqnQb, \.cNfpK \{ max-width: calc\(100% - 352px\)/],
-  'Zoom web': [{ platform: 'zoom', path: '/wc/1/join' }, /#root \{ width: calc\(100% - 356px\)/],
-  Teams: [{ platform: 'teams', path: '/v2/', appRoot: true }, /#app \{ margin-right: 352px/],
-  'Teams light meetings': [{ platform: 'teams', path: '/light-meetings/launch' }, /stage-layout"\] \{ margin-right: 352px/],
+  'Google Meet': { platform: 'meet' },
+  'Zoom web': { platform: 'zoom', path: '/wc/1/join' },
+  Teams: { platform: 'teams', path: '/v2/' },
+  'Teams light meetings': { platform: 'teams', path: '/light-meetings/launch' },
 };
 
-for (const [i, [name, [options, strip]]] of Object.entries(PLATFORMS).entries()) {
-  test(`STRIP-0${i + 1}: ${name} gives the strip back while collapsed and reserves it again on expand`, () => {
+for (const [i, [name, options]] of Object.entries(PLATFORMS).entries()) {
+  test(`STRIP-0${i + 1}: ${name} keeps its full width with the panel open`, () => {
     const p = page(options);
-    assert.match(p.css(), strip, 'open panel: strip reserved');
-    const open = p.css();
-    // On Meet and Zoom the page script takes 320px off window.innerWidth while this class is set.
-    const narrows = ['meet', 'zoom'].includes(options.platform);
-    assert.equal(p.narrowed(), narrows);
-
-    const before = p.resizes();
-    p.collapse(true);
-    assert.doesNotMatch(p.css(), RESERVED, 'collapsed: nothing is reserved');
-    assert.equal(p.narrowed(), false, 'collapsed: the page sees its real width');
-    if (options.platform === 'meet') assert.doesNotMatch(p.css(), /body|crqnQb|cNfpK|R3Gmyc/, 'collapsed: no rule touches Meet itself');
-    assert.ok(p.resizes() > before, 'the page is told to lay itself out again');
-    assert.ok(p.css().length > 0, 'the panel itself stays placed');
-
+    const untouched = (when) => {
+      // Every rule is about MeetMemo's own root, so the page itself is never restyled or narrowed.
+      for (const rule of p.css().split('\n').filter(Boolean)) assert.match(rule, /^#MeetMemo-content-div[^,{]* \{/, when);
+      assert.equal(p.narrowed(), false, `${when}: the page sees its real width`);
+    };
+    untouched('open');
+    if (options.platform !== 'teams') assert.match(p.css(), /#MeetMemo-content-div \{ top: 16px/, 'the panel is placed');
     p.resizeWindow(900);
-    assert.doesNotMatch(p.css(), RESERVED, 'a window resize does not bring it back');
-    p.resizeWindow(1280);
-
-    p.collapse(false);
-    assert.deepEqual(p.css().split('\n').sort(), open.split('\n').sort(), 'expanded: exactly as before');
-    assert.equal(p.narrowed(), narrows);
-
+    untouched('after a window resize');
     p.panelOpen(false);
-    assert.doesNotMatch(p.css(), RESERVED, 'minimised widget: nothing reserved, as before');
+    assert.equal(p.css(), '', 'minimised widget: no rules left');
+    p.panelOpen(true);
+    untouched('opened again, as when someone joins');
   });
 }
 
-test('STRIP-05: a panel that starts collapsed never reserves the strip, and the panel announces every change', () => {
-  for (const [options] of Object.values(PLATFORMS)) {
-    const p = page({ ...options, collapsed: true });
-    assert.doesNotMatch(p.css(), RESERVED);
-    assert.equal(p.narrowed(), false);
-  }
-  const says = '(0,Ln.useEffect)(()=>{window.dispatchEvent(new CustomEvent("meetmemo-collapsed",{detail:mmCol}))},[mmCol])';
-  assert.equal(content.split(says).length - 1, 1, 'the panel announces its collapsed state');
-  assert.equal(content.split('"meetmemo-collapsed"').length - 1, 3, 'one sender; one listener, added and removed');
-  // Every rule that takes 352/356px from the page is one of the known, guarded ones.
-  assert.equal((content.match(/- ?35[26]px|: ?352px !important|innerWidth-352/g) || []).length, 7);
-  assert.match(read('ui/widget-theme.css'), /\.mm-widget\.mm-collapsed \.mm-widget-inner \{ width: max-content !important/);
+test('STRIP-05: nothing in the panel can take the strip any more, and Teams keeps its call toolbar', () => {
+  assert.equal(page({ platform: 'meet', stage: 'lobby' }).css(), '');
+  assert.doesNotMatch(content, /35[26]px|innerWidth-352|MeetMemo-sidebar-on|\.crqnQb|stage-layout/);
+  const css = read('ui/widget-theme.css');
+  assert.match(css, /\.mm-widget\.mm-collapsed \.mm-widget-inner \{ width: max-content !important/);
+  // Leave is in the top right corner on Teams: the panel sits below it, open and collapsed, and still fits.
+  assert.match(css, /#MeetMemo-content-div:has\(\.mm-widget\.mm-docked\) \{ top: 112px !important; \}/);
+  assert.match(css, /\.mm-widget\.mm-docked \.mm-main \{ height: calc\(100vh - 160px\) !important; \}/);
+  assert.ok(content.includes('_n()?window.innerHeight-160:'), 'the body height agrees with the CSS');
 });
 
 test('STRIP-06: the Meet and Zoom page scripts report the real window width unless the class is set', () => {

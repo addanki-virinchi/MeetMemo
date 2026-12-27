@@ -227,7 +227,7 @@ Each entry gives what the feature does, where it lives, what must keep working, 
   - `VJe` finds the revised caption by searching from the end (the newest is almost always last).
   - Measured at 3,000 lines, unbatched: 265 → 109 ms/s CPU visible, 346 → 131 ms/s hidden.
 - Must keep: `mmTLc` output is identical to `TL(blocks.filter(b => !b.isDeleted), mode)` for any edit sequence (`PANEL-PERF-01` property test). Don't make per-caption work in the panel depend on meeting length.
-- Must keep: `mmBodyH()` and the CSS tokens agree (`-40)-40`, `--mm-header-h: 40px`, `--mm-tabs-h: 40px`). The header has no brand word, so its controls always fit. Claude tab controls stay on one row at this width (F9). Teams uses the docked layout (`mm-docked`, height `100vh − 108px`).
+- Must keep: `mmBodyH()` and the CSS tokens agree (`-40)-40`, `--mm-header-h: 40px`, `--mm-tabs-h: 40px`). The header has no brand word, so its controls always fit. Claude tab controls stay on one row at this width (F9). Teams uses the docked layout (`mm-docked`, height `100vh − 160px`, 112px from the top, F30).
 - Tests: `ROUTE-01` (sizes, anchors), `V2-EXT-05` (header tools, no toolbar), `PANEL-PAUSE-01`, `PANEL-FOLLOW-01..03` (runs the follow code cut from the bundle), `PANEL-PERF-01..02` (`mmTLc` equals a full regroup; reuse at 3,000 lines). Check the look by hand (see Manual checks).
 
 ### F16. Dual AI workflows and shared meeting context (2026-12-10)
@@ -408,30 +408,20 @@ Each entry gives what the feature does, where it lives, what must keep working, 
 - Not a recording: no audio, video, caption text or names are kept, only times, counts and states ("you" / "others"). The last three lines are compared in memory only. The log is in this tab's `sessionStorage` (`meetmemo_call_record`); reports stay in this browser.
 - Must keep: read-only. It never sends a `MeetMemo-rtc` command and is not a second recovery mechanism (F24). Nothing in the caption path waits on it; each sample is constant work (invariant 11). Never on Upwork; no button when the tracker is off.
 - Known limits: Zoom and Teams have no per-side sound signal, so a missing side is not detected there (the report says so). Shared video or music can look like `others-missing`; the card says so.
-- **Screen space check (2026-12-27)**: the flag also answers whether the meeting has its full width back while the panel is collapsed (F30). The card always has a line: `Screen space: OK`, how much is kept for the open panel, or `NOT OK` with the pixels.
-  - Finding `space`: collapsed, and the meeting still ≥ 100px too narrow for 8 s. It raises the amber dot and is logged without a click, like the others; caption faults come first. It is not a caption halt (F32).
-  - Measured, not assumed: the real window width, the width Meet's own page is told (`MeetMemo-page-width`, answered by `sync/meet-audio.js` in the page's world; on Zoom from the `MeetMemo-sidebar-on` class), and the strip rules as the browser applies them (`STRIPS`). The report adds every change with its time and where the largest picture really is.
-  - Must keep: a new rule or width override that takes space from the page is added to `STRIPS` / `space()` too.
+- **Screen space check (2026-12-27)**: the flag also answers whether the meeting has its full width (F30). The card always has a line: `Screen space: OK`, or `NOT OK` with the missing pixels.
+  - Finding `space`: the meeting ≥ 100px too narrow for 8 s, panel open or collapsed. It raises the amber dot and is logged without a click, like the others; caption faults come first. It is not a caption halt (F32).
+  - Measured, not assumed: the real window width, the width Meet's own page is told (`MeetMemo-page-width`, answered by `sync/meet-audio.js` in the page's world; on Zoom from the `MeetMemo-sidebar-on` class), and the strip rules of older versions (`STRIPS`), because an old copy may still run. The report adds every change with its time and where the largest picture really is.
   - Known limit: it knows what MeetMemo takes, not how Meet places its tiles inside the width it is given.
 - Tests: `REPORT-01..15`, `SPACE-01..05`. A real call needs manual check 18.
 
-### F30. The 352px strip the panel reserves, given back when collapsed (2026-12-25)
-- What: on Meet, Zoom and Teams, MeetMemo **reserves a strip about 352px wide on the right of the meeting page** for its panel, so the panel doesn't cover the call. While the panel is open the page is that much narrower. While it is **collapsed to its header, the strip is given back**, so the shared screen uses the full width. Expanding reserves it again. (Before, the strip stayed reserved while collapsed and showed as a large black area beside the shared screen.)
-- **If a black or empty area shows on the right of a meeting, look here first.** Every rule that takes the space is in `content.js`:
-  | Platform | Rule | Set in |
-  |---|---|---|
-  | Google Meet | `.crqnQb, .cNfpK { max-width: calc(100% - 352px) }` | `sRt` |
-  | Zoom web | `#root { width: calc(100% - 356px) }` | `sRt` |
-  | Teams | `#app { margin-right: 352px }`, `iframe.embedded-electron-webview… { width: calc(100vw - 352px) }` | `sRt` |
-  | Teams light meetings | `[data-tid="stage-layout"] { margin-right: 352px }`; `call-screen-wrapper` `padding-right: 352px`; `stage-layout` `width: innerWidth - 352` | `sRt`; `aRt` |
-  | Upwork | none | |
-- How: the panel's collapse is local state (`mmCol`, `sessionStorage["mm-collapsed"]`), not `isWidgetExpanded` (`Cb`), which is what the layout code watched. The panel now fires the window event `meetmemo-collapsed` (`detail` = collapsed); `mmFolded()` reads it in `sRt` and passes it to `ZNe` (`aRt`), and both skip the reserving rules (`mmF||…`). `sRt`'s cleanup removes the old rules, and it dispatches `resize` so the page lays itself out again.
-- The collapsed header floats over the meeting, so it shrinks to its controls (about 190px, was 360px). On Teams it sits 112px from the top, below Leave and the call toolbar (`ui/widget-theme.css`).
-- Must keep: a new rule that takes space from the page must be skipped while collapsed, like these. Never dispatch `isWidgetExpanded = false` to free the strip: that swaps the panel for the separate minimised widget. The strip is a fixed width: a panel dragged wider (F28) covers part of the page.
-- Known limits: the class names belong to Meet, Zoom and Teams and can change. Where the shared screen and the faces go inside the freed space is each platform's own layout.
-- Tests: `STRIP-01..05` (runs the layout code cut from the bundle on each platform: reserved when open, freed when collapsed, not brought back by a window resize, identical after expanding, starts collapsed). The real pages need manual check 19.
-
-- **Fixed 2026-12-26**: dropping the CSS strip was not enough on Meet and Zoom. `body.MeetMemo-sidebar-on` stayed on while collapsed, and while it is on `googlemeet.inline.js` and `zoom.inline.js` report `window.innerWidth` (Meet: also `clientWidth`) **320px too small**, so the page still laid itself out for a narrow window. The class is now off while collapsed, and on Meet the two background rules (`body`, `.R3Gmyc`) are skipped too, so no rule touches Meet's own elements. `STRIP-01..06` check the class and the width.
+### F30. The panel floats over the meeting and never takes width from it (2026-12-27)
+- What: on Meet, Zoom and Teams the panel lies **on top of** the meeting, open or collapsed. The meeting always keeps the full window width, also when the panel opens by itself (for example when someone joins). The panel covers what is behind it: drag it by the header, narrow it (F28) or collapse it.
+- History: until 3.1.7380 the open panel **reserved a strip about 352px wide** on the right (CSS rules on Meet's, Zoom's and Teams' own elements, and `body.MeetMemo-sidebar-on`, which makes `googlemeet.inline.js` and `zoom.inline.js` report `window.innerWidth` 320px too small). It showed as a black area beside the call. 3.1.7377 and 3.1.7379 gave it back only while collapsed; the user wants the panel open and the meeting at full width, so all of it was removed.
+- Where: `sRt` in `content.js` now only places `#MeetMemo-content-div`. The page scripts still contain the width override (`googlemeet.inline.js` stays as it is, F24), but nothing sets its class.
+- Teams keeps Leave and the call toolbar in the top right corner, so the docked panel starts 112px from the top and is `100vh - 160px` + header high (`ui/widget-theme.css`, `mmBodyH`).
+- **If a black or empty area shows on the right of a meeting**: click the flag. `Screen space: NOT OK` means a MeetMemo is taking width, usually an old copy; `OK` means it is the platform's own layout.
+- Must keep: **no rule may touch the page's own elements or its width.** Every rule from `sRt` is about `#MeetMemo-content-div`.
+- Tests: `STRIP-01..06`. The real pages need manual check 19.
 
 ### F31. Time to close: the Close card watches the call (2026-12-25)
 - What: the Cards model follows the call and decides when the client is ready to close. Then an orange round **"!"** sits on the Cards tab's corner (and on the MeetMemo mark while the panel is collapsed), and **Close the Conversation moves to first place**. Two clicks: Cards, then Close; the line is already written. No label and no extra space: the "!" is absolutely positioned.
@@ -541,15 +531,16 @@ The real panel in a live meeting, and replay runs against the real Claude API, c
 
 18. One-click call report (F29), on Meet: the flag sits left of the camera and the header still drags. In a normal call it has no dot, and a click says no fault was found, shows an `MM-` number, and Copy report pastes. Both sides talk for 10+ minutes: no dot. Turn Wi-Fi off for 60 s while talking: the dot appears, and a click names the lost connection. Click again a few minutes after it recovers: the report still names it, with its time. On Zoom and Teams the button is there; on Upwork it is not. Captions keep flowing the whole time.
 
-19. Reserved strip (F30), on Meet, Zoom web and Teams, while someone shares a screen: with the panel open, the share sits beside it. Click the collapse arrow: the share grows into the space on the right, with no black strip, and only a small bar floats in the corner without covering Leave or the call controls. Expand: the panel comes back beside the share. Collapse, then reload the tab and resize the window: still no strip. Captions keep flowing the whole time.
+19. Full width (F30), on Meet, Zoom web and Teams, with the panel **open**: the meeting fills the whole window behind the panel, with no black strip. Have someone join and share a screen, resize the window, reload the tab, collapse and expand: still full width. Drag the panel aside: the picture is behind it. On Teams the panel sits below Leave and the call toolbar. The flag says `Screen space: OK`. Captions keep flowing the whole time.
 
 20. Time to close (F31), in a real call with a document that says what counts as a close: no "!" while the client explains the problem or has an open question. When they ask about price, start or next steps, the orange "!" appears on the Cards tab within about a minute, without moving anything. Click Cards: Close is first. Click it: the line is there at once and sounds like the client's own words; the "!" is gone. Raise a new worry before opening it: the "!" goes away until it is answered. Collapse the panel during an alert: the "!" is on the MeetMemo mark, and a click opens Cards. Captions keep flowing the whole time.
 
 21. Transcription log (F32), on Meet: open Transcription log from any page during a call; the call is listed within about 10 s. Turn Wi-Fi off for 60 s while someone talks, then on: a halt appears by itself, "The meeting lost its connection", and gets its ending when captions return. Mute everyone for 2 minutes: nothing is added. Captions keep flowing the whole time.
 
-22. Collapsed layout (F30), on Meet: same call and window size, note the tile positions with the extension disabled, then with MeetMemo collapsed: they match. Expand and collapse again without a refresh: still the same. Have someone join while it is collapsed: still the same. Click the flag: the card says `Screen space: OK`.
+22. Same layout as without MeetMemo (F30), on Meet: same call and window size, note the tile positions with the extension disabled, then with the panel open and collapsed: they match.
 
 ## 5. Change log
+- 2026-12-27: The panel floats (F30). The open panel no longer reserves a strip on Meet, Zoom or Teams: the meeting keeps its full width behind it, open or collapsed. On Teams the panel sits below the call toolbar. The flag reports any width a MeetMemo still takes. `STRIP-01..05` and `SPACE-01` now check this.
 - 2026-12-27: Screen space check in the call report (F29). The flag now says whether the meeting has its full width while the panel is collapsed, and a strip that stays is found and logged by itself. In a real Chrome with a stand-in Meet page it reports 3.1.7375 and 3.1.7378 as not OK and 3.1.7379 as OK. Tests `SPACE-01..05`.
 - 2026-12-26: Transcription log page (F32): every caption halt is recorded by itself with length, reason and ending. Collapsed layout fix (F30): Meet and Zoom no longer see a window 320px too narrow while the panel is collapsed. Tests `HALT-01..06`, `STRIP-06`; `V2-EXT-05` passes on CRLF checkouts.
 - 2026-12-25: Time to close (F31). The Cards model watches the call and shows an orange "!" on the Cards tab when the client is ready; Close the Conversation is then first, with a line already written that mirrors the client. What counts as a close comes from the Meeting documents (default: contract or audit). Card sorting uses the user's Cards model. Tests `CLOSE-01..04`, `CLOSE-EXT-01..02`, manual check 20.

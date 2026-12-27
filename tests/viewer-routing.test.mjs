@@ -449,7 +449,7 @@ test('ROUTE-01: bundle bridge anchors are present exactly once', () => {
   assert.ok(read('ui/widget-theme.css').includes('width: var(--mm-widget-w, 360px) !important;'), 'CSS width matches, resizable via --mm-widget-w (sync/resize-dock.js)');
   // Share opens this meeting's saved transcript (MEETMEMO_LINKS), never the hosted share menu.
   once(content, 'ee=()=>(G("Transcript Sharing Started",{source:fv,team_id:n?.team?.id}),Za("share-button"),!1)');
-  once(content, 'var mmBodyH=()=>Math.max(160,(_n()?window.innerHeight-108:Math.min(540,window.innerHeight-24)-40)-40)');
+  once(content, 'var mmBodyH=()=>Math.max(160,(_n()?window.innerHeight-160:Math.min(540,window.innerHeight-24)-40)-40)');
   const theme = read('ui/widget-theme.css');
   for (const rule of ['--mm-widget-h: min(540px, calc(100vh - 24px));', '--mm-header-h: 40px;', '--mm-tabs-h: 40px;']) assert.ok(theme.includes(rule), rule);
   assert.ok(!theme.includes('--mm-toolbar-h'), 'no toolbar row in the height budget');

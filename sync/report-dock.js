@@ -14,8 +14,8 @@
 //   panel    whether the newest captured lines are in the panel's list and, when the Transcript tab
 //            is on screen and following, actually visible in it.
 //   saving   MEETMEMO_SYNC.stats() and the upload status written by sync/worker.js.
-//   space    whether the meeting has its full width back while the panel is collapsed (F30): the width
-//            the page is told, and the strip rules of content.js as the browser applies them.
+//   space    whether the meeting has its full width (F30: the panel floats, it never takes a strip): the
+//            width the page is told, and the strip rules of versions before 3.1.7381 as applied.
 // Not a recording: no audio, video or words are kept, only timings and counts.
 // Each tick turns these into at most one finding (evaluate()); findings are kept as episodes with a
 // start and an end. The button gets an amber dot while a finding is active.
@@ -47,7 +47,7 @@
     panelMissingMs: 15000, // lines missing from the panel for this long -> display fault
     savingMs: 30000, // lines waiting this long for the extension's background -> saving fault
     lookBackMs: 30 * 60000, // how far back a click looks for a fault that is already over
-    spaceMs: 8000, // collapsed, and the meeting still narrowed, for this long -> space fault
+    spaceMs: 8000, // the meeting narrowed for this long -> space fault
     spacePx: 100, // less than this is rounding, not the reserved strip
     haltMs: 8000, // speech without any caption for this long -> a halt (checked every tick)
     asleepMs: 90000, // no tick for this long -> the tab was frozen (a hidden tab still ticks once a minute)
@@ -61,7 +61,7 @@
     'others-missing': { feature: 'transcription', now: 'The other side is not being transcribed', past: 'The other side stopped being transcribed', next: 'Refresh the meeting tab. If they are sharing a video or music, this can be a false alarm.' },
     stalled: { feature: 'transcription', now: 'Captions have stopped for everyone', past: 'Captions stopped for everyone', next: 'MeetMemo keeps trying to reconnect. If nothing comes back in a minute, refresh the meeting tab.' },
     display: { feature: 'widget', now: 'Lines are captured but the panel is not showing them', past: 'The panel stopped showing captured lines', next: 'The lines are not lost. Open the transcript from the ••• menu, or refresh the meeting tab.' },
-    space: { feature: 'widget', now: 'The meeting does not have its full width back', past: 'The meeting stayed narrow while the panel was collapsed', next: 'Expand and collapse the panel once. If the empty area stays, refresh the meeting tab.' },
+    space: { feature: 'widget', now: 'MeetMemo is taking width from the meeting', past: 'MeetMemo took width from the meeting', next: 'Check chrome://extensions: only one MeetMemo should be on, and up to date. Then refresh the meeting tab.' },
     saving: { feature: 'saving', now: 'Lines are captured but not being saved', past: 'Lines were captured but not saved for a while', next: 'Refresh the meeting tab to reconnect MeetMemo.' },
     upload: { feature: 'saving', now: 'Lines are kept on this computer but not uploaded', past: 'Uploading failed for a while', next: 'Check your internet connection and that you are signed in. MeetMemo keeps retrying.' },
   };
@@ -207,7 +207,7 @@
     }
 
     // sp: { panel: 'collapsed' | 'open', real, told, strip } in px. told = the width the page sees,
-    // strip = what our own CSS still takes. Only a collapsed panel owes the meeting its full width.
+    // strip = what a MeetMemo rule takes. The panel floats, so both should always be the full width.
     function checkSpace(t, sp) {
       if (!sp?.real || !sp.panel) { s.space = null; s.spaceBadSince = 0; return; }
       const held = Math.max(sp.real - (sp.told || sp.real), sp.strip || 0);
@@ -218,14 +218,13 @@
         s.widths.push(cur);
         if (s.widths.length > 30) s.widths.shift();
       }
-      if (sp.panel === 'collapsed' && held >= cfg.spacePx) s.spaceBadSince ||= t; else s.spaceBadSince = 0;
+      if (held >= cfg.spacePx) s.spaceBadSince ||= t; else s.spaceBadSince = 0;
     }
     // Working or not, in one sentence, for the card and the report.
     function spaceLine(x = s.space) {
       if (!x) return '';
       if (x.held < cfg.spacePx) return `Screen space: OK. The meeting has the full ${x.real} px.`;
-      if (x.panel === 'open') return `Screen space: ${x.held} px on the right are kept for the open panel. Collapse it to give them back.`;
-      return `Screen space: NOT OK. The panel is collapsed, but the meeting is still ${x.held} px too narrow (${x.real - x.held} of ${x.real} px).`;
+      return `Screen space: NOT OK. The meeting is ${x.held} px too narrow (${x.real - x.held} of ${x.real} px).`;
     }
 
     function evaluate(t, f) {
@@ -321,7 +320,7 @@
       if (code === 'you-missing') return 'Your microphone has sound and the other side is being transcribed, but no captions arrive for you.';
       if (code === 'others-missing') return 'There is sound from the other side and you are being transcribed, but no captions arrive for them.';
       if (code === 'display') return `Newest captured lines: ${s.panel}.`;
-      if (code === 'space') return s.space.held === s.space.strip ? 'MeetMemo\'s layout rule for the open panel is still applied.' : `The meeting page is told the window is ${s.space.told} px wide; it is ${s.space.real} px.`;
+      if (code === 'space') return s.space.held === s.space.strip ? 'A MeetMemo layout rule from before 3.1.7381 is still applied.' : `The meeting page is told the window is ${s.space.told} px wide; it is ${s.space.real} px.`;
       if (code === 'saving') return s.facts.sync?.stopped ? 'The extension was reloaded or updated during the call.' : 'The extension background is not answering.';
       if (code === 'upload') return s.facts.upload?.message ? `Server answer: ${s.facts.upload.message}` : 'The upload to the MeetMemo server failed.';
       return '';
@@ -510,10 +509,10 @@
     return tails.some((x) => text.includes(x));
   }
 
-  // ---- screen space (F30): is the strip reserved for the panel given back while it is collapsed? ----
+  // ---- screen space (F30): does the meeting have its full width? ----
   let told = 0; // Meet: the window width its own page sees (sync/meet-audio.js)
   doc.documentElement.addEventListener('MeetMemo-page-width', (e) => { told = e.detail?.told || 0; });
-  // The rules content.js adds for the open panel, read back as the browser applies them.
+  // The strip rules older versions added, as the browser applies them: an old copy may still be running.
   const STRIPS = {
     googlemeet: [['.crqnQb, .cNfpK', (c) => (/352px/.test(c.maxWidth) ? 352 : 0)]],
     zoom: [['#root', (c, el, real) => { const px = Math.round(real - el.getBoundingClientRect().width); return Math.abs(px - 356) < 3 ? px : 0; }]],
