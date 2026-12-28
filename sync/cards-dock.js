@@ -26,6 +26,9 @@
 //     cards last, with a small grey tag). While a card is open, or for a few seconds after the
 //     pointer, wheel or keyboard was used on the list, cards keep their places and new ones slot in;
 //     the new order is applied once the reader is done;
+//   - covered and duplicate cards (F33): the server marks them `hidden`; they fold away under one quiet
+//     "N hidden" line at the end of the list, and a tap on it shows them. A card that is open, or
+//     already in a list being used, folds away only once the reader is done;
 //   - with no cards, one status line saying why (data-status on the element):
 //       waiting     the client hasn't raised anything of business substance yet (greetings, small
 //                   talk and audio checks don't count); one business line is enough
@@ -97,6 +100,8 @@
     .wrap { display: flex; flex-direction: column; gap: 8px; padding: 6px 0 8px; }
     .empty { margin: 16px 4px; color: var(--t2); font-size: 14px; line-height: 1.5; }
     .offrow { display: flex; align-items: center; gap: 10px; margin: 16px 4px; color: var(--t2); font-size: 14px; line-height: 1.4; }
+    .more { align-self: center; min-height: 32px; padding: 0 12px; border: 0; border-radius: 8px; background: none; color: var(--t3); font-size: 12px; }
+    .more:hover { background: var(--s1); color: var(--t1); }
     .note { margin: 0 4px; color: var(--t3); font-size: 12px; }
     .card { background: var(--s1); border: 1px solid var(--b2); border-radius: 14px; overflow: hidden;
       transition: border-color .12s; }
@@ -180,6 +185,8 @@
   let expanded = null; // card id
   let expandedCard = null; // the open card as last shown, kept on screen if a pass closes it
   let order = []; // card ids in the order last shown
+  let showHidden = false; // the "N hidden" line is unfolded
+  let moreNode = null; // that line, reused so it keeps focus
   const nodes = new Map(); // card id -> { sig, node }: reused so the list does not jump
   const opening = new Set(); // card ids whose spoken line is being written
   const spoken = new Map(); // card id -> { say, ask } (kept even if the card leaves the list)
@@ -245,7 +252,7 @@
     if (!meeting) return;
     const p = connect();
     if (!p || watching === meeting.sessionId) return;
-    if (watching) { expanded = null; expandedCard = null; order = []; nodes.clear(); spoken.clear(); gone.clear(); seenSent.clear(); closeState = idleClose(); closeExpanded = false; closeNodeCache = null; closeOpened = closeFirst = false; } // another meeting
+    if (watching) { expanded = null; expandedCard = null; order = []; showHidden = false; nodes.clear(); spoken.clear(); gone.clear(); seenSent.clear(); closeState = idleClose(); closeExpanded = false; closeNodeCache = null; closeOpened = closeFirst = false; } // another meeting
     state = null;
     watching = meeting.sessionId;
     try { p.postMessage({ type: 'watch', meeting }); } catch { port = null; watching = null; }
@@ -365,6 +372,8 @@
   // ---- the list ----
   const tabOpen = () => [...mounts].some((m) => m.kind === 'list' && m.host.isConnected);
   const fresh = () => (state?.cards || []).filter((c) => !gone.has(c.id));
+  // Folded away under "N hidden"? Not while the card is open in the list, or the list is in use.
+  const folded = (c) => !!c.hidden && !(order.includes(c.id) && (expanded === c.id || holding()));
   const copy = (c) => ({ id: c.id, kind: c.kind, type: c.type, text: c.text, question: c.question, mentions: c.mentions || 1, status: c.status });
 
   // A ready answer the server prepared for this card (F27), as the tap will show it.
@@ -616,14 +625,18 @@
 
     const live = fresh();
     const latest = new Map(live.map((c) => [c.id, c]));
-    const shown = placed(live);
+    const hidden = live.filter(folded);
+    if (!hidden.length) showHidden = false;
+    const shown = placed(live.filter((c) => !hidden.includes(c)));
     // The open card stays on screen where it was, even after a pass closed or replaced it.
     if (expanded && !latest.has(expanded) && expandedCard && !gone.has(expanded)) {
-      shown.splice(Math.min(Math.max(order.indexOf(expanded), 0), shown.length), 0, expandedCard);
+      const at = order.indexOf(expanded); // -1: it was open under "N hidden"
+      shown.splice(at < 0 ? shown.length : Math.min(at, shown.length), 0, expandedCard);
     } else if (expanded && latest.has(expanded)) expandedCard = copy(latest.get(expanded));
     order = shown.map((c) => c.id); // real cards only: Close the Conversation is never in this order
-    for (const id of [...nodes.keys()]) if (!order.includes(id)) nodes.delete(id);
-    if (!shown.length && !setup) parts.push(...emptyStatus());
+    const unfolded = showHidden ? hidden : [];
+    for (const id of [...nodes.keys()]) if (!order.includes(id) && !unfolded.some((c) => c.id === id)) nodes.delete(id);
+    if (!shown.length && !setup) parts.push(...(hidden.length ? [allCovered()] : emptyStatus()));
     // Close the Conversation is always offered: first while it is time to close, otherwise the second
     // visible card once a real one exists; with none yet it is shown on its own, never behind a
     // fake first card. Like the cards, it does not move while the reader is using the list. The
@@ -635,8 +648,31 @@
       const rank = i + 1;
       parts.push(s === 'close' ? closeNode(rank) : cardNode(s, latest.has(s.id), rank));
     });
+    if (hidden.length) parts.push(moreLine(hidden.length));
+    unfolded.forEach((c, i) => parts.push(cardNode(c, true, slots.length + i + 1)));
     reconcile(wrap, parts);
-    return shown.map((c) => c.id).filter((id) => latest.has(id));
+    return [...shown, ...unfolded].map((c) => c.id).filter((id) => latest.has(id));
+  }
+
+  // "2 hidden": the covered and duplicate cards, one tap away (F33).
+  function moreLine(n) {
+    if (!moreNode) {
+      moreNode = btn('more');
+      moreNode.addEventListener('click', () => {
+        showHidden = !showHidden;
+        if (!showHidden && expanded && !order.includes(expanded)) { expanded = null; expandedCard = null; }
+        render();
+      });
+    }
+    moreNode.textContent = showHidden ? `Hide ${n} covered or duplicate` : `${n} hidden`;
+    moreNode.title = showHidden ? 'Fold these cards away again' : 'Already covered, or the same as another card. Tap to see them.';
+    moreNode.setAttribute('aria-expanded', String(showHidden));
+    return moreNode;
+  }
+  function allCovered() {
+    const p = el('p', 'empty', "You're caught up. New cards appear as the client talks.");
+    p.setAttribute('data-status', 'covered');
+    return p;
   }
 
   // Why the list is empty (a failed pass changes nothing here: the last good outcome stands).
@@ -655,7 +691,7 @@
   function renderCount(root) {
     let b = root.querySelector('.badge');
     if (!b) { b = el('span', 'badge'); root.append(b); }
-    const n = state?.signedIn && state.on ? fresh().length : 0;
+    const n = state?.signedIn && state.on ? fresh().filter((c) => !folded(c)).length : 0;
     b.hidden = tabOpen() || !n;
     b.textContent = String(n);
     let bang = root.querySelector('.bang');
@@ -666,7 +702,7 @@
 
   function render() {
     for (const m of [...mounts]) if (!m.host.isConnected) mounts.delete(m);
-    if (!tabOpen()) { expanded = null; expandedCard = null; order = []; nodes.clear(); closeExpanded = false; closeNodeCache = null; }
+    if (!tabOpen()) { expanded = null; expandedCard = null; order = []; showHidden = false; nodes.clear(); closeExpanded = false; closeNodeCache = null; }
     // Spoken lines that came back with the state (another tab, or a reload) are kept.
     for (const c of state?.cards || []) if (c.spoken?.say && !spoken.has(c.id)) spoken.set(c.id, words(c.spoken));
     if (!timeToClose()) closeOpened = false; // the next alert shows again
