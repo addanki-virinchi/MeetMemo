@@ -970,6 +970,87 @@ test('CARDS-READY-UI-01: a ready answer shows at once on tap (no waiting text), 
   assert.doesNotMatch(dock, /type: 'prepare'|prepareNext|setInterval\(prepare/, 'no tab-side preview requests');
 });
 
+test('CARDS-HIDE-EXT-01: hidden cards fold under one "N hidden" line, a tap shows them, the count leaves them out, and nothing folds away while it is being read (F33)', async () => {
+  const browser = createBrowser();
+  const dom = fakeDom();
+  const sent = [];
+  let workerPort = null;
+  browser.connectListeners.add((p) => {
+    if (p.name !== 'meetmemo-cards') return;
+    workerPort = p;
+    p.onMessage.addListener((m) => {
+      sent.push(m);
+      if (m.reqId) p.postMessage({ type: 'result', reqId: m.reqId, ok: true, data: m.type === 'open' ? { id: m.cardId, spoken: { say: `Words for ${m.cardId}` } } : true });
+    });
+  });
+  runClassic(['sync/cards-dock.js'], {
+    chrome: browser.chromeFor({ url: 'https://meet.google.com/abc-defg-hij' }),
+    document: dom.document,
+    MutationObserver: dom.MutationObserver,
+    navigator: { clipboard: { writeText: async () => {} } },
+    MEETMEMO_SYNC: { currentMeeting: () => ({ sessionId: 'tab-1' }), recentLines: () => [], userName: () => null },
+  });
+  const wait = (ms = 200) => new Promise((r) => setTimeout(r, ms));
+  const card = (id, extra = {}) => ({ id, kind: 'answer', type: 'worry', text: `Card ${id}`, mentions: 1, status: 'open', ...extra });
+  const covered = (id) => card(id, { flag: 'covered', hidden: true });
+  const push = async (cards) => { workerPort.postMessage({ type: 'state', meetingId: 'M1', signedIn: true, on: true, enabled: true, gateOpen: true, cards }); await wait(50); };
+
+  // Tab closed: the count is what the list will show.
+  const count = dom.addHost('[data-meetmemo-cards-count]');
+  await wait();
+  await push([card('k1'), card('k2'), covered('k3')]);
+  assert.equal(count.shadowRoot.querySelector('.badge').textContent, '2');
+
+  const list = dom.addHost('[data-meetmemo-cards]');
+  await wait();
+  const rows = () => list.shadowRoot.querySelectorAllByClass('row');
+  const keys = () => rows().map((r) => r.querySelector('.key').textContent);
+  const more = () => list.shadowRoot.querySelector('.more');
+  assert.deepEqual(keys(), ['Card k1', 'Close the Conversation', 'Card k2']);
+  assert.equal(more().textContent, '1 hidden');
+  assert.ok(!sent.some((m) => m.type === 'seen' && m.ids.includes('k3')), 'a folded card was not seen');
+
+  // One tap shows them, tagged, after the others; the words still open; one more tap folds them.
+  more().click();
+  assert.deepEqual(keys(), ['Card k1', 'Close the Conversation', 'Card k2', 'Card k3']);
+  assert.equal(rows()[3].querySelector('.tag').textContent, 'Covered');
+  assert.equal(rows()[3].querySelector('.rank').textContent, '4');
+  rows()[3].click();
+  await wait(50);
+  assert.match(list.shadowRoot.querySelector('.body').textContent, /Words for k3/);
+  assert.deepEqual(keys(), ['Card k1', 'Close the Conversation', 'Card k2', 'Card k3'], 'opening one does not move it');
+  more().click();
+  assert.deepEqual(keys(), ['Card k1', 'Close the Conversation', 'Card k2']);
+  assert.equal(list.shadowRoot.querySelector('.body'), null);
+
+  // The card being read is covered now: it stays until it is folded.
+  rows()[2].click();
+  await wait(50);
+  await push([card('k1'), covered('k2'), covered('k3')]);
+  assert.deepEqual(keys(), ['Card k1', 'Close the Conversation', 'Card k2']);
+  assert.match(list.shadowRoot.querySelector('.body').textContent, /Words for k2/);
+  assert.equal(more().textContent, '1 hidden');
+  rows()[2].click();
+  assert.deepEqual(keys(), ['Card k1', 'Close the Conversation']);
+  assert.equal(more().textContent, '2 hidden');
+
+  // A list in use does not move; the card folds away once the reader stops.
+  list.shadowRoot.querySelector('.wrap').listeners.pointermove();
+  await push([covered('k1'), covered('k2'), covered('k3')]);
+  assert.deepEqual(keys(), ['Card k1', 'Close the Conversation'], 'held');
+  await wait(4300);
+  assert.deepEqual(keys(), ['Close the Conversation']);
+  assert.equal(list.shadowRoot.querySelector('.empty').getAttribute('data-status'), 'covered', 'not "found nothing"');
+  assert.equal(more().textContent, '3 hidden');
+
+  // Raised again: the card is back in the list by itself. An older server never sends `hidden`.
+  await push([card('k3'), covered('k1'), covered('k2')]);
+  assert.deepEqual(keys(), ['Card k3', 'Close the Conversation']);
+  await push([card('k3'), card('k1', { flag: 'covered' })]);
+  assert.deepEqual(keys(), ['Card k3', 'Close the Conversation', 'Card k1']);
+  assert.equal(more(), null);
+});
+
 test('CARDS-OFF-01: Cards are on by default; Settings (cardsEnabled false) turns them off for every meeting, the meeting switch for one (F25)', async () => {
   const s = await setup();
   const port = s.browser.chromeFor({ url: 'https://meet.google.com/abc-defg-hij', tab: { id: 7 } }).runtime.connect({ name: 'meetmemo-cards' });
