@@ -13,7 +13,7 @@ import { POINTS, pointsFor, rankCards, followUpAsk, isPriceQuestion, substantive
 import { closeVerdict, CLOSE_SURE } from '../src/ai/closing.js';
 import { MODELS, DEFAULT_MODEL } from '../src/ai/models.js';
 import { createCardsRouter } from '../src/routes/aiCardsRouter.js';
-import { orderCards, applySort, sortMark, cardRev, draftValid, draftTargets, sortLogEntry, DRAFT_MAX_AGE_MS } from '../src/ai/cards.js';
+import { orderCards, applySort, sortMark, cardRev, draftValid, draftTargets, sortLogEntry, publicCard, DRAFT_MAX_AGE_MS } from '../src/ai/cards.js';
 
 // ---- scripted provider: one handler per request kind ----
 const calls = [];
@@ -730,6 +730,40 @@ test('CARDS-16: the usefulness order: just-asked answer, then asks, then useful 
   assert.deepEqual(draftTargets(order, new Map([['ka1', { ...d, rev: cardRev(order[1]) }]]), { now, model: 'claude-haiku-5-5', max: 3 }).map((x) => x.id), ['kq1', 'kw1']);
 });
 
+test('CARDS-HIDE-01: covered cards and duplicates are hidden, but a topic never disappears (raised again, original gone, circular duplicates)', () => {
+  const now = at(10);
+  const c = (id, extra) => ({ id, kind: 'answer', type: 'worry', text: id, status: 'open', mentions: 1, lastAt: at(5), ...extra });
+  const ask = (id, extra) => c(id, { kind: 'ask', type: 'ask', question: `${id}?`, ...extra });
+  const s = (flag = null, dupOf = null, score = 7) => ({ score, flag, dupOf });
+  const view = (cards, scores) => orderCards(cards, now, { scores, topId: null, latestTs: at(6) });
+  const visible = (cards, scores) => view(cards, scores).filter((x) => !x.hidden).map((x) => x.id);
+
+  assert.deepEqual(visible([c('a'), c('b'), ask('d'), c('e')], { a: s(), b: s('covered'), d: s('duplicate', 'a'), e: s('stale') }), ['a', 'e'], 'covered and duplicate hide, older stays');
+  assert.ok(orderCards([c('a')], now, null).every((x) => !x.hidden), 'nothing hides before the first sort');
+  // The client raises a covered question again: back at the top before any new sort.
+  const again = view([c('a'), c('q', { type: 'client_question', lastAt: at(9) })], { a: s(), q: s('covered') });
+  assert.deepEqual([again[0].id, again[0].hidden, again[0].flag], ['q', false, null]);
+  // An Ask card the pass only re-listed stays hidden until the next sort (no flicker).
+  assert.deepEqual(visible([c('a'), ask('k', { lastAt: at(9) })], { a: s(), k: s('covered') }), ['a']);
+  // Duplicates follow their original.
+  const dup = { a: s(), b: s('duplicate', 'a') };
+  assert.deepEqual(visible([c('a'), c('b')], dup), ['a']);
+  assert.deepEqual(visible([c('a', { status: 'closed' }), c('b')], dup), ['b'], 'the original closed');
+  assert.deepEqual(visible([c('b')], dup), ['b'], 'the original is gone');
+  assert.deepEqual(visible([c('a', { dismissed: true }), c('b')], dup), [], 'dismissing a card does not bring up its duplicate');
+  assert.deepEqual(visible([c('a'), c('b')], { a: s('covered'), b: s('duplicate', 'a') }), [], 'the original is covered');
+  assert.deepEqual(visible([c('a'), c('b')], { a: s(), b: s('duplicate', null) }), ['a', 'b'], 'no original named');
+  assert.deepEqual(visible([c('a'), c('b')], { a: s('duplicate', 'b'), b: s('duplicate', 'a') }).sort(), ['a', 'b'], 'they only name each other');
+  assert.deepEqual(visible([c('a'), c('b'), c('d')], { a: s(), b: s('duplicate', 'a'), d: s('duplicate', 'b') }), ['a'], 'a chain ends at the one shown');
+  // Hidden cards get no ready answer and are never the "Then ask" question; the panel gets the mark.
+  const list = view([c('a'), ask('k1'), ask('k2')], { a: s(), k1: s('covered', null, 9), k2: s(null, null, 2) });
+  assert.deepEqual(draftTargets(list, new Map(), { now, model: 'm' }).map((x) => x.id), ['a', 'k2']);
+  assert.equal(followUpAsk(list.find((x) => x.id === 'a'), list, { priceAsked: false }).id, 'k2');
+  assert.equal(followUpAsk(c('a'), view([c('a'), ask('k1')], { a: s(), k1: s('covered') }), { priceAsked: false }), null);
+  assert.equal(publicCard(list.find((x) => x.id === 'k1')).hidden, true);
+  assert.ok(!('hidden' in publicCard(list[0])));
+});
+
 // Three open cards: a worry (s4), a number (s6) and an ask (s5).
 async function threeCards(uid, extra = {}) {
   const id = await meeting(uid);
@@ -774,6 +808,7 @@ test('CARDS-17: the sort route scores the open cards (server default model, low 
   assert.deepEqual(r.body.cards.map((c) => c.id), [ask.id, number.id, worry.id]);
   assert.deepEqual(r.body.cards.map((c) => c.score), [8, 6, 2]);
   assert.equal(r.body.cards[2].flag, 'covered');
+  assert.deepEqual(r.body.cards.map((c) => !!c.hidden), [false, false, true], 'the panel folds the covered card away (F33)');
   assert.ok(r.body.at && r.body.sortedAt);
 
   // Same input: no model call.
