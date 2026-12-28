@@ -449,6 +449,17 @@ Each entry gives what the feature does, where it lives, what must keep working, 
 - Known limits: halts under about 10 s of speech are not seen. Zoom, Teams: no sound signal, so captions that just stop are not detected. Music or a shared video can look like speech. Upwork is not logged.
 - Tests: `HALT-01..06`. A real call needs manual check 21.
 
+### F33. Covered and duplicate cards are hidden (2026-12-28)
+- What: a card the sort (F27) marks **Covered** or **Duplicate** leaves the Cards list and folds under one quiet **"N hidden"** line at the end. A tap on the line shows them with their tags; another tap folds them. "Older" cards stay in the list. The number on the tab counts only the cards in the list.
+- Nothing is closed or deleted: the server works out `hidden` for every view (`hiddenIds`, `backend/src/ai/cards.js`); it is not stored or exported.
+  - Covered: hidden while the flag stands. When the client raises an Answer card again (`lastAt` newer than the sort's `latestTs`) the flag ends at once (`judged`), before any new sort, so a re-asked question goes back to the top even if the next sort is slow or fails.
+  - Duplicate: hidden only while its original shows, is itself covered, or was dismissed. Original closed or unknown, or duplicates that only name each other: the card shows.
+  - Hidden cards get no ready answer (`draftTargets`) and are never the "Then ask" question (`followUpAsk`).
+- Dock (`sync/cards-dock.js`): `folded`, `showHidden`, `moreLine`, `allCovered` ("You're caught up", `data-status="covered"`, when every card is hidden).
+- Must keep: a card that is open, or in a list being used, folds away only once the reader is done. An older server sends no `hidden`: the list then shows every card with its tag, as before.
+- Known limits: the flags are the model's judgement. A sort runs only after new client words and with two or more open cards, so an answered card stays until the client speaks again.
+- Tests: backend `CARDS-HIDE-01`, `CARDS-17`; extension `CARDS-HIDE-EXT-01`; manual check 23.
+
 ### F21. GitHub Actions CI and gated deploy (2026-12-14)
 - What: every push to `main` runs the extension tests (one file at a time, `--test-concurrency=1`), the backend tests and `check:secrets`, then uploads the extension as the artifact `meetmemo-extension-<sha>`. Render deploys the backend only after those checks pass.
 - Where: `.github/workflows/ci.yml`, `render.yaml` (`autoDeployTrigger: checksPass`), `docs/GITHUB_ACTIONS_SETUP.md` (setup steps written for a browser agent).
@@ -485,9 +496,9 @@ npm run test:backend   # backend    (cd backend && npm test; run `npm install` t
 npm run test:all       # both
 ```
 
-Baseline: **extension 223 pass, backend 118 pass, 0 fail** (2026-12-27, screen space check, F29). Run the extension suite one file at a time (`npm test -- --test-concurrency=1`, as CI does) when timing tests flake. `PLATFORM-04` and `SYNC-01` use real timers and can time out once under a heavily loaded machine (for example during `test:all`); they pass on re-run. A new feature adds tests with a new id prefix and updates the counts here.
+Baseline: **extension 224 pass, backend 119 pass, 0 fail** (2026-12-28, hidden cards, F33). Run the extension suite one file at a time (`npm test -- --test-concurrency=1`, as CI does) when timing tests flake. `PLATFORM-04` and `SYNC-01` use real timers and can time out once under a heavily loaded machine (for example during `test:all`); they pass on re-run. A new feature adds tests with a new id prefix and updates the counts here.
 
-Test id prefixes: `SYNC`, `PLATFORM`, `UPWORK`, `ROUTING`, `ROUTE`, `AUTH`, `GOOGLE`, `SHARE`, `VIEW`, `VIEW-LIVE`, `VIEW-AI`, `PAGES`, `PRIVACY`, `UI`, `PANEL-PAUSE`, `PANEL-FOLLOW`, `PANEL-PERF`, `SYNC-PERF`, `BUNDLE`, `EXPORT`, `FORMAT`, `BUGS`, `V2-ASK`, `V2-CALC`, `V2-PROMPT`, `V2-EXT`, `V2-RECAP`, `V2-MOD`, `MOD`, `AI-CLIENT`, `AI-ROUTE`, `ASSIST*`, `CTX`, `BEHAVIOUR*`, `LIVE*`, `CARDS*` (incl. `CARDS-INTERVAL`), `CONTEXT`, `DUAL`, `SCREEN`, `SCREEN-EXT`, `ASK-IMG`, `ASK-IMG-EXT`, `CACHE`, `SCREENSHOT`, `AI-LOG`, `AI-LOG-EXT`, `CARDS-PICK`, `CARDS-OFF`, `DRIVE`, `MEET-CAPTURE`, `MEET-SYNC`, `CARDS-SORT-EXT`, `CARDS-READY-UI`, `LEARN`, `RESIZE`, `CARDS-CLOSE`, `REPORT`, `STRIP`, `CLOSE`, `CLOSE-EXT`, `HALT`, `SPACE`.
+Test id prefixes: `SYNC`, `PLATFORM`, `UPWORK`, `ROUTING`, `ROUTE`, `AUTH`, `GOOGLE`, `SHARE`, `VIEW`, `VIEW-LIVE`, `VIEW-AI`, `PAGES`, `PRIVACY`, `UI`, `PANEL-PAUSE`, `PANEL-FOLLOW`, `PANEL-PERF`, `SYNC-PERF`, `BUNDLE`, `EXPORT`, `FORMAT`, `BUGS`, `V2-ASK`, `V2-CALC`, `V2-PROMPT`, `V2-EXT`, `V2-RECAP`, `V2-MOD`, `MOD`, `AI-CLIENT`, `AI-ROUTE`, `ASSIST*`, `CTX`, `BEHAVIOUR*`, `LIVE*`, `CARDS*` (incl. `CARDS-INTERVAL`), `CONTEXT`, `DUAL`, `SCREEN`, `SCREEN-EXT`, `ASK-IMG`, `ASK-IMG-EXT`, `CACHE`, `SCREENSHOT`, `AI-LOG`, `AI-LOG-EXT`, `CARDS-PICK`, `CARDS-OFF`, `DRIVE`, `MEET-CAPTURE`, `MEET-SYNC`, `CARDS-SORT-EXT`, `CARDS-READY-UI`, `LEARN`, `RESIZE`, `CARDS-CLOSE`, `REPORT`, `STRIP`, `CLOSE`, `CARDS-HIDE`, `CLOSE-EXT`, `HALT`, `SPACE`.
 
 ### Manual checks (not covered by automated tests)
 The real panel in a live meeting, and replay runs against the real Claude API, can't be tested here. Before pushing a change to the panel, capture, sync or AI, reload the extension (`chrome://extensions` → Reload), refresh the meeting tab, and on **each platform the change can affect (Meet, Zoom web, Teams, Upwork)** check:
@@ -539,7 +550,10 @@ The real panel in a live meeting, and replay runs against the real Claude API, c
 
 22. Same layout as without MeetMemo (F30), on Meet: same call and window size, note the tile positions with the extension disabled, then with the panel open and collapsed: they match.
 
+23. Hidden cards (F33): in a call, answer a question that has a card and let the client speak again: the card leaves the list and the last line says "1 hidden". Tap it: the card shows with the Covered tag. Have the client ask the same thing again: the card is back in the list. Check in the Learning Log that no useful card was hidden.
+
 ## 5. Change log
+- 2026-12-28: Covered and duplicate cards leave the Cards list and fold under an "N hidden" line, one tap away (F33). A covered question the client raises again comes back at once, and a duplicate hides only while its original speaks for it. Tests `CARDS-HIDE-01`, `CARDS-HIDE-EXT-01`, manual check 23.
 - 2026-12-27: The panel floats (F30). The open panel no longer reserves a strip on Meet, Zoom or Teams: the meeting keeps its full width behind it, open or collapsed. On Teams the panel sits below the call toolbar. The flag reports any width a MeetMemo still takes. `STRIP-01..05` and `SPACE-01` now check this.
 - 2026-12-27: Screen space check in the call report (F29). The flag now says whether the meeting has its full width while the panel is collapsed, and a strip that stays is found and logged by itself. In a real Chrome with a stand-in Meet page it reports 3.1.7375 and 3.1.7378 as not OK and 3.1.7379 as OK. Tests `SPACE-01..05`.
 - 2026-12-26: Transcription log page (F32): every caption halt is recorded by itself with length, reason and ending. Collapsed layout fix (F30): Meet and Zoom no longer see a window 320px too narrow while the panel is collapsed. Tests `HALT-01..06`, `STRIP-06`; `V2-EXT-05` passes on CRLF checkouts.
