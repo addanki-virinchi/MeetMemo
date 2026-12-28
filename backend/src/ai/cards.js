@@ -502,7 +502,7 @@ export function withoutRetired(state) {
 // an Ask, a question the user asked (it already ends in a question), or the client asked about price.
 export function followUpAsk(card, ranked, { priceAsked }) {
   if (card.kind === 'ask' || card.type === 'unanswered' || priceAsked) return null;
-  const top = ranked.find((c) => c.kind === 'ask' && c.id !== card.id);
+  const top = ranked.find((c) => c.kind === 'ask' && c.id !== card.id && !c.hidden);
   return top ? { id: top.id, question: top.question || top.text } : null;
 }
 
@@ -527,7 +527,7 @@ export function draftValid(draft, card, { now, model, lang = null }) {
 // The cards that should have a draft next: the first `max` in display order that can still be
 // tapped and have no valid draft.
 export function draftTargets(ordered, drafts, { now, model, lang = null, max = DRAFT_TOP }) {
-  return ordered.slice(0, max).filter((c) => !c.opened && !c.dismissed && !c.spoken && c.status === 'open'
+  return ordered.filter((c) => !c.hidden).slice(0, max).filter((c) => !c.opened && !c.dismissed && !c.spoken && c.status === 'open'
     && !draftValid(drafts.get(c.id), c, { now, model, lang }));
 }
 export const draftWords = (d) => ({ say: d.say, ...(d.why ? { why: d.why } : {}), ...(d.listenFor ? { listenFor: d.listenFor } : {}) });
@@ -541,7 +541,7 @@ export const draftWords = (d) => ({ say: d.say, ...(d.why ? { why: d.why } : {})
 //   1  questions to ask (useful, score 5+), best first
 //   2  other useful cards (score 5+), and cards made since the last sort (not scored yet)
 //   3  cards that are less useful now (score below 5)
-//   4  duplicates, covered and stale cards
+//   4  duplicates, covered and stale cards (covered cards and duplicates are also `hidden`, F33)
 // Within a tier: score, then the fixed points, then the newer card. With no sort yet the fixed
 // points alone decide (rankCards), as before.
 export const SORT_FLAGS = ['duplicate', 'covered', 'stale'];
@@ -629,8 +629,42 @@ export function applySort(out, refToId) {
   return { scores, topId: top && scores[top] && !scores[top].flag ? top : null };
 }
 
-function tierOf(c, sort) {
+// The sort's judgement of a card, or null. A flag ends as soon as the client raises an Answer card
+// again (a source line newer than the sort): it counts as not scored yet until the next sort, so a
+// late or failed sort never keeps a live question at the bottom or out of sight.
+function judged(c, sort) {
   const s = sort.scores[c.id];
+  if (!s) return null;
+  return s.flag && c.kind === 'answer' && (c.lastAt || 0) > (sort.latestTs || 0) ? null : s;
+}
+
+// Which cards the panel folds away under "N hidden" (F33). Nothing is deleted or closed: this is
+// worked out again for every view.
+//   covered    hidden while the flag stands
+//   duplicate  hidden only while its original still speaks for it: the original shows, is hidden as
+//              covered, or was dismissed by the user. If the original closed, is unknown, or the
+//              duplicates only point at each other, the card shows, so a topic never disappears.
+//   stale      always shown (tag "Older")
+function hiddenIds(cards, sort) {
+  const byId = new Map(cards.map((c) => [c.id, c]));
+  const hides = (c) => {
+    const seen = new Set();
+    for (let at = c; ;) {
+      if (!at || seen.has(at.id)) return false;
+      if (at.dismissed) return at !== c;
+      if (at.status !== 'open') return false;
+      seen.add(at.id);
+      const s = judged(at, sort);
+      if (s?.flag === 'covered') return true;
+      if (s?.flag !== 'duplicate') return at !== c;
+      at = byId.get(s.dupOf);
+    }
+  };
+  return new Set(cards.filter(hides).map((c) => c.id));
+}
+
+function tierOf(c, sort) {
+  const s = judged(c, sort);
   const newQuestion = c.kind === 'answer' && c.type === 'client_question' && (c.lastAt || 0) > (sort.latestTs || 0);
   if ((c.id === sort.topId && c.kind === 'answer') || (newQuestion && !s?.flag)) return 0;
   if (!s) return 2;
@@ -639,15 +673,16 @@ function tierOf(c, sort) {
   return 3;
 }
 
-// The display order. Returns new objects with `points`, `rank` (1-based) and, once sorted, `score`
-// and `flag`.
+// The display order. Returns new objects with `points`, `rank` (1-based) and, once sorted, `score`,
+// `flag` and `hidden`.
 export function orderCards(cards, now, sort) {
   const ranked = rankCards(cards, now);
   if (!sort?.scores) return ranked;
+  const hidden = hiddenIds(cards, sort);
   return ranked
     .map((c) => {
-      const s = sort.scores[c.id];
-      return { ...c, score: s ? s.score : null, flag: s?.flag || null, tier: tierOf(c, sort) };
+      const s = judged(c, sort);
+      return { ...c, score: s ? s.score : null, flag: s?.flag || null, hidden: hidden.has(c.id), tier: tierOf(c, sort) };
     })
     .sort((a, b) => a.tier - b.tier
       || (a.tier === 0 ? (b.lastAt || 0) - (a.lastAt || 0) : 0)
@@ -689,6 +724,7 @@ export function publicCard(c) {
     // Set only in the panel's view: the sort's judgement and the ready answer (never exported).
     ...(c.score !== undefined ? { score: c.score } : {}),
     ...(c.flag ? { flag: c.flag } : {}),
+    ...(c.hidden ? { hidden: true } : {}),
     ...(c.draft ? { draft: c.draft } : {}),
   };
 }
