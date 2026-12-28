@@ -4,7 +4,8 @@ import { z } from 'zod';
 import { asyncHandler, httpError } from '../middleware/error.js';
 import { EXTRACTABLE } from '../ai/assist.js';
 import Anthropic from '@anthropic-ai/sdk';
-import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
+import { outputFormat } from '../ai/outputFormat.js';
+import { NO_SPEND } from '../ai/spend.js';
 import { extractText } from '../ai/extract.js';
 import { publicCapabilities } from '../ai/capabilities.js';
 import { CHECK_SCHEMA, buildCheckRequest, mergeCheck, quickCheck, textHash } from '../ai/behaviourCheck.js';
@@ -13,8 +14,8 @@ import { logger } from '../logger.js';
 import { normalizeText } from './contextDocsRouter.js';
 
 // AI behaviour instructions: one document per user, written in their own words, that steers HOW
-// Claude communicates in the Claude tab's three actions (Answer Client, Next Best Question, Close
-// the Conversation): tone, length, structure, pacing, conversational strategy, rules. It is kept
+// Claude communicates in the Claude tab's four buttons (Q, A, Concerns,
+// Close): tone, length, structure, pacing, conversational strategy, rules. It is kept
 // apart from the meeting documents (contextDocsRouter.js), which decide WHAT Claude knows.
 // Mounted at /v1/ai-behaviour behind requireAuth. Read on every assist request, so a change
 // applies to the next click without restarting anything.
@@ -91,6 +92,7 @@ export async function activeBehaviour(db, uid) {
 export function createAiBehaviourRouter({
   db, FieldValue, anthropic, model = 'claude-haiku-5-5',
   uploadsPerWindow = 30, windowMs = 10 * 60_000, extractTimeoutMs = EXTRACT_TIMEOUT_MS, checkTimeoutMs = 60_000,
+  spend = NO_SPEND, // the cost counter (ai/spend.js)
 }) {
   const reply = (d) => ({ instructions: publicBehaviour(d), limit: MAX_BEHAVIOUR_CHARS, capabilities: publicCapabilities(), check: currentCheck(d) });
   const router = Router();
@@ -118,7 +120,7 @@ export function createAiBehaviourRouter({
       if (!EXTRACTABLE[body.mimeType]) {
         throw httpError(415, 'unsupported_type', 'This file type cannot be read. Upload text, Word, PowerPoint, Excel, PDF or image files.');
       }
-      const r = await extractText({ anthropic, model, body, timeoutMs: extractTimeoutMs, what: 'Behaviour instructions' });
+      const r = await extractText({ anthropic, model, body, timeoutMs: extractTimeoutMs, what: 'Behaviour instructions', onUsage: (usage) => spend.record(req.user.uid, null, { feature: 'documents', model, usage }) });
       if (r.truncated) throw httpError(422, 'instructions_too_long', `These instructions are too long. Keep them under ${MAX_BEHAVIOUR_CHARS.toLocaleString('en')} characters (about ${Math.round(MAX_BEHAVIOUR_CHARS / 1800)} pages).`);
       raw = r.text;
       source = 'extracted';
@@ -170,7 +172,7 @@ export function createAiBehaviourRouter({
     if (d.check?.hash === hash) return res.json({ check: currentCheck(d) });
     if (!anthropic) throw httpError(503, 'ai_unavailable', AI_MESSAGES.ai_unavailable);
     const params = buildCheckRequest({ model, text: d.text });
-    params.output_config = { ...params.output_config, format: zodOutputFormat(CHECK_SCHEMA) };
+    params.output_config = { ...params.output_config, format: outputFormat(CHECK_SCHEMA) };
     let message;
     try {
       message = await anthropic.messages.parse(params, { signal: AbortSignal.timeout(checkTimeoutMs) });
@@ -182,6 +184,7 @@ export function createAiBehaviourRouter({
       logger[log]({ err: { name: err?.name, status: err?.status, message: err?.message } }, 'Behaviour check failed');
       throw httpError(code === 'ai_busy' ? 503 : 502, code, AI_MESSAGES[code] || AI_MESSAGES.ai_failed);
     }
+    spend.record(req.user.uid, null, { feature: 'documents', model: params.model, usage: message.usage });
     if (message.stop_reason === 'refusal' || !message.parsed_output) throw httpError(502, 'empty_answer', AI_MESSAGES.empty_answer);
     // The text may have changed while Claude was reading it: store only a review of the current text.
     const latest = await ref.get();

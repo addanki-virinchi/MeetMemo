@@ -1,5 +1,5 @@
 // AI behaviour instructions page: one document, in the user's own words, that steers how Claude
-// communicates in the Claude tab's three actions. Upload a file (read here, or by Claude on the
+// communicates in the Claude tab's four buttons. Upload a file (read here, or by Claude on the
 // server for PDFs and images), or write and edit the text directly; switch it on or off; restore
 // the default by deleting it. Stored per account by the backend (/v1/ai-behaviour) and read on
 // every click, so a saved change applies to the next answer.
@@ -60,7 +60,7 @@ function render() {
   $('state-badge').textContent = !has ? 'Default behaviour' : on ? 'On' : 'Off';
   $('state-badge').className = `badge${on ? ' ok' : ' muted'}`;
   $('state-text').textContent = !has ? 'Claude uses its built-in behaviour.'
-    : on ? 'Claude follows these instructions in Answer Client, Next Best Question and Close the Conversation.'
+    : on ? 'Claude follows these instructions in Q, A, Concerns and Close.'
       : 'Switched off: Claude uses its built-in behaviour. Your instructions are kept for later.';
   $('toggle-wrap').hidden = !has;
   $('enabled').checked = on;
@@ -84,7 +84,7 @@ function render() {
 }
 
 const el = (tag, cls, text) => Object.assign(document.createElement(tag), cls ? { className: cls } : {}, text != null ? { textContent: text } : {});
-const BUTTONS = { answer: 'Answer Client', next: 'Next Best Question', close: 'Close the Conversation' };
+const BUTTONS = { answer: 'A', next: 'Q', concerns: 'Concerns', close: 'Close' };
 const SETTING = {
   only: 'Only this source', preferred: 'Used first', limited: 'Limited', excluded: 'Not used', requested: 'Asked for, not available', default: 'As usual',
 };
@@ -134,7 +134,7 @@ function renderCheck() {
       return item(`${label}: ${SETTING[x.setting] || x.setting}`, x.detail);
     })),
     group('What Claude will do', '', (c.applied || []).map((x) => {
-      const where = x.actions?.length && x.actions.length < 3 ? `Only in ${x.actions.map((a) => BUTTONS[a] || a).join(' and ')}` : '';
+      const where = x.actions?.length && x.actions.length < Object.keys(BUTTONS).length ? `Only in ${x.actions.map((a) => BUTTONS[a] || a).join(' and ')}` : '';
       return item(`${x.area}: ${x.detail}`, where);
     })),
   ].filter(Boolean);

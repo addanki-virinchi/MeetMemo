@@ -8,6 +8,7 @@ export const AI_MESSAGES = {
   ai_declined: "Claude couldn't answer this question. Try asking it a different way.",
   empty_answer: 'No answer came back. Try again or rephrase the question.',
   ai_failed: 'Something went wrong while answering. Try again.',
+  ai_cut_off: "Claude's answer was too long to finish. Try again.",
   ai_timeout: 'Claude took too long to answer. Try again.',
   ai_live_busy: 'Claude is still answering earlier questions from this meeting.',
   stopped: 'The answer was stopped before it finished.',

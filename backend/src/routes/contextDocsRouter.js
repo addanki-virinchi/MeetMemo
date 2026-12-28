@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { asyncHandler, httpError } from '../middleware/error.js';
 import { EXTRACTABLE } from '../ai/assist.js';
 import { extractText } from '../ai/extract.js';
+import { NO_SPEND } from '../ai/spend.js';
 import { invalidateDocs } from '../ai/context.js';
 import { hit, miss } from '../ai/cacheStats.js';
 
@@ -95,6 +96,7 @@ export function publicDoc(id, d) {
 export function createContextDocsRouter({
   db, FieldValue, anthropic, model = 'claude-haiku-5-5',
   uploadsPerWindow = 20, windowMs = 10 * 60_000, extractTimeoutMs = EXTRACT_TIMEOUT_MS,
+  spend = NO_SPEND, // the cost counter (ai/spend.js)
 }) {
   const router = Router();
   const docsOf = (uid) => db.collection('users').doc(uid).collection('contextDocs');
@@ -130,7 +132,7 @@ export function createContextDocsRouter({
   }));
 
   // PDFs and images become text with Claude (ai/extract.js).
-  const extract = (body) => extractText({ anthropic, model, body, timeoutMs: extractTimeoutMs });
+  const extract = (body, uid) => extractText({ anthropic, model, body, timeoutMs: extractTimeoutMs, onUsage: (usage) => spend.record(uid, null, { feature: 'documents', model, usage }) });
 
   router.post('/', uploadLimiter, asyncHandler(async (req, res) => {
     const body = createSchema.parse(req.body);
@@ -179,7 +181,7 @@ export function createContextDocsRouter({
       invalidateDocs(db, req.user.uid); // other views see it as "processing"
       await ref.set({ ...base, status: 'processing', text: '', chars: 0, truncated: false, updatedAt: FieldValue.serverTimestamp() });
       try {
-        const r = await extract(body);
+        const r = await extract(body, req.user.uid);
         raw = r.text;
         extractCut = r.truncated;
       } catch (err) {

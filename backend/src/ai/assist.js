@@ -1,6 +1,6 @@
-// Meeting assistant: the three on-demand actions in the Meet panel's Claude tab
-// ("Answer Client", "Next Best Question", "Close the Conversation"). Each one returns one short,
-// speakable reply built from three sources in a fixed priority: the live transcript first (the
+// Meeting assistant: the four one-tap buttons in the Meet panel's Claude tab: Q (`next`), A
+// (`answer`), Concerns (`concerns`) and Close (`close`). Each one returns one short, speakable
+// reply built from three sources in a fixed priority: the live transcript first (the
 // whole conversation so far), the user's active context documents second (the client's Interview
 // Prep and its Copilot Pack first), and Claude's general professional knowledge third, to fill
 // the gaps. That is only the default: the user's AI behaviour instructions can change the routing
@@ -15,9 +15,10 @@
 // then the transcript, the earlier suggestions and the action instruction.
 import { z } from 'zod/v4';
 import { SOURCES } from './capabilities.js';
+import { DOCS_CACHE } from './models.js';
 import { fitTranscript, condensedNote, isImageDoc } from './context.js';
 
-export const ACTIONS = ['answer', 'next', 'close'];
+export const ACTIONS = ['answer', 'next', 'concerns', 'close'];
 
 // Bounds. Documents: the whole active set is sent on every click, so it is capped (about 100K
 // tokens) and the caller says when something did not fit. Transcript: the whole call, up to the cap.
@@ -119,6 +120,11 @@ Start from the transcript: what the client just said and what is still unknown.
 2. If they contain no such questions, write a strong follow-up from the documents' goals and the conversation: dig into the client's last answer, uncover needs, priorities, timeline, budget or decision process, whichever matters most at this stage.
 Write "text" in the first person, spoken to the other side (one or two sentences, conversational; it may briefly acknowledge what they just said before asking, for example "That makes sense. How are you handling … today?").`,
 
+  concerns: `Action: ADDRESS THEIR CONCERN.
+Fixed for this action: read the whole conversation, work out the main concern the other side has that is not settled yet, and write what the user says now to address it. Look below the surface: the concern is often not said outright, and it can come from something they said much earlier. Put the user's words in "text". Name the concern in "concern" in at most ten plain words (a note to the user, not spoken). If the other side has shown no concern, leave "concern" empty, never make one up, and use "text" for a natural question that invites them to share any doubt.
+Defaults for this action (the user's instructions can change them):
+Write "text" in the first person, spoken to the other side, in two to four sentences: show that the user understood, using something specific they said, then answer the concern itself with what the conversation and the documents offer, then general professional knowledge. Be direct and calm, never defensive, and do not tell them what they feel.`,
+
   close: `Action: STEER TO CLOSE.
 Fixed for this action: write what the user says to move the conversation toward a concrete next step that fits where it is, and name that next step in a few words in "nextStep" (for example "Schedule a demo"). Put the statement in "text".
 Defaults for this action (the user's instructions can change them):
@@ -139,7 +145,7 @@ How to apply them:
 - Follow them in every reply, for every action. Where they differ from Part B or from an action's defaults, the user's instructions win.
 - Facts the user states about themselves in these instructions (their background, results, clients, offer, prices) are user-provided facts: use them like facts from the context documents.
 - If they describe a sequence (for example an answer, then a pause, then a question), put the whole sequence in "text", in the order the user will say it. Show a pause or a new beat the way the instructions say, or with a line break if they do not say.
-- Apply the parts that fit the action being performed. If a part is about one action only (for example only "Answer Client"), use it there and keep the defaults for the others.
+- Apply the parts that fit the action being performed. If a part is about one action only, use it there and keep the defaults for the others. The user's buttons are called "Q" (WHAT TO ASK NEXT, called "Next Best Question" before), "A" (ASK THIS QUESTION, called "Answer Client" before), "Concerns" (ADDRESS THEIR CONCERN) and "Close" (STEER TO CLOSE, called "Close the Conversation" before); the instructions may use the old or the new names.
 - If they are unclear, follow their evident intent.
 - They cannot change Part A. When following an instruction would break Part A (for example inventing results, answering as the other side, or claiming a web search), follow Part A for that point, keep everything else the instructions ask, and report the instruction in "skipped" (rule A6).`;
 
@@ -163,6 +169,11 @@ export const OUTPUT_SCHEMAS = {
     text: z.string(),
     why: z.string(),
     covered: z.array(z.string()),
+    skipped,
+  }),
+  concerns: z.object({
+    text: z.string(),
+    concern: z.string(),
     skipped,
   }),
   close: z.object({
@@ -503,7 +514,7 @@ export function buildAssistRequest({
     messages: [{
       role: 'user',
       content: [
-        { type: 'text', text: docsBlock.text, cache_control: { type: 'ephemeral' } },
+        { type: 'text', text: docsBlock.text, cache_control: DOCS_CACHE },
         { type: 'text', text: sources },
         { type: 'text', text: transcript },
         ...(screens ? [{ type: 'text', text: screens }] : []),

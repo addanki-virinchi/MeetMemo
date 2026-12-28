@@ -1,0 +1,118 @@
+// The four buttons above the Ask box (F36): the real sync/assist-dock.js in a small fake page.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createBrowser, read, runClassic, settle } from './harness.mjs';
+
+function page() {
+  const hosts = [];
+  const make = (tag) => {
+    const e = {
+      tagName: tag, className: '', childNodes: [], parentNode: null, attrs: {}, dataset: {}, style: {}, hidden: false, on: {}, _text: '', isConnected: true,
+      get textContent() { return this._text + this.childNodes.map((c) => c.textContent).join(''); },
+      set textContent(v) { this._text = String(v); this.childNodes = []; },
+      get lastChild() { return this.childNodes.at(-1); },
+      classList: { toggle() {}, add() {} },
+      append(...cs) { for (const c of cs) { const n = typeof c === 'string' ? { textContent: c } : c; if (n.parentNode) n.parentNode.childNodes = n.parentNode.childNodes.filter((x) => x !== n); n.parentNode = this; this.childNodes.push(n); } },
+      replaceChildren(...cs) { this._text = ''; this.childNodes = []; this.append(...cs); },
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      toggleAttribute(k, v) { if (v) this.attrs[k] = ''; else delete this.attrs[k]; },
+      hasAttribute(k) { return k in this.attrs; },
+      addEventListener(n, f) { this.on[n] = f; },
+      focus() {},
+      click() { if (!this.disabled) this.on.click?.({ stopPropagation() {} }); },
+      attachShadow() { this.shadowRoot = make('#shadow'); this.shadowRoot.host = this; return this.shadowRoot; },
+      all() { return this.childNodes.flatMap((c) => (c.childNodes ? [c, ...c.all()] : [])); },
+      find(cls) { return this.all().find((c) => String(c.className).split(' ').includes(cls)); },
+    };
+    return e;
+  };
+  return {
+    add(sel) { const h = make('div'); h.sel = sel; hosts.push(h); return h; },
+    document: {
+      documentElement: make('html'), createElement: make, createElementNS: (ns, t) => make(t), addEventListener() {}, getElementById: () => null,
+      querySelectorAll: (sel) => hosts.filter((h) => h.sel === sel),
+    },
+  };
+}
+
+async function open(reply) {
+  const browser = createBrowser();
+  const dom = page();
+  const sent = [];
+  browser.connectListeners.add((p) => {
+    if (p.name !== 'meetmemo-assist') return;
+    p.onMessage.addListener((m) => {
+      if (m.type === 'docs') { p.postMessage({ reqId: m.reqId, ok: true, data: { active: 0, total: 0 } }); return; }
+      sent.push(JSON.parse(JSON.stringify(m)));
+      p.postMessage({ reqId: m.reqId, ...reply(m) });
+    });
+  });
+  const main = dom.add('[data-meetmemo-assist]');
+  const row = dom.add('[data-meetmemo-quick]');
+  runClassic(['sync/assist-dock.js'], {
+    chrome: browser.chromeFor({ url: 'https://meet.google.com/abc-defg-hij' }),
+    document: dom.document,
+    MutationObserver: class { observe() {} },
+    requestAnimationFrame() {},
+    MEETMEMO_SYNC: { currentMeeting: () => ({ sessionId: 'tab-1' }), recentLines: () => [], userName: () => null },
+  });
+  await new Promise((r) => setTimeout(r, 200));
+  const buttons = row.shadowRoot.all().filter((e) => e.tagName === 'button');
+  const tap = async (b) => { b.click(); await new Promise((r) => setTimeout(r, 30)); await settle(); };
+  return { sent, buttons, tap, ui: main.shadowRoot, named: (t) => main.shadowRoot.all().find((e) => e.tagName === 'button' && e.textContent === t && !e.hidden), text: () => main.shadowRoot.find('md').textContent };
+}
+
+test('FOUR-01: Q, A, Concerns and Close: one press, one request, one line to say; the earlier answers stay above', async () => {
+  const p = await open((m) => ({ ok: true, data: { text: `${m.action} line`, effort: 'low', ...(m.action === 'concerns' ? { concern: 'Paying twice' } : { why: 'Never asked', covered: ['Budget'] }) } }));
+  assert.deepEqual(p.buttons.map((b) => b.textContent), ['Q', 'A', 'Concerns', 'Close']);
+  assert.ok(p.buttons.every((b) => b.attrs['aria-label'].length > 10), 'each says what it does');
+  await p.tap(p.buttons[0]);
+  assert.equal(p.text(), 'next line');
+  assert.equal(p.ui.find('note').hidden, true, 'Q shows only the question, no Why or Covered');
+  for (const b of p.buttons.slice(1, 3)) await p.tap(b);
+  assert.deepEqual(p.sent.map((m) => m.action), ['next', 'answer', 'concerns']);
+  assert.equal(p.buttons[2].attrs['aria-pressed'], 'true');
+  assert.equal(p.buttons[0].attrs['aria-pressed'], 'false');
+  assert.equal(p.ui.find('past').childNodes.length, 2, 'the earlier answers stay above');
+  assert.equal(p.text(), 'concerns line');
+  assert.equal(p.ui.find('note').textContent, 'Their concern: Paying twice');
+  assert.deepEqual(p.ui.find('foot').childNodes.filter((b) => !b.hidden).map((b) => b.textContent), ['Copy', 'Regenerate'], 'nothing else to choose');
+  await p.tap(p.buttons[3]);
+  assert.equal(p.sent[3].action, 'close');
+  assert.deepEqual(p.sent[3].previous.at(-1), { action: 'concerns', text: 'concerns line' });
+});
+
+test('FOUR-02: an older server without Concerns says so; the row sits in the panel right above the Ask box', async () => {
+  const p = await open(() => ({ ok: false, error: { code: 'concerns_unsupported' } }));
+  await p.tap(p.buttons[2]);
+  assert.match(p.ui.find('error').textContent, /does not have Concerns yet/);
+  assert.equal(p.buttons.some((b) => b.disabled), false, 'the others can be used at once');
+
+  const ctx = runClassic(['sync/assist-worker.js'], { MEETMEMO_SYNC_NO_AUTOSTART: true, TextDecoder, Intl });
+  const engine = ctx.MeetMemoAssist.createAssistEngine({
+    storage: { get: async () => ({}) },
+    authority: { getUser: async () => ({ uid: 'A' }), getAuth: async () => ({ idToken: 't', user: { uid: 'A' } }) },
+    sync: { ensureMeeting: async () => ({ meetingId: 'm1', scheme: 2 }) },
+    baseUrl: 'http://api.test', segmentDocId: async (id) => id,
+    fetchImpl: async () => Response.json({ error: 'invalid_request' }, { status: 400 }),
+  });
+  const code = (action) => engine.run({ action, meeting: { sessionId: 's' }, lines: [] }).then(() => null, (e) => e.code);
+  assert.equal(await code('concerns'), 'concerns_unsupported');
+  assert.equal(await code('next'), 'invalid_request');
+
+  const at = 'className:"mm-composer mt-auto shrink-0"},ie.default.createElement("div",{"data-meetmemo-quick":"",className:"mm-quick-host"}),';
+  assert.equal(read('content.js').split(at).length - 1, 1);
+  assert.match(read('ui/widget-theme.css'), /\.mm-quick-host\[data-tray\]/, 'room for attached pictures');
+});
+
+test('FOUR-03: a saved Sonnet 5.5 or Opus 5.5 moves to 5.6 for the Claude tab and Cards; everything else is kept', async () => {
+  const { MeetMemoAssist } = runClassic(['sync/assist-worker.js'], { MEETMEMO_SYNC_NO_AUTOSTART: true, TextDecoder, Intl });
+  const moved = async (prefs) => {
+    let saved = null;
+    await MeetMemoAssist.moveRetired({ get: async () => (prefs ? { meetmemo_prefs: prefs } : {}), set: async (o) => { saved = JSON.parse(JSON.stringify(o.meetmemo_prefs)); } });
+    return saved;
+  };
+  assert.deepEqual(await moved({ aiModel: 'claude-opus-5-5', aiEffort: 'high', cardsModel: 'claude-sonnet-5-5' }), { aiModel: 'claude-opus-5-6', aiEffort: 'high', cardsModel: 'claude-sonnet-5-6' });
+  assert.equal(await moved({ aiModel: 'claude-haiku-5-5' }), null, 'nothing to move, nothing written');
+  assert.equal(await moved(null), null);
+});

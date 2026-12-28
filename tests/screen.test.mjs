@@ -189,7 +189,7 @@ test('ASK-IMG-EXT-01: Ask me anything sends pictures with the question, in meeti
   assert.equal(b.context, 'meeting');
   assert.equal(b.images.length, 4, 'at most 4, and only pictures');
   assert.ok(b.images.every((im) => im.mediaType === 'image/jpeg'));
-  assert.equal(b.model, 'claude-opus-5-5');
+  assert.equal(b.model, 'claude-opus-5-6');
   // A picture without words is a question too; nothing at all is not.
   await e.ask({ meeting, images: [pic(9)] });
   assert.equal(bodies[1].question, undefined);
@@ -214,6 +214,34 @@ test('ASK-IMG-EXT-02: an older server: text questions are asked again without me
   await assert.rejects(e.ask({ meeting, question: 'And this?', images: [pic(1)] }), { code: 'images_unsupported' });
 });
 
+test('CHAT-EXT-01: a follow-up sends the earlier pictures and regenerate only inside a chat; an older server is asked again without them', async () => {
+  const bodies = [];
+  let old = false;
+  const e = askEngine(async (url, opts) => {
+    const b = JSON.parse(opts.body);
+    bodies.push(b);
+    if (old && b.earlier) return json({ error: 'invalid_request' }, 400);
+    return sseResponse(['event: meta\ndata: {"threadId":"t1","questionId":"q9"}\n\nevent: delta\ndata: {"text":"Yes."}\n\nevent: done\ndata: {"status":"complete"}\n\n']);
+  });
+  const earlier = [{ questionId: 'q1', images: [pic(1), pic(2), pic(3), pic(4)] }, { questionId: 'q2', images: [pic(5), pic(6), pic(7)] }, { questionId: 'q3', images: [pic(8), pic(9)] }, { questionId: '../x', images: [pic(1)] }];
+  const r = await e.ask({ meeting, question: 'And now?', threadId: 't1', earlier });
+  assert.equal(r.threadId, 't1');
+  assert.equal(r.questionId, 'q9', 'so the tab can match its pictures to the saved question');
+  assert.deepEqual(bodies[0].earlier.map((x) => x.questionId), ['q2', 'q3'], 'the newest eight at most, in order');
+  assert.equal(bodies[0].regenerate, undefined);
+  await e.ask({ meeting, question: 'And now?', threadId: 't1', regenerate: true });
+  assert.equal(bodies[1].regenerate, true);
+  assert.equal(bodies[1].earlier, undefined);
+  await e.ask({ meeting, question: 'New', regenerate: true, earlier });
+  assert.equal(bodies[2].regenerate, undefined);
+  assert.equal(bodies[2].earlier, undefined, 'no chat yet: nothing earlier');
+  old = true;
+  assert.equal((await e.ask({ meeting, question: 'And now?', threadId: 't1', images: [pic(1)], earlier })).text, 'Yes.');
+  assert.equal(bodies.at(-1).earlier, undefined);
+  assert.equal(bodies.at(-1).images.length, 1, 'the new picture still goes');
+  assert.equal(bodies.at(-1).context, 'meeting');
+});
+
 test('ASK-IMG-EXT-03: the Claude tab attaches, previews, removes and sends pictures, and keeps text-only asks working', () => {
   const dock = read('sync/assist-dock.js');
   assert.match(dock, /const MAX_IMAGES = 4;/);
@@ -221,8 +249,8 @@ test('ASK-IMG-EXT-03: the Claude tab attaches, previews, removes and sends pictu
   assert.match(dock, /input\.accept = 'image\/\*';\s*input\.multiple = true;/);
   assert.match(dock, /function removeImage\(i\)/);
   assert.match(dock, /e\.target\?\.id !== 'MeetMemo-ai-chat-input'/, 'paste into the Ask box attaches');
-  assert.match(dock, /async function ask\(question, images = takePending\(\)\)/);
-  assert.match(dock, /ask\(current\.question, current\.images \|\| \[\]\)/, 'Regenerate resends the same pictures');
+  assert.match(dock, /async function ask\(question, images = takePending\(\), \{ again = false \} = \{\}\)/);
+  assert.match(dock, /ask\(current\.question, current\.images \|\| \[\], \{ again: true \}\)/, 'Regenerate resends the same pictures');
   assert.match(dock, /if \(busy \|\| \(!String\(question \|\| ''\)\.trim\(\) && !pending\.length\)\) return false;/);
   assert.match(dock, /img\.src = p\.url;/, 'previews are object URLs, never HTML');
   assert.doesNotMatch(dock, /innerHTML = (?!paths)/, 'no user data as HTML');

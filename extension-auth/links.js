@@ -75,8 +75,8 @@
   // the service worker, so it works from any context, including Meet pages. `meetingId` (history
   // only) opens the Meeting documents for that meeting: uploads can then be limited to it.
   const PAGES = ['history', 'settings', 'behaviour', 'help', 'privacy'];
-  function openPage(name, { meetingId } = {}) {
-    if (PAGES.includes(name)) send({ target: 'page', page: name, ...(meetingId ? { meetingId: String(meetingId) } : {}) });
+  function openPage(name, { meetingId, section } = {}) {
+    if (PAGES.includes(name)) send({ target: 'page', page: name, ...(meetingId ? { meetingId: String(meetingId) } : {}), ...(section ? { section: String(section) } : {}) });
     return null;
   }
   // Hard-coded help-site links in the bundles (help.MeetMemo.io, MeetMemo.io/help/...).

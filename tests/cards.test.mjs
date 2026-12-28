@@ -317,28 +317,16 @@ test('AI-LOG-EXT-01: the meeting TXT has a Claude section (every button answer a
     { kind: 'ask', source: 'transcript', at: t(7), question: 'Summarise', text: '', status: 'no_answer' },
   ], items);
   assert.match(text, /^\nClaude \(6 interactions\)\n\n/);
-  assert.match(text, /1\. \[[^\]]+\] Answer Client · Opus 5\.5, medium effort\n {3}Client asked: Is the data kept in the EU\?\n {3}Claude: Yes, in Frankfurt\.\n {6}All of it\./);
-  assert.match(text, /2\. \[[^\]]+\] Answer Client · Opus 5\.5, medium effort\n {3}Client asked: \(no open client question found\)/);
-  assert.match(text, /3\. \[[^\]]+\] Next Best Question · Haiku 5\.5, low effort\n {3}Claude: Who signs off on the budget\?\n {3}Why: Budget owner unknown\./);
-  assert.match(text, /4\. \[[^\]]+\] Close the Conversation\n {3}Claude: Shall I send the proposal by Friday\?\n {3}Next step: Send a proposal/);
+  assert.match(text, /1\. \[[^\]]+\] Answer · Opus 5\.5, medium effort\n {3}Client asked: Is the data kept in the EU\?\n {3}Claude: Yes, in Frankfurt\.\n {6}All of it\./);
+  assert.match(text, /2\. \[[^\]]+\] Answer · Opus 5\.5, medium effort\n {3}Client asked: \(no open client question found\)/);
+  assert.match(text, /3\. \[[^\]]+\] Question to ask · Haiku 5\.5, low effort\n {3}Claude: Who signs off on the budget\?\n {3}Why: Budget owner unknown\./);
+  assert.match(text, /4\. \[[^\]]+\] Close\n {3}Claude: Shall I send the proposal by Friday\?\n {3}Next step: Send a proposal/);
   assert.match(text, /5\. \[[^\]]+\] Ask me anything · Sonnet 5\.5\n {3}You asked: What price did they say\? \(with 2 pictures\)\n {3}Claude: They said 1,200 EUR \[[^\]]+\]\./);
   assert.doesNotMatch(text, /\[\[cite:/, 'citations become line times');
   assert.match(text, /6\. \[[^\]]+\] Ask Meet Memo \(transcript page\)\n {3}You asked: Summarise\n {3}Claude: \(no answer was saved\)/);
   assert.equal(F.claudeText([], items), '');
-
-  // Card taps, in the order they were tapped, with the model that wrote them.
-  const cards = F.cardsText([
-    { id: 'k2', kind: 'ask', type: 'ask', text: '36 ratings: how?', question: 'How did the 36 ratings come in?', status: 'open', sources: [], opened: true, openedAt: t(9), spoken: { say: 'You said 36. How?', why: 'Organic or not.', listenFor: 'Organic.', model: 'claude-haiku-5-5', effort: 'medium' } },
-    { id: 'k1', kind: 'answer', type: 'client_question', text: 'Price?', status: 'open', sources: [], opened: true, openedAt: t(8), spoken: { say: 'It is 1,200 EUR.', ask: 'How did the 36 ratings come in?' } },
-  ], items);
-  assert.match(cards, /Card taps \(2\)[^\n]*\n\n1\. \[[^\]]+\] Answer · client question card\n {3}Card: Price\?\n {3}Claude: It is 1,200 EUR\.\n {3}Then ask: How did the 36 ratings come in\?\n\n2\. \[[^\]]+\] Ask card · Haiku 5\.5, medium effort\n {3}Card: 36 ratings: how\?\n {3}Question: How did the 36 ratings come in\?\n {3}Claude: You said 36\. How\?\n {3}Why ask: Organic or not\.\n {3}Listen for: Organic\./);
-
-  for (const page of ['history.js', 'transcript.js']) {
-    assert.match(read(page), /F\.exportParts\(/);
-    assert.match(read(page), /F\.chooseExport\(/);
-    assert.match(read(page), /F\.downloadParts\(/);
-  }
-  assert.match(read('extension-auth/apiClient.js'), /getClaudeLog: \(meetingId, opts\) => request\(`\/v1\/meetings\/\$\{id\(meetingId\)\}\/ai\/claude-log`/);
+  assert.match(F.claudeText([{ kind: 'concerns', at: t(8), text: 'Start with the audit.', concern: 'Paying twice' }], items),
+    /Concerns\n {3}Concern: Paying twice\n {3}Claude: Start with the audit\./);
 });
 
 // ---------------------------------------------------------------- the Cards tab UI (fake DOM)
@@ -678,12 +666,12 @@ test('CARDS-UI-04: an empty tab says why (waiting, reading, nothing to act on); 
   assert.equal(list.shadowRoot.querySelector('.error'), null);
 });
 
-test('CARDS-PICK-01: the Cards tab has its own model and effort picker: default Haiku 5.5 / high, saved as cardsModel / cardsEffort only, follows Settings, and leaves the cards list alone', async () => {
+test('CARDS-PICK-01: the Cards tab has its own model and effort picker: default Haiku 5.5 / medium, saved as cardsModel / cardsEffort only, follows Settings, and leaves the cards list alone', async () => {
   const browser = createBrowser();
   const dom = fakeDom();
   let workerPort = null;
   browser.connectListeners.add((p) => { if (p.name === 'meetmemo-cards') workerPort = p; });
-  await browser.local.set({ meetmemo_prefs: { aiModel: 'claude-opus-5-5', aiEffort: 'medium', readingLanguage: 'de' } });
+  await browser.local.set({ meetmemo_prefs: { aiModel: 'claude-opus-5-6', aiEffort: 'medium', readingLanguage: 'de' } });
   runClassic(['sync/cards-dock.js'], {
     chrome: browser.chromeFor({ url: 'https://meet.google.com/abc-defg-hij' }),
     document: dom.document,
@@ -698,30 +686,30 @@ test('CARDS-PICK-01: the Cards tab has its own model and effort picker: default 
   const pick = root.querySelector('.pick');
   assert.ok(pick, 'a model chip above the cards');
   assert.equal(pick.querySelector('b').textContent, 'Haiku 5.5', 'default: Haiku 5.5, not the Claude tab choice');
-  assert.match(pick.title, /Haiku 5\.5 · High effort/);
+  assert.match(pick.title, /Haiku 5\.5 · Medium effort/);
   const menu = root.querySelector('.menu');
   assert.equal(menu.hidden, true);
   pick.click();
   assert.equal(menu.hidden, false, 'opens on click');
   const opts = root.querySelectorAllByClass('opt');
-  assert.deepEqual(opts.map((b) => b.dataset.model), ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5-6', 'claude-opus-5-5', 'claude-opus-5-6']);
+  assert.deepEqual(opts.map((b) => b.dataset.model), ['claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-opus-5-6']);
   assert.equal(opts[0].getAttribute('aria-checked'), 'true');
   opts[1].click();
   root.querySelector('.seg').children.find((b) => b.dataset.effort === 'low').click();
   await wait();
   const prefs = browser.local.data.get('meetmemo_prefs');
-  assert.equal(prefs.cardsModel, 'claude-sonnet-5-5');
+  assert.equal(prefs.cardsModel, 'claude-sonnet-5-6');
   assert.equal(prefs.cardsEffort, 'low');
-  assert.equal(prefs.aiModel, 'claude-opus-5-5', 'the Claude tab choice is untouched');
+  assert.equal(prefs.aiModel, 'claude-opus-5-6', 'the Claude tab choice is untouched');
   assert.equal(prefs.aiEffort, 'medium');
   assert.equal(prefs.readingLanguage, 'de', 'other preferences are kept');
-  assert.equal(pick.querySelector('b').textContent, 'Sonnet 5.5');
+  assert.equal(pick.querySelector('b').textContent, 'Sonnet 5.6');
 
   // Settings (or another tab) changes it: the chip follows.
-  await browser.local.set({ meetmemo_prefs: { ...prefs, cardsModel: 'claude-opus-5-5', cardsEffort: 'medium' } });
+  await browser.local.set({ meetmemo_prefs: { ...prefs, cardsModel: 'claude-opus-5-6', cardsEffort: 'medium' } });
   await wait();
-  assert.equal(pick.querySelector('b').textContent, 'Opus 5.5');
-  assert.match(pick.title, /Opus 5\.5 · Medium effort/);
+  assert.equal(pick.querySelector('b').textContent, 'Opus 5.6');
+  assert.match(pick.title, /Opus 5\.6 · Medium effort/);
 
   // The cards list still works under it.
   workerPort.postMessage({ type: 'state', signedIn: true, on: true, enabled: true, cards: [{ id: 'k1', kind: 'answer', type: 'worry', text: 'Downtime', mentions: 1, status: 'open' }] });
@@ -731,7 +719,7 @@ test('CARDS-PICK-01: the Cards tab has its own model and effort picker: default 
 
   const dock = read('sync/cards-dock.js');
   assert.doesNotMatch(dock, /aiModel|aiEffort/, 'Cards never read or write the Claude tab choice');
-  for (const id of ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5-6', 'claude-opus-5-5', 'claude-opus-5-6']) assert.match(dock, new RegExp(id));
+  for (const id of ['claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-opus-5-6']) assert.match(dock, new RegExp(id));
   // F26: only the model and effort choices, no taglines or paragraphs; Extra high shows as "Xhigh".
   assert.doesNotMatch(dock, /hint: '|el\('p', ''/);
   assert.match(dock, /\{ id: 'xhigh', name: 'Xhigh' \}/);
@@ -745,7 +733,7 @@ test('CARDS-INTERVAL-01: passes run about every 5 s while turns arrive, never ov
   const timers = [];
   const ctx = runClassic(['meetmemo.config.js', 'sync/cards-worker.js'], { MEETMEMO_SYNC_NO_AUTOSTART: true });
   assert.equal(ctx.MEETMEMO_CONFIG.cardsIntervalMs, 5000, 'the shipped interval is 5 s');
-  const local = new Map([['meetmemo_prefs', { aiModel: 'claude-opus-5-5', aiEffort: 'medium' }]]);
+  const local = new Map([['meetmemo_prefs', { aiModel: 'claude-opus-5-6', aiEffort: 'medium' }]]);
   const store = (m) => ({ async get(k) { return m.has(k) ? { [k]: m.get(k) } : {}; }, async set(o) { for (const [k, v] of Object.entries(o)) m.set(k, v); } });
   const bodies = [];
   let release = null;
@@ -787,7 +775,7 @@ test('CARDS-INTERVAL-01: passes run about every 5 s while turns arrive, never ov
   await advance(0);
   assert.equal(bodies.length, 1, 'the first turn runs a pass right away');
   assert.equal(bodies[0].body.model, 'claude-haiku-5-5', 'Cards model: Haiku 5.5 by default, whatever the Claude tab uses');
-  assert.equal(bodies[0].body.effort, 'high');
+  assert.equal(bodies[0].body.effort, 'medium');
   // Turns while the pass runs: no second request in flight.
   for (let i = 2; i <= 6; i += 1) { await turn(i); await advance(500); }
   assert.equal(bodies.length, 1, 'never two passes at once');
@@ -812,11 +800,11 @@ test('CARDS-INTERVAL-01: passes run about every 5 s while turns arrive, never ov
   await settle();
 
   // The user's own Cards choice is used, independent of the Claude tab's.
-  local.set('meetmemo_prefs', { aiModel: 'claude-haiku-5-5', aiEffort: 'low', cardsModel: 'claude-sonnet-5-5', cardsEffort: 'medium' });
+  local.set('meetmemo_prefs', { aiModel: 'claude-haiku-5-5', aiEffort: 'low', cardsModel: 'claude-sonnet-5-6', cardsEffort: 'medium' });
   await advance(6000);
   await turn(10);
   await advance(0);
-  assert.equal(bodies.at(-1).body.model, 'claude-sonnet-5-5');
+  assert.equal(bodies.at(-1).body.model, 'claude-sonnet-5-6');
   assert.equal(bodies.at(-1).body.effort, 'medium');
   release();
 });
@@ -1093,7 +1081,7 @@ test('CLOSE-EXT-01: the worker checks for the closing moment on its own lane wit
   let at = 1000;
   s.be.st.pass = () => ({ enabled: true, gateOpen: true, ran: { answer: true }, at: ++at, cards: [] });
   s.be.st.close = () => ({ close: { alert: true, text: 'Shall we start?', nextStep: 'Start the contract', at: ++at }, ran: { source: 'live' } });
-  await s.browser.local.set({ meetmemo_prefs: { cardsModel: 'claude-sonnet-5-6', cardsEffort: 'low', aiModel: 'claude-opus-5-5' } });
+  await s.browser.local.set({ meetmemo_prefs: { cardsModel: 'claude-sonnet-5-6', cardsEffort: 'low', aiModel: 'claude-opus-5-6' } });
   const checks = () => s.be.st.requests.filter((r) => r.path.endsWith('/ai/cards/close'));
   s.tab.speak('cap/1', 'When could you start with us?', 1, 'Munirah');
   assert.ok(await waitFor(() => s.state()?.close?.alert === true), 'the alert reaches the stored state');

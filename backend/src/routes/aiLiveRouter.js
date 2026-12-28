@@ -7,6 +7,7 @@ import { isValidSegmentDocId } from '../lib/segments.js';
 import { liveSystem, mergeLiveContext, buildLivePrompt, createLiveParser, validateSources, MAX_CONTEXT_LINES } from '../ai/live.js';
 import { resolveTimeZone } from '../ai/transcript.js';
 import { AI_MESSAGES, mapAiError } from '../ai/errors.js';
+import { NO_SPEND } from '../ai/spend.js';
 import { modelField, effortField, applyModelChoice, slowness } from '../ai/models.js';
 
 // Live auto-answer: one candidate question from a live meeting, decided and answered by Claude
@@ -70,6 +71,7 @@ export function createLiveRouter({
   db, FieldValue, anthropic, model = 'claude-haiku-5-5',
   perWindow = 60, windowMs = 10 * 60_000, maxConcurrentPerMeeting = 2,
   firstTokenMs = FIRST_TOKEN_MS, totalMs = TOTAL_MS, now = () => Date.now(),
+  spend = NO_SPEND, // the cost counter (ai/spend.js)
 }) {
   const router = Router({ mergeParams: true });
   const meetings = db.collection('meetings');
@@ -252,6 +254,7 @@ export function createLiveRouter({
           stopReason = final.stop_reason;
           const u = final.usage || {};
           usage = { input: u.input_tokens ?? 0, output: u.output_tokens ?? 0 };
+          spend.record(req.user.uid, meetingId, { feature: 'live', model: body.model || model, usage: u });
           if (stopReason === 'refusal') { status = 'error'; errorCode = 'ai_declined'; answer = ''; sources = []; }
           else if (!answer.trim()) { status = 'error'; errorCode = 'empty_answer'; }
           else status = 'answered';

@@ -14,7 +14,7 @@ function sseResponse(chunks, status = 200) {
 function engine(fetchImpl, { drained = [], user = { uid: 'A' } } = {}) {
   const ctx = runClassic(['sync/assist-worker.js'], { MEETMEMO_SYNC_NO_AUTOSTART: true, TextDecoder, Intl });
   return ctx.MeetMemoAssist.createAssistEngine({
-    storage: { get: async () => ({ meetmemo_prefs: { aiModel: 'claude-sonnet-5-5', aiEffort: 'medium' } }) },
+    storage: { get: async () => ({ meetmemo_prefs: { aiModel: 'claude-sonnet-5-6', aiEffort: 'medium' } }) },
     authority: { getUser: async () => user, getAuth: async () => ({ idToken: 'tok', user: { uid: 'A' } }) },
     sync: { ensureMeeting: async () => ({ meetingId: 'm1', scheme: 2 }), drain: async () => { drained.push(true); } },
     baseUrl: 'http://api.test',
@@ -39,7 +39,7 @@ test('ASSIST-ASK-01: a typed question streams its answer from /ai/ask', async ()
   assert.equal(request.url, 'http://api.test/v1/meetings/m1/ai/ask');
   const body = JSON.parse(request.opts.body);
   assert.equal(body.question, 'What budget did they mention?');
-  assert.equal(body.model, 'claude-sonnet-5-5');
+  assert.equal(body.model, 'claude-sonnet-5-6');
   assert.equal(body.effort, 'medium');
   assert.equal(request.opts.headers.Authorization, 'Bearer tok');
   assert.equal(drained.length, 1, 'saved lines are uploaded before asking');

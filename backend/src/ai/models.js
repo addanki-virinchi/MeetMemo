@@ -7,15 +7,10 @@ import { z } from 'zod';
 // Request rules differ per model (Claude API, December 2026; checked against GET /v1/models).
 // All accept effort low / medium / high / xhigh / max; the extension offers low to xhigh ("Xhigh").
 //   Haiku 5.5   thinking can be disabled only at effort high or below (400 at xhigh)
-//   Sonnet 5.5  { type: 'disabled' } is a 400; { type: 'between_tools' } turns it off, only at
-//               effort high or below (400 at xhigh)
-//   Opus 5.5    its API default is medium: always sent explicitly; thinking can't be turned off
-//               at any effort ({ type: 'disabled' } is a 400), so `thinking` is left out and it
-//               thinks adaptively
 //   Sonnet 5.6  only adaptive thinking: 'disabled' and 'between_tools' are both a 400, so
-//   Opus 5.6    `thinking` is left out at every effort, like Opus 5.5 (2026-12-22)
+//   Opus 5.6    `thinking` is left out at every effort. Effort is always sent explicitly.
 // So a route that wants thinking off still thinks at xhigh (applyModelChoice).
-export const MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5-6', 'claude-opus-5-5', 'claude-opus-5-6'];
+export const MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-opus-5-6'];
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh'];
 
 // Defaults when the user has not picked anything: Haiku 5.5 at low effort (fastest and cheapest)
@@ -24,29 +19,55 @@ export const EFFORTS = ['low', 'medium', 'high', 'xhigh'];
 export const DEFAULT_MODEL = 'claude-haiku-5-5';
 export const DEFAULT_EFFORT = 'low';
 
-// Models an older extension build may still send. They are accepted and replaced by the server's
-// default, so a user who once picked one keeps getting answers instead of a 400. (Opus 5.5 was
-// retired here once and is offered again since 2026-12-08.)
-export const RETIRED_MODELS = [];
+// Models no longer offered (2026-12-28) and the one that takes their place, at the same price. An
+// older extension build or a server variable may still name them: the answer comes from the
+// replacement instead of a 400. sync/assist-worker.js moves a saved choice the same way.
+export const RETIRED_MODELS = { 'claude-sonnet-5-5': 'claude-sonnet-5-6', 'claude-opus-5-5': 'claude-opus-5-6' };
+export const currentModel = (m) => RETIRED_MODELS[m] || m;
 
-export const modelField = z.enum([...MODELS, ...RETIRED_MODELS]).optional()
-  .transform((m) => (RETIRED_MODELS.includes(m) ? undefined : m));
+export const modelField = z.enum([...MODELS, ...Object.keys(RETIRED_MODELS)]).optional().transform(currentModel);
 export const effortField = z.enum(EFFORTS).optional();
 
-// Per-million-token prices (USD, prompts up to 100K tokens), for the cost line in logs only.
-// The Haiku cache-read price assumes the same 0.05x ratio as Sonnet and Opus.
+// Per-million-token prices (USD; platform.claude.com pricing page, 2026-12-28), for the cost line in
+// logs and the cost counter (ai/spend.js). `long`: Haiku costs five times as much on a request whose
+// whole prompt, cached tokens included, is over LONG_PROMPT. The other models have one price. The
+// retired models keep theirs, so what they cost before still adds up.
+export const LONG_PROMPT = 100_000;
 export const PRICES = {
-  'claude-haiku-5-5': { input: 0.10, output: 0.50, cacheRead: 0.005 },
+  'claude-haiku-5-5': { input: 0.10, output: 0.50, cacheRead: 0.01, long: { input: 0.50, output: 2.50, cacheRead: 0.05 } },
   'claude-sonnet-5-5': { input: 2.00, output: 10.00, cacheRead: 0.10 },
+  'claude-sonnet-5-6': { input: 2.00, output: 10.00, cacheRead: 0.10 },
   'claude-opus-5-5': { input: 4.00, output: 20.00, cacheRead: 0.20 },
+  'claude-opus-5-6': { input: 4.00, output: 20.00, cacheRead: 0.20 },
 };
+export function priceFor(model, promptTokens = 0) {
+  const p = PRICES[model];
+  return p?.long && promptTokens > LONG_PROMPT ? p.long : p || null;
+}
+
+// The SDK's usage object in the names used here.
+export function usageOf(u) {
+  const x = u || {};
+  return {
+    input: x.input_tokens ?? 0, output: x.output_tokens ?? 0, cacheRead: x.cache_read_input_tokens ?? 0,
+    cacheWrite: x.cache_creation_input_tokens ?? 0, cacheWrite1h: x.cache_creation?.ephemeral_1h_input_tokens ?? 0,
+  };
+}
+
+// How long the Claude tab's documents stay cached at Anthropic. Clicks and questions are often more
+// than the usual 5 minutes apart, and each miss pays for every document again. An hour costs 2x
+// input once instead of 1.25x at every miss: cheaper from the second gap in a call. Each use renews
+// it. Goes before any 5-minute mark in a request (an API rule). Cards keep the 5-minute cache: they
+// run every minute or less.
+export const DOCS_CACHE = { type: 'ephemeral', ttl: '1h' };
 
 // Approximate cost of one request in USD from its usage, or null for an unknown model.
-// Cache writes are billed at 1.25x input.
+// Cache writes are billed at 1.25x input; those kept for an hour (`cacheWrite1h`, part of cacheWrite) at 2x.
 export function costOf(model, usage) {
-  const p = PRICES[model];
-  if (!p || !usage) return null;
-  const usd = ((usage.input || 0) * p.input + (usage.cacheWrite || 0) * p.input * 1.25
+  const p = usage && priceFor(model, (usage.input || 0) + (usage.cacheWrite || 0) + (usage.cacheRead || 0));
+  if (!p) return null;
+  const hour = Math.min(usage.cacheWrite1h || 0, usage.cacheWrite || 0);
+  const usd = ((usage.input || 0) * p.input + ((usage.cacheWrite || 0) - hour) * p.input * 1.25 + hour * p.input * 2
     + (usage.cacheRead || 0) * p.cacheRead + (usage.output || 0) * p.output) / 1e6;
   return Math.round(usd * 1e6) / 1e6;
 }
@@ -63,12 +84,9 @@ export function applyModelChoice(base, { model, effort } = {}, { fallback, think
   const params = { ...base, model: chosen, output_config: { ...base.output_config, effort: level } };
   delete params.thinking;
   let thinks = true;
-  // Above high, Haiku refuses { type: 'disabled' } and Sonnet refuses 'between_tools': keep thinking on.
-  if (thinkingOff && level !== 'xhigh') {
-    if (chosen.startsWith('claude-haiku-')) { params.thinking = { type: 'disabled' }; thinks = false; }
-    else if (chosen === 'claude-sonnet-5-5') { params.thinking = { type: 'between_tools' }; thinks = false; }
-    // Opus 5.5 / 5.6 and Sonnet 5.6: no way to switch it off; leave `thinking` out.
-  }
+  // Above high, Haiku refuses { type: 'disabled' }: keep thinking on.
+  // Sonnet 5.6 and Opus 5.6: no way to switch it off; leave `thinking` out.
+  if (thinkingOff && level !== 'xhigh' && chosen.startsWith('claude-haiku-')) { params.thinking = { type: 'disabled' }; thinks = false; }
   if (thinks && level !== 'low') params.max_tokens = Math.max(params.max_tokens || 0, minTokens);
   else if (thinks) params.max_tokens = Math.max(params.max_tokens || 0, Math.min(minTokens, 4_000));
   return params;

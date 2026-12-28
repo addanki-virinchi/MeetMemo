@@ -244,7 +244,7 @@ test('ASSIST-01: Answer Client uses active documents, saved + live lines, and re
   assert.equal(c.params.system[0].text, ASSIST_SYSTEM);
   assert.equal(c.params.output_config.effort, 'low');
   assert.equal(c.params.output_config.format.type, 'json_schema');
-  assert.deepEqual(c.params.messages[0].content[0].cache_control, { type: 'ephemeral' }, 'documents block is cached');
+  assert.deepEqual(c.params.messages[0].content[0].cache_control, { type: 'ephemeral', ttl: '1h' }, 'documents block is cached for an hour (F34)');
   const text = userText(c);
   assert.ok(text.includes('EU data residency'));
   assert.ok(!text.includes('OUTDATED PRICE LIST'), 'inactive documents are not sent');
@@ -322,6 +322,27 @@ test('ASSIST-NEXT-03: no retry when the first answer is already new; a second re
   assert.equal(stillRepeats.body.text, 'How many invoices do you send each month?', 'keeps the first reply when the retry repeats too');
 });
 
+test('ASSIST-CONCERNS-01: one click reads the whole call and returns one line that addresses their concern, saved with the meeting', async () => {
+  const id = await meeting('K1', [
+    { id: 'm2_k1', speaker: 'Dana Reed', text: "Honestly, we've paid for this twice already.", ts: T0 },
+    { id: 'm2_k2', speaker: 'Alex Stone', text: 'I understand.', ts: T0 + 5_000 },
+  ]);
+  script = { parsed: { text: 'You paid twice, so we start with the audit only.', concern: 'Paying again for the same work', skipped: [] } };
+  const r = await call('K1', 'POST', `/v1/meetings/${id}/ai/assist`, { action: 'concerns', userName: 'Alex Stone' });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(calls.length, 1);
+  assert.ok(userText(calls[0]).includes('Action: ADDRESS THEIR CONCERN'));
+  assert.ok(userText(calls[0]).includes("we've paid for this twice already"));
+  assert.equal(r.body.text, 'You paid twice, so we start with the audit only.');
+  assert.equal(r.body.concern, 'Paying again for the same work');
+  const [e] = (await call('K1', 'GET', `/v1/meetings/${id}/ai/claude-log`)).body.entries;
+  assert.equal(e.kind, 'concerns');
+  assert.equal(e.text, r.body.text);
+  assert.equal(e.concern, r.body.concern);
+  script = { parsed: { text: ' ', concern: '', skipped: [] } };
+  assert.equal((await call('K1', 'POST', `/v1/meetings/${id}/ai/assist`, { action: 'concerns' })).body.error, 'empty_answer');
+});
+
 test('ASSIST-03: ownership, validation and failure mapping', async () => {
   const id = await meeting('A3');
   assert.equal((await call('B3', 'POST', `/v1/meetings/${id}/ai/assist`, { action: 'next' })).status, 404);
@@ -345,7 +366,7 @@ test('ASSIST-03: ownership, validation and failure mapping', async () => {
 test('AI-LOG-01: every Claude-tab answer is saved with the meeting; the history merges Ask questions in time order; owner only; deleted with the meeting', async () => {
   const id = await meeting('L1');
   script = { parsed: { found: true, question: 'Is the data kept in the EU?', text: 'Yes, in Frankfurt.' } };
-  assert.equal((await call('L1', 'POST', `/v1/meetings/${id}/ai/assist`, { action: 'answer', model: 'claude-sonnet-5-5', effort: 'high' })).status, 200);
+  assert.equal((await call('L1', 'POST', `/v1/meetings/${id}/ai/assist`, { action: 'answer', model: 'claude-sonnet-5-6', effort: 'high' })).status, 200);
   script = { parsed: { text: 'Who signs off on the budget?', why: 'Budget owner unknown.', covered: [] } };
   assert.equal((await call('L1', 'POST', `/v1/meetings/${id}/ai/assist`, { action: 'next' })).status, 200);
   script = { parsed: { text: 'Shall I send the proposal by Friday?', nextStep: 'Send a proposal' } };
@@ -367,7 +388,7 @@ test('AI-LOG-01: every Claude-tab answer is saved with the meeting; the history 
   assert.equal(e[1].question, 'Is the data kept in the EU?');
   assert.equal(e[1].text, 'Yes, in Frankfurt.');
   assert.equal(e[1].found, true);
-  assert.equal(e[1].model, 'claude-sonnet-5-5');
+  assert.equal(e[1].model, 'claude-sonnet-5-6');
   assert.equal(e[1].effort, 'high');
   assert.equal(e[2].why, 'Budget owner unknown.');
   assert.equal(e[3].nextStep, 'Send a proposal');
@@ -510,7 +531,7 @@ test('ASSIST-DOCS: the passages that answer the client are put next to the instr
   const r = await call('D1', 'POST', `/v1/meetings/${id}/ai/assist`, { action: 'answer', accountName: 'Alex Morgan' });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   const content = calls[0].params.messages[0].content;
-  assert.deepEqual(content[0].cache_control, { type: 'ephemeral' }, 'the full documents stay first and cached');
+  assert.deepEqual(content[0].cache_control, { type: 'ephemeral', ttl: '1h' }, 'the full documents stay first and cached');
   const excerpts = content.at(-2).text;
   assert.match(excerpts, /^<relevant_excerpts>/);
   assert.match(excerpts, /section="3\. Why Amazon"[\s\S]*60% of their category searches/);
@@ -594,13 +615,13 @@ test('BEHAVIOUR-02: validation: empty, too long, both or neither of text and dat
   assert.equal(calls.at(-1).kind, 'stream', 'the PDF went through extraction');
 });
 
-test('BEHAVIOUR-03: all three actions follow the current instructions, take changes on the next click, and return to the default when off', async () => {
+test('BEHAVIOUR-03: all four actions follow the current instructions, take changes on the next click, and return to the default when off', async () => {
   const id = await meeting('H4', [
     { id: 'm2_h1', speaker: 'Alex Morgan', text: 'Thanks for joining.', ts: T0 },
     { id: 'm2_h2', speaker: 'Priya Shah', text: 'How long does onboarding take?', ts: T0 + 5_000 },
   ]);
   const ask = async (action) => {
-    script = { parsed: { ...(action === 'answer' ? { found: true, question: 'q', text: 't' } : action === 'next' ? { text: 't', why: 'w', covered: [] } : { text: 't', nextStep: 's' }), skipped: [] } };
+    script = { parsed: { ...(action === 'answer' ? { found: true, question: 'q', text: 't' } : action === 'next' ? { text: 't', why: 'w', covered: [] } : action === 'concerns' ? { text: 't', concern: 'c' } : { text: 't', nextStep: 's' }), skipped: [] } };
     const r = await call('H4', 'POST', `/v1/meetings/${id}/ai/assist`, { action, accountName: 'Alex Morgan' });
     assert.equal(r.status, 200, JSON.stringify(r.body));
     return { r, c: calls.at(-1) };
@@ -614,7 +635,7 @@ test('BEHAVIOUR-03: all three actions follow the current instructions, take chan
 
   const v1 = 'Give a short answer first.\nThen pause.\nThen ask one question about their business.';
   await call('H4', 'PUT', '/v1/ai-behaviour', { name: 'v1.txt', text: v1 });
-  for (const action of ['answer', 'next', 'close']) {
+  for (const action of ACTIONS) {
     ({ r, c } = await ask(action));
     assert.equal(r.body.context.behaviour, true, action);
     assert.equal(c.params.system[0].text, ASSIST_SYSTEM, 'built-in rules stay first');
@@ -699,10 +720,10 @@ test('ROUTING-02: every click states which sources exist, and never offers one t
   assert.doesNotMatch(none.messages[0].content[0].text, /rely on/, 'an empty document set no longer dictates the routing');
 });
 
-test('ROUTING-03: all three actions return "skipped" only for the user\'s instructions', async () => {
+test('ROUTING-03: all four actions return "skipped" only for the user\'s instructions', async () => {
   for (const action of ACTIONS) assert.ok(OUTPUT_SCHEMAS[action].shape.skipped, `${action} schema has skipped`);
   const id = await meeting('S1', [{ id: 'm2_s1', speaker: 'Priya Shah', text: 'What are the latest Amazon fee changes?', ts: T0 }]);
-  const base = { found: true, question: 'q', text: 'Here is how I see it.', why: 'w', covered: [], nextStep: 'n' };
+  const base = { found: true, question: 'q', text: 'Here is how I see it.', why: 'w', covered: [], nextStep: 'n', concern: 'c' };
   const pick = (action) => Object.fromEntries(Object.entries(base).filter(([k]) => Object.keys(OUTPUT_SCHEMAS[action].shape).includes(k)));
   const skip = [{ instruction: 'Search the web for the latest fees', reason: 'No web access in meetings' }];
 
@@ -739,7 +760,7 @@ test('BEHAVIOUR-04: saving returns capabilities and instant feedback; the full c
 
   const empty = await call('C1', 'GET', '/v1/ai-behaviour');
   assert.equal(empty.body.check, null);
-  assert.deepEqual(empty.body.capabilities.actions, ['Answer Client', 'Next Best Question', 'Close the Conversation']);
+  assert.deepEqual(empty.body.capabilities.actions, ['Q', 'A', 'Concerns', 'Close']);
   assert.ok(empty.body.capabilities.fixed.every((f) => f.rule && f.why), 'every fixed rule says why');
   assert.ok(empty.body.capabilities.configurable.some((c) => c.id === 'sources'), 'source use is configurable');
   assert.equal(empty.body.capabilities.sources.find((s) => s.id === 'external').available, false);

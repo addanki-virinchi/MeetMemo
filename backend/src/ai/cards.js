@@ -306,7 +306,9 @@ export function buildPassRequest({ pass, model, docsBlock, transcript, screens =
   const lang = answerLanguage ? languageName(answerLanguage) : null;
   return {
     model,
-    max_tokens: 6000,
+    // Room for the thinking and the whole card list. Only what is written is paid for, but a reply
+    // that hits the cap is paid for and can't be used (2026-12-28: 6000 was too little late in a call).
+    max_tokens: 16_000,
     system: [{ type: 'text', text: CARDS_SYSTEM }],
     messages: [{
       role: 'user',
@@ -345,7 +347,10 @@ export function buildOpenRequest({ model, docsBlock, transcript, screens = null,
       role: 'user',
       content: [
         { type: 'text', text: docsBlock.text, cache_control: { type: 'ephemeral' } },
-        { type: 'text', text: transcript.text },
+        // Split like a pass, so the older part of the call isn't paid for in full on every card.
+        ...(transcript.parts?.length === 2
+          ? [{ type: 'text', text: transcript.parts[0], cache_control: { type: 'ephemeral' } }, { type: 'text', text: transcript.parts[1] }]
+          : [{ type: 'text', text: transcript.text }]),
         ...(screens ? [{ type: 'text', text: screens }] : []),
         { type: 'text', text: `<card>\n${cardLine(card, segmentToLabel, 'C1')}\n${latestText}\n${stale}\n</card>` },
         { type: 'text', text: `${card.kind === 'ask' ? ASK_OPEN_INSTRUCTION : OPEN_INSTRUCTION}${lang ? `\nWrite in ${lang}.` : ''}` },
@@ -586,7 +591,7 @@ export const SORT_OUTPUT = z.object({
 export function buildSortRequest({ model, transcript, cardsBlock, asked }) {
   return {
     model,
-    max_tokens: 3000,
+    max_tokens: 6000,
     system: [{ type: 'text', text: SORT_SYSTEM }],
     messages: [{
       role: 'user',

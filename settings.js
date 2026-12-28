@@ -1,9 +1,10 @@
 // Settings page: account, language preferences (reading/translation and Ask Meet Memo), data links and
 // a server connection check. Preferences live in chrome.storage.local (MeetMemoFormat.PREFS_KEY).
-import { settings, createAuthProvider } from './extension-auth/index.js';
+import { settings, createAuthProvider, createClient } from './extension-auth/index.js';
 
 const F = self.MeetMemoFormat;
 const auth = createAuthProvider();
+const api = createClient(auth);
 const $ = (id) => document.getElementById(id);
 
 function fillLanguages(select, firstLabel, value) {
@@ -43,14 +44,14 @@ async function initPreferences() {
 
   // Two independent AI workflows, each with its own model and effort (defaults mirror
   // sync/assist-worker.js and sync/cards-worker.js; the server's in backend/src/config.js):
-  //   Claude tab (Immediate AI)  aiModel / aiEffort        Opus 5.5, medium
-  //   Cards (Background AI)      cardsModel / cardsEffort  Haiku 5.5, high
-  const modelNames = { 'claude-haiku-5-5': 'Haiku 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-sonnet-5-6': 'Sonnet 5.6', 'claude-opus-5-5': 'Opus 5.5', 'claude-opus-5-6': 'Opus 5.6' };
+  //   Claude tab (Immediate AI)  aiModel / aiEffort        Opus 5.6, low
+  //   Cards (Background AI)      cardsModel / cardsEffort  Haiku 5.5, medium
+  const modelNames = { 'claude-haiku-5-5': 'Haiku 5.5', 'claude-sonnet-5-6': 'Sonnet 5.6', 'claude-opus-5-6': 'Opus 5.6' };
   const efforts = ['low', 'medium', 'high', 'xhigh'];
-  $('ai-model').value = modelNames[prefs.aiModel] ? prefs.aiModel : 'claude-opus-5-5';
-  $('ai-effort').value = efforts.includes(prefs.aiEffort) ? prefs.aiEffort : 'medium';
+  $('ai-model').value = modelNames[prefs.aiModel] ? prefs.aiModel : 'claude-opus-5-6';
+  $('ai-effort').value = efforts.includes(prefs.aiEffort) ? prefs.aiEffort : 'low';
   $('cards-model').value = modelNames[prefs.cardsModel] ? prefs.cardsModel : 'claude-haiku-5-5';
-  $('cards-effort').value = efforts.includes(prefs.cardsEffort) ? prefs.cardsEffort : 'high';
+  $('cards-effort').value = efforts.includes(prefs.cardsEffort) ? prefs.cardsEffort : 'medium';
   $('ai-model').addEventListener('change', async (e) => {
     await F.setPrefs({ aiModel: e.target.value });
     flash(`Saved. The Claude tab will use ${modelNames[e.target.value]}.`);
@@ -95,6 +96,92 @@ async function initPreferences() {
   }
   support.textContent = 'Supported in this browser. Language packs download once, the first time you use them.';
 }
+
+// ---- Claude cost (F34, F35): what the server counted, and the credit the low-credit guard uses ----
+const COST_ROWS = [
+  ['Cards', ['cards', 'live']], ['Questions', ['questions']], ['Pictures', ['pictures']], ['Buttons', ['buttons']],
+  ['Screen reading', ['screen']], ['Recaps and documents', ['recap', 'documents']],
+];
+const money = (n) => `${n < 0 ? '-' : ''}$${Math.abs(n).toFixed(2)}`;
+const plain = (n) => `$${Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
+const shortDay = (ms) => new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+const dayInput = (ms) => { const d = new Date(ms); return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-'); };
+let costUser = null;
+
+function showCost(s) {
+  const c = s.credit;
+  const sum = s.since || s.total;
+  $('cost-big').textContent = c ? money(Math.max(0, s.left)) : money(sum.usd);
+  $('cost-of').textContent = c ? `left of ${plain(c.amount)}${c.renewsAt ? `, renews ${shortDay(c.renewsAt)}` : ''}` : 'spent so far';
+  $('cost-meter').hidden = !c;
+  if (c) {
+    $('cost-fill').style.width = `${Math.max(0, Math.min(100, (s.left / c.amount) * 100))}%`;
+    $('cost-fill').className = s.low ? 'low' : '';
+    $('cost-mark').style.left = `${Math.min(100, (c.warnAt / c.amount) * 100)}%`;
+  }
+  $('cost-since').textContent = c ? `Since ${shortDay(c.setAt)}` : 'So far';
+  const of = (part, keys) => keys.reduce((n, k) => n + (part?.by?.[k]?.usd || 0), 0);
+  const row = (cells, tag = 'td') => {
+    const tr = document.createElement('tr');
+    for (const text of cells) { const td = document.createElement(tag); td.textContent = text; tr.append(td); }
+    return tr;
+  };
+  const last = (n) => (s.last ? money(n) : '–');
+  const total = row(['Total', money(sum.usd), last(s.last?.usd || 0)]);
+  total.className = 'total';
+  $('cost-rows').replaceChildren(...COST_ROWS.map(([name, keys]) => row([name, money(of(sum, keys)), last(of(s.last, keys))])), total);
+  $('credit-amount').value = c ? String(c.amount) : '';
+  $('credit-renews').value = c?.renewsAt ? dayInput(c.renewsAt) : '';
+  $('credit-warn').value = c ? String(c.warnAt) : '';
+  $('credit-renews').disabled = !c;
+  $('credit-warn').disabled = !c;
+  $('cost-note').hidden = true;
+  $('cost-body').hidden = false;
+}
+function costNote(text) { $('cost-note').textContent = text; $('cost-note').hidden = !text; }
+
+async function loadCost(user) {
+  costUser = user;
+  $('cost').hidden = !user;
+  $('cost-body').hidden = true;
+  costNote(user ? 'Loading…' : '');
+  if (!user) return;
+  try {
+    const s = await api.getSpend({ expectUid: user.uid });
+    if (costUser !== user) return;
+    showCost(s);
+    if (location.hash === '#cost') $('cost').scrollIntoView({ block: 'start' });
+  } catch (e) {
+    if (costUser !== user) return;
+    costNote(e?.code === 'route_not_found' ? 'This MeetMemo server does not count costs yet.' : "Couldn't load the cost. Reload the page to try again.");
+  }
+}
+
+// Every field is saved when it changes. An empty credit switches the warning off.
+async function saveCredit(changed) {
+  const user = costUser;
+  if (!user) return;
+  const amount = $('credit-amount').value === '' ? null : Number($('credit-amount').value);
+  const warn = $('credit-warn').value === '' ? undefined : Number($('credit-warn').value);
+  const day = $('credit-renews').value;
+  const body = { amount };
+  if (amount !== null) {
+    // A new credit gets its usual warning ($25, or a quarter of a smaller credit), unless the one set still fits.
+    if (warn !== undefined && (changed === 'credit-warn' || warn < amount)) body.warnAt = warn;
+    if (day) body.renewsAt = new Date(`${day}T12:00:00`).getTime();
+  }
+  if (amount !== null && !(amount > 0)) { costNote('Enter the credit in dollars, for example 100.'); return; }
+  if (body.warnAt !== undefined && !(body.warnAt >= 0 && body.warnAt < amount)) { costNote('The warning must be lower than the credit.'); return; }
+  try {
+    const s = await api.setCredit(body, { expectUid: user.uid });
+    if (costUser !== user) return;
+    showCost(s);
+    flash(!s.credit ? 'Saved. No credit set, so there is no warning.' : `Saved. You will be warned at ${plain(s.credit.warnAt)}.`);
+  } catch {
+    if (costUser === user) costNote("Couldn't save that. Check the numbers and try again.");
+  }
+}
+for (const id of ['credit-amount', 'credit-renews', 'credit-warn']) $(id).addEventListener('change', () => saveCredit(id));
 
 async function checkServer() {
   $('api-url').textContent = settings.apiBaseUrl;
@@ -145,6 +232,7 @@ initZoomRedirect();
 $('api-url').textContent = settings.apiBaseUrl;
 
 auth.onAuthStateChanged((user) => {
+  loadCost(user);
   $('sign-in').hidden = !!user;
   $('sign-out').hidden = !user;
   $('nav-who').textContent = user ? (user.email || '') : '';

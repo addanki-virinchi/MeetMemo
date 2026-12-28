@@ -37,7 +37,7 @@ function fakeDom(ids) {
 
 const HISTORY_IDS = ['view-loading', 'view-signed-out', 'view-empty', 'view-list', 'search-wrap', 'search', 'error', 'backend-warning',
   'groups', 'count-line', 'no-results', 'more', 'sign-in', 'nav-who', 'subtitle', 'context-docs', 'doc-upload', 'doc-file', 'doc-status', 'doc-scope-wrap', 'doc-scope',
-  'doc-list', 'doc-empty', 'export-all', 'export-status'];
+  'doc-list', 'doc-empty', 'docs-line', 'docs-fold', 'docs-body', 'export-all', 'export-status'];
 
 // Backend: `meetings` (paged 2 per page) with their segments; every request must carry A's token.
 function historyBackend(meetings, segments) {
@@ -139,6 +139,31 @@ test('EXPORT-01: each meeting card downloads its whole transcript as .txt', asyn
   assert.equal(btn.disabled, false);
 });
 
+test('MEETINGS-01: a row is named after the people in it, searchable by their words, and opens its first lines with the total', async () => {
+  const ms = [meeting('m1', 'Google Meet abc-defg-hij — 1/1/2027', 'google-meet'), meeting('m2', 'Zoom 812 — 1/1/2027')];
+  const backend = historyBackend(ms, {
+    m1: Array.from({ length: 60 }, (_, i) => seg(i, i % 2 ? 'You' : 'Dana Reed (Acme)')), m2: [seg(1, 'You')],
+  });
+  const h = await openHistory(backend);
+  const rows = h.els.groups.children.flatMap((s) => s.children[1].children);
+  const name = (r) => r.children[0].children[1].textContent;
+  assert.deepEqual(rows.map(name), ['Dana Reed (Acme)', 'Only you']);
+  const full = rows[0].children.at(-1);
+  const open = rows[0].children[3].children[0];
+  assert.equal(full.hidden, true, 'the transcript is folded');
+  open.listeners.click();
+  await settle(40);
+  assert.equal(full.hidden, false);
+  assert.match(full.textContent, /line 0[\s\S]*line 3Showing 4 of 60 lines/);
+  open.listeners.click();
+  assert.equal(full.hidden, true);
+  h.els.search.value = 'line 30'; h.els.search.listeners.input();
+  assert.deepEqual(rows.map((r) => r.hidden), [false, true]);
+  assert.equal(h.els['docs-body'].hidden, true, 'the documents are one line');
+  h.els['docs-fold'].listeners.click();
+  assert.equal(h.els['docs-body'].hidden, false);
+});
+
 test('EXPORT-01: Export all includes every meeting in the account, not only the loaded page', async () => {
   const meetings = [meeting('m1', 'One'), meeting('m2', 'Two'), meeting('m3', 'Three'), meeting('m4', 'Four'), meeting('m5', 'Five')];
   const segments = Object.fromEntries(meetings.map((m, k) => [m.id, [seg(k * 10), seg(k * 10 + 1, 'Bo')]]));
@@ -202,7 +227,7 @@ test('Separate TXT files and bulk ZIP contain only their own sections', async ()
       spoken: { say: 'Card reply' } }, { id: 'b', text: 'Untapped', kind: 'ask' }] }),
     getClaudeLog: async () => ({ entries: [{ kind: 'ask', question: 'How?', text: 'Claude reply' }] }),
     getCardsLog: async () => ({ entries: [
-      { event: 'sort', at: 1, model: 'claude-haiku-5-5', ms: 900, top: { text: 'Price?' }, cards: [
+      { event: 'sort', at: 1, model: 'claude-haiku-5-5', madeBy: { model: 'claude-haiku-5-5', effort: 'medium' }, ms: 900, top: { text: 'Price?' }, cards: [
         { kind: 'answer', text: 'Price?', score: 9, from: 2, to: 1 }, { kind: 'ask', text: 'Untapped', score: 3, flag: 'covered', from: 1, to: 2 }] },
       { event: 'open', at: 2, kind: 'answer', text: 'Price?', position: 1, source: 'ready', ms: 40 },
       { event: 'copy', at: 3, kind: 'answer', text: 'Price?' }] }),
@@ -216,7 +241,7 @@ test('Separate TXT files and bulk ZIP contain only their own sections', async ()
   assert.doesNotMatch(p.Claude, /Card reply|Transcript only/);
   // LEARN-01: the Learning Log file (F27): sorts with scores, flags and moves, then what was used.
   assert.match(p['Learning log'], /Learning log \(3 entries\)/);
-  assert.match(p['Learning log'], /Sorted 2 cards · Haiku 5\.5[\s\S]*Top card: Price\?[\s\S]*2 → 1\. \[Answer · score 9\] Price\?[\s\S]*1 → 2\. \[Ask · score 3 · already covered\] Untapped/);
+  assert.match(p['Learning log'], /Sorted 2 cards · Haiku 5\.5[\s\S]*Cards made on Haiku 5\.5, medium effort[\s\S]*Top card: Price\?[\s\S]*2 → 1\. \[Answer · score 9\] Price\?[\s\S]*1 → 2\. \[Ask · score 3 · already covered\] Untapped/);
   assert.match(p['Learning log'], /Opened \[Answer\] · shown at 1 · ready answer, 40 ms Price\?[\s\S]*Copied \[Answer\] Price\?/);
   assert.doesNotMatch(p['Learning log'], /Card reply|Claude reply|Transcript only/);
   const older = await F.exportParts({ getCardsLog: async () => { throw Object.assign(Error('x'), { code: 'route_not_found' }); } }, m, [], 'A', 'Learning log');

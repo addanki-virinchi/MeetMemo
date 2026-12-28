@@ -54,9 +54,7 @@
   const PREFS_KEY = 'meetmemo_prefs';
   const MODELS = [
     { id: 'claude-haiku-5-5', name: 'Haiku 5.5' },
-    { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5' },
     { id: 'claude-sonnet-5-6', name: 'Sonnet 5.6' },
-    { id: 'claude-opus-5-5', name: 'Opus 5.5' },
     { id: 'claude-opus-5-6', name: 'Opus 5.6' },
   ];
   const EFFORTS = [
@@ -66,7 +64,7 @@
     { id: 'xhigh', name: 'Xhigh' }, // Extra high, shortened to fit the row
   ];
   const DEFAULT_MODEL = 'claude-haiku-5-5';
-  const DEFAULT_EFFORT = 'high';
+  const DEFAULT_EFFORT = 'medium';
   const modelName = (id) => MODELS.find((m) => m.id === id)?.name || 'Claude';
   const effortName = (id) => EFFORTS.find((e) => e.id === id)?.name || '';
   let choice = { model: DEFAULT_MODEL, effort: DEFAULT_EFFORT, prepare: true };
@@ -103,6 +101,10 @@
     .more { align-self: center; min-height: 32px; padding: 0 12px; border: 0; border-radius: 8px; background: none; color: var(--t3); font-size: 12px; }
     .more:hover { background: var(--s1); color: var(--t1); }
     .note { margin: 0 4px; color: var(--t3); font-size: 12px; }
+    /* Low credit (F35). */
+    .low { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border-radius: 10px;
+      background: #3a3120; color: #ffd58a; font-size: 13px; }
+    .low button { flex: none; padding: 2px 4px; border: 0; background: none; font-weight: 600; }
     .card { background: var(--s1); border: 1px solid var(--b2); border-radius: 14px; overflow: hidden;
       transition: border-color .12s; }
     .card.open { border-color: rgba(102,221,149,.45); }
@@ -623,6 +625,8 @@
       : state.error === 'route_not_found' ? ERRORS.route_not_found : null;
     if (setup) { const p = el('p', 'note', setup); p.setAttribute('data-status', 'setup'); parts.push(p); }
 
+    if (typeof state.creditLeft === 'number') parts.push(lowLine());
+
     const live = fresh();
     const latest = new Map(live.map((c) => [c.id, c]));
     const hidden = live.filter(folded);
@@ -652,6 +656,20 @@
     unfolded.forEach((c, i) => parts.push(cardNode(c, true, slots.length + i + 1)));
     reconcile(wrap, parts);
     return [...shown, ...unfolded].map((c) => c.id).filter((id) => latest.has(id));
+  }
+
+  // "$24 left. Cards now use Haiku." while the credit is at or under the user's warning (F35).
+  let lowNode = null;
+  function lowLine() {
+    if (!lowNode) {
+      lowNode = el('div', 'low');
+      const details = btn('', 'Details');
+      details.addEventListener('click', () => self.MEETMEMO_LINKS?.openPage('settings', { section: 'cost' }));
+      lowNode.append(el('span'), details);
+    }
+    const left = Math.max(0, state.creditLeft);
+    lowNode.firstChild.textContent = `$${left >= 10 ? Math.floor(left) : left.toFixed(2)} left.${state.saver ? ' Cards now use Haiku.' : ''}`;
+    return lowNode;
   }
 
   // "2 hidden": the covered and duplicate cards, one tap away (F33).
@@ -707,6 +725,7 @@
     for (const c of state?.cards || []) if (c.spoken?.say && !spoken.has(c.id)) spoken.set(c.id, words(c.spoken));
     if (!timeToClose()) closeOpened = false; // the next alert shows again
     mountBar();
+    updatePickers(); // low credit changes the model shown
     if (bar) bar.hidden = !alerting();
     const visibleIds = [];
     for (const m of mounts) {
@@ -843,8 +862,9 @@
     const update = () => {
       prepare.textContent = choice.prepare ? 'Prepare answers · On' : 'Prepare answers · Off';
       prepare.setAttribute('aria-checked', String(choice.prepare));
-      name.textContent = modelName(choice.model);
-      pick.title = `Cards model: ${modelName(choice.model)} · ${effortName(choice.effort)} effort. Click to change.`;
+      const used = state?.saver ? DEFAULT_MODEL : choice.model; // low credit: what Cards really run on
+      name.textContent = modelName(used);
+      pick.title = `Cards model: ${modelName(used)} · ${effortName(choice.effort)} effort. ${used !== choice.model ? `${modelName(choice.model)} is back once there is more credit.` : 'Click to change.'}`;
       for (const b of modelOpts) b.setAttribute('aria-checked', String(b.dataset.model === choice.model));
       for (const b of effortOpts) b.setAttribute('aria-checked', String(b.dataset.effort === choice.effort));
     };

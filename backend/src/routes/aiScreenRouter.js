@@ -3,7 +3,8 @@ import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import crypto from 'node:crypto';
 import Anthropic from '@anthropic-ai/sdk';
-import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
+import { outputFormat } from '../ai/outputFormat.js';
+import { NO_SPEND } from '../ai/spend.js';
 import { asyncHandler, httpError } from '../middleware/error.js';
 import { logger } from '../logger.js';
 import { AI_MESSAGES, mapAiError } from '../ai/errors.js';
@@ -58,6 +59,7 @@ const blankStats = () => Object.fromEntries(STAT_KEYS.map((k) => [k, 0]));
 export function createScreenRouter({
   db, anthropic, model = 'claude-haiku-5-5', now = () => Date.now(), drive = null,
   perWindow = 240, windowMs = 10 * 60_000, minGapMs = MIN_GAP_MS, timeoutMs = TIMEOUT_MS,
+  spend = NO_SPEND, // the cost counter (ai/spend.js)
 }) {
   const router = Router({ mergeParams: true });
   const meetings = db.collection('meetings');
@@ -87,9 +89,9 @@ export function createScreenRouter({
     return { recentShas: [], lastPhash: null, lastAnalyzedAt: 0, ...st, stats: { ...blankStats(), ...(st.stats || {}) } };
   }
 
-  async function read(image, mediaType) {
+  async function read(image, mediaType, who) {
     const params = applyModelChoice(buildScreenRequest({ model, mediaType, data: image }), { effort: 'low' }, { fallback: model, thinkingOff: true, minTokens: 2000 });
-    params.output_config = { ...params.output_config, format: zodOutputFormat(SCREEN_OUTPUT) };
+    params.output_config = { ...params.output_config, format: outputFormat(SCREEN_OUTPUT) };
     const started = now();
     let message;
     try {
@@ -103,6 +105,7 @@ export function createScreenRouter({
     const u = message.usage || {};
     const usage = { input: u.input_tokens ?? 0, output: u.output_tokens ?? 0, cacheRead: u.cache_read_input_tokens ?? 0 };
     logger.info({ model: params.model, ms: now() - started, usage, usd: costOf(params.model, usage) }, 'Screen read');
+    spend.record(who.uid, who.meetingId, { feature: 'screen', model: params.model, usage: u });
     if (message.stop_reason === 'refusal' || !message.parsed_output) return { shared_content: false };
     return message.parsed_output;
   }
@@ -136,7 +139,7 @@ export function createScreenRouter({
       miss('screen');
       let out;
       try {
-        out = await read(body.image, body.mediaType);
+        out = await read(body.image, body.mediaType, { uid: req.user.uid, meetingId: ref.id });
       } catch (err) {
         st.stats.failed += 1;
         await stateRef(ref).set({ ...st, recentShas: st.recentShas.slice(-RECENT_SHAS) }).catch(() => {});

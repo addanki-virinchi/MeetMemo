@@ -7,7 +7,7 @@
 // the seconds each pass took, and the cost from the price table in src/ai/models.js.
 //
 //   node scripts/replay-cards.mjs <transcript.txt> --user "Radu" [--docs prep.md ...]
-//                                 [--model claude-sonnet-5-5] [--dec4]
+//                                 [--model claude-sonnet-5-6] [--dec4]
 //
 // Transcript: one line per caption, "m:ss Speaker: text" or "[hh:mm:ss] Speaker: text", e.g.
 //   3:01 Munirah: We're kind of starting to get disheartened

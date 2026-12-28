@@ -1,6 +1,6 @@
-// Transcription history: every meeting saved to the signed-in account, grouped by day, with a
-// short readable preview of each transcript. Read-only except for Delete (with confirmation).
-// Saved transcripts can be exported as plain text: one meeting from its card, or every meeting
+// Transcription history: every meeting saved to the signed-in account, grouped by day, one line
+// each (F35); a button opens the first lines of its transcript under it. Read-only except for Delete (with confirmation).
+// Saved transcripts can be exported as plain text: one meeting from its ⋯ menu, or every meeting
 // in the account at once (Export all). Files are built on this device; nothing else is sent.
 //
 // Follows the local session like the other pages: on sign-out or an account switch the list is
@@ -13,7 +13,8 @@ const auth = createAuthProvider();
 const api = createClient(auth);
 const $ = (id) => document.getElementById(id);
 
-const PREVIEW_LINES = 3;
+const PREVIEW_LINES = 4;
+const NAME_LINES = 40; // read per meeting for the people in it, its first lines and the search
 const PREVIEW_CONCURRENCY = 4;
 
 let currentUser = null;
@@ -61,74 +62,180 @@ const el = (tag, cls, text) => {
 };
 const transcriptUrl = (id) => `transcript.html?id=${encodeURIComponent(id)}`;
 
+// Who spoke, without the user: the title of a meeting that has no title of its own. "Only you" is
+// said only when every line of the meeting was looked at.
+const words = (s) => String(s || '').replace(/\s*[([][^)\]]*[)\]]/g, '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+function isUser(speaker) {
+  const a = words(speaker);
+  if (a.length === 1 && ['you', 'me'].includes(a[0])) return true;
+  const b = words(currentUser?.displayName);
+  if (!a.length || !b.length || a[0] !== b[0]) return false;
+  const [short, long] = a.length < b.length ? [a, b] : [b, a];
+  return short.every((w) => long.includes(w));
+}
+const isNobody = (speaker) => /^(unknown( speaker)?|speaker( \d+)?|participant|guest)?$/i.test(String(speaker || '').trim());
+function peopleTitle(segments, complete) {
+  const names = [...new Set(segments.map((s) => String(s.speaker || '').trim()).filter((n) => !isNobody(n)))];
+  const others = names.filter((n) => !isUser(n));
+  if (others.length) return others.slice(0, 3).join(', ') + (others.length > 3 ? ` +${others.length - 3}` : '');
+  return names.length && complete ? 'Only you' : '';
+}
+
+// "1:01 – 1:54 PM": the half of the day is said once when both ends share it.
+function timeRange(from, to) {
+  const a = F.time(from);
+  const b = F.time(to);
+  const half = /\s?([AP]M)$/i;
+  return `${half.test(a) && a.match(half)[1] === b.match(half)?.[1] ? a.replace(half, '') : a} – ${b}`;
+}
+
+// The ⋯ menu that is open, if any: one at a time, closed by Escape or a click elsewhere.
+let openMenu = null;
+function closeMenu(focus = false) {
+  if (!openMenu) return;
+  const { menu, button } = openMenu;
+  openMenu = null;
+  menu.hidden = true;
+  button.setAttribute('aria-expanded', 'false');
+  if (focus) button.focus?.();
+}
+document.addEventListener('click', (e) => { if (openMenu && !openMenu.wrap.contains(e.target)) closeMenu(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(true); });
+
+// One line per meeting (F35): who, where, when, how long. The transcript opens under it.
 function buildCard(item) {
   const { m, heading, created, updated } = item;
-  const card = el('article', 'card meeting-card');
+  const card = el('article', 'card meeting-row');
 
-  const head = el('div', 'head');
-  const platform = el('div', 'platform');
-  platform.append(el('span', 'dot'), heading.platform);
-  const h3 = el('h3');
   const link = el('a');
   link.href = transcriptUrl(m.id);
-  if (heading.isCustom) link.textContent = heading.title;
-  else link.append(el('span', 'code', heading.title));
+  const h3 = el('h3');
   h3.append(link);
-  const meta = el('div', 'meta');
-  meta.append(el('span', '', F.longDate(created)));
-  if (created) meta.append(el('span', '', updated && updated - created > 60000 ? `${F.time(created)} – ${F.time(updated)}` : F.time(created)));
-  if (created && updated && updated - created > 60000) meta.append(el('span', '', F.duration(updated - created)));
-  if (heading.isCustom && heading.code) meta.append(el('span', '', heading.code));
-  head.append(platform, h3, meta);
+  const head = el('div', 'head');
+  head.append(el('span', 'dot'), h3, el('small', '', heading.platform));
+  item.link = link;
+  nameCard(item);
+
+  const lasted = created && updated && updated - created > 60000;
+  const when = el('span', 'meta', !created ? '' : lasted ? timeRange(created, updated) : F.time(created));
+  when.title = F.longDate(created);
+  const long = el('span', 'meta', lasted ? F.duration(updated - created) : '');
 
   const actions = el('div', 'actions');
-  const open = el('a', 'btn small', 'Open transcript');
-  open.href = transcriptUrl(m.id);
-  const askAi = el('a', 'btn small ghost', 'Ask Meet Memo');
+  const open = el('button', 'btn small expand', 'Transcript');
+  open.type = 'button';
+  open.setAttribute('aria-expanded', 'false');
+  open.append(svg('<path d="m6 9 6 6 6-6"/>'));
+  open.addEventListener('click', () => toggleTranscript(item));
+  const askAi = el('a', 'btn small ghost', 'Ask');
   askAi.href = `${transcriptUrl(m.id)}&ask=1`;
   askAi.title = 'Ask questions about this meeting';
   const recap = el('a', 'btn small ghost', 'Recap');
   recap.href = `${transcriptUrl(m.id)}&recap=1`;
   recap.title = 'Summary, decisions, action items and open questions, written by Claude and editable';
-  const del = el('button', 'btn small ghost danger');
-  del.type = 'button';
-  del.title = 'Delete this meeting and its transcript';
-  del.setAttribute('aria-label', `Delete meeting ${heading.title}`);
-  del.append(svg('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>'));
-  del.addEventListener('click', () => removeMeeting(item, del));
-  const dl = el('button', 'btn small ghost');
+
+  const wrap = el('div', 'more-wrap');
+  const more = el('button', 'btn small ghost');
+  more.type = 'button';
+  more.title = 'More';
+  more.setAttribute('aria-label', 'Download or delete this meeting');
+  more.setAttribute('aria-expanded', 'false');
+  more.append(svg('<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>'));
+  const menu = el('div', 'more-menu');
+  menu.hidden = true;
+  const dl = el('button', '', 'Download');
   dl.type = 'button';
   dl.title = 'Download meeting files';
-  dl.setAttribute('aria-label', `Download meeting ${heading.title} as TXT or ZIP`);
-  dl.append(svg('<path d="M12 4v12"/><path d="m6 10 6 6 6-6"/><path d="M4 20h16"/>'), 'Download');
-  dl.addEventListener('click', () => downloadMeeting(item, dl));
-  actions.append(open, askAi, recap, dl, del);
+  dl.addEventListener('click', () => { closeMenu(); return downloadMeeting(item, dl); });
+  const del = el('button', 'danger', 'Delete');
+  del.type = 'button';
+  del.title = 'Delete this meeting and its transcript';
+  del.addEventListener('click', () => { closeMenu(); return removeMeeting(item, del); });
+  menu.append(dl, del);
+  more.addEventListener('click', () => {
+    const again = openMenu?.menu === menu;
+    closeMenu();
+    if (again) return;
+    menu.hidden = false;
+    more.setAttribute('aria-expanded', 'true');
+    openMenu = { menu, button: more, wrap };
+  });
+  wrap.append(more, menu);
+  actions.append(open, askAi, recap, wrap);
 
-  const preview = el('div', 'preview');
-  preview.append(el('span', 'skeleton'), el('span', 'skeleton'));
-  preview.lastChild.style.width = '70%';
-
-  card.append(head, actions, preview);
+  const preview = el('div', 'full');
+  preview.hidden = true;
+  card.append(head, when, long, actions, preview);
   item.card = card;
+  item.open = open;
   item.preview = preview;
   return card;
 }
 
-function renderPreview(item, segments) {
+// The meeting's own title, else the people in it, else its code.
+function nameCard(item) {
+  const { heading } = item;
+  item.name = heading.isCustom ? heading.title : item.people || heading.title;
+  item.link.textContent = item.name;
+  item.link.title = [item.name, heading.code].filter((x, i, a) => x && a.indexOf(x) === i).join(' · ');
+}
+
+function toggleTranscript(item) {
+  const show = item.preview.hidden;
+  item.preview.hidden = !show;
+  item.card.className = `card meeting-row${show ? ' open' : ''}`;
+  item.open.setAttribute('aria-expanded', String(show));
+  if (!show) return;
+  renderPreview(item);
+  countLines(item);
+}
+
+function renderPreview(item) {
   const box = item.preview;
-  box.replaceChildren();
-  const lines = segments.filter((s) => String(s.text || '').trim()).slice(0, PREVIEW_LINES);
+  const lines = (item.lines || []).slice(0, PREVIEW_LINES);
   if (!lines.length) {
-    box.append(el('span', 'none', 'No transcript lines were saved for this meeting.'));
-    item.previewText = '';
-    return;
+    box.replaceChildren(el('span', 'none', item.failed ? 'Preview unavailable. Open the transcript to read it.'
+      : item.lines ? 'No transcript lines were saved for this meeting.' : 'Loading…'));
+    if (!item.failed) return;
+  } else {
+    box.replaceChildren(...lines.map((s) => {
+      const p = el('p');
+      p.append(el('span', 'who', s.speaker || 'Unknown speaker'), s.text);
+      return p;
+    }));
   }
-  for (const s of lines) {
-    const p = el('p');
-    p.append(el('span', 'who', s.speaker || 'Unknown speaker'), s.text);
-    box.append(p);
-  }
-  item.previewText = lines.map((s) => `${s.speaker || ''} ${s.text}`).join(' ').toLowerCase();
+  const foot = el('div', 'foot');
+  const n = item.count;
+  foot.append(el('span', '', !lines.length ? '' : n > lines.length ? `Showing ${lines.length} of ${n.toLocaleString()} lines` : n ? '' : `Showing the first ${lines.length} lines`));
+  const page = el('a', 'btn small ghost', 'Open full page');
+  page.href = transcriptUrl(item.m.id);
+  foot.append(page);
+  box.append(foot);
+}
+
+// How many lines the meeting has: read once, the first time its transcript is opened.
+async function countLines(item) {
+  if (item.count !== undefined || item.counting || !currentUser) return;
+  const myGen = gen;
+  item.counting = true;
+  try {
+    const { items, complete } = await api.listAllSegments(item.m.id, { expectUid: currentUser.uid });
+    if (myGen !== gen || !complete) return;
+    item.count = spoken(items).length;
+    if (!item.preview.hidden) renderPreview(item);
+  } catch { /* the lines are shown without a total */ } finally { item.counting = false; }
+}
+
+const spoken = (segments) => segments.filter((s) => String(s.text || '').trim());
+
+// The first lines are in: they name the row, make it searchable and fill its preview.
+function gotLines(item, segments, complete) {
+  item.lines = spoken(segments);
+  if (complete) item.count = item.lines.length;
+  item.people = peopleTitle(item.lines, complete);
+  item.previewText = item.lines.map((s) => `${s.speaker || ''} ${s.text}`).join(' ').toLowerCase();
+  nameCard(item);
+  if (!item.preview.hidden) renderPreview(item);
   applySearch();
 }
 
@@ -144,11 +251,12 @@ function pumpPreviews() {
     const user = currentUser;
     if (!user) return;
     previewActive += 1;
-    api.listSegmentsPage(item.m.id, { limit: PREVIEW_LINES + 3, expectUid: user.uid })
-      .then((r) => { if (myGen === gen) renderPreview(item, r.items || []); })
+    api.listSegmentsPage(item.m.id, { limit: NAME_LINES, expectUid: user.uid })
+      .then((r) => { if (myGen === gen) gotLines(item, r.items || [], !r.next); })
       .catch(() => {
         if (myGen !== gen) return;
-        item.preview.replaceChildren(el('span', 'none', 'Preview unavailable. Open the transcript to read it.'));
+        item.failed = true;
+        if (!item.preview.hidden) renderPreview(item);
       })
       .finally(() => { previewActive -= 1; pumpPreviews(); });
   }
@@ -223,7 +331,7 @@ async function load({ more = false } = {}) {
 }
 
 async function removeMeeting(item, button) {
-  const label = item.heading.isCustom ? item.heading.title : `meeting ${item.heading.title}`;
+  const label = item.name === item.heading.title && !item.heading.isCustom ? `meeting ${item.name}` : `the meeting "${item.name}" (${F.longDate(item.created)})`;
   if (!confirm(`Delete ${label}? The transcript is permanently removed from your account. This cannot be undone.`)) return;
   const myGen = gen;
   button.disabled = true;
@@ -365,7 +473,22 @@ function docError(e) {
 const fmtChars = (n) => `${n.toLocaleString()} character${n === 1 ? '' : 's'}`;
 const docBadge = (name) => ((String(name).match(/\.([a-z0-9]{1,4})$/i) || [])[1] || 'doc').toUpperCase();
 
+// The documents panel is one line until Manage is pressed (F35).
+function foldDocs(fold) {
+  $('docs-body').hidden = fold;
+  $('docs-fold').setAttribute('aria-expanded', String(!fold));
+}
+function docsLine() {
+  const on = docs.filter((d) => d.active);
+  const all = on.filter((d) => !d.meetingId).length;
+  const one = on.length - all;
+  $('docs-line').textContent = !docs.length ? 'None yet. Add a client profile, notes or a price list for Claude to use.'
+    : !on.length ? `${docs.length} saved, none switched on`
+      : [all ? `${all} on, used in every meeting` : '', one ? `${one} for one meeting only` : ''].filter(Boolean).join(' · ');
+}
+
 function renderDocs() {
+  docsLine();
   const list = $('doc-list');
   list.replaceChildren(...docs.map((d) => {
     const li = el('li', `doc-item${d.active ? '' : ' off'}`);
@@ -507,6 +630,7 @@ async function deleteDoc(d, button) {
   }
 }
 
+$('docs-fold').addEventListener('click', () => foldDocs(!$('docs-body').hidden));
 $('doc-upload').addEventListener('click', () => $('doc-file').click());
 $('doc-file').addEventListener('change', (ev) => {
   const files = [...ev.target.files];
@@ -532,14 +656,14 @@ auth.onAuthStateChanged((user) => {
   setError(null);
   exporting = false; $('export-all').disabled = false; exportStatus('');
   $('nav-who').textContent = user ? (user.email || user.displayName || '') : '';
-  docs = []; $('doc-list').replaceChildren(); $('doc-empty').hidden = true; docStatus('');
+  docs = []; $('doc-list').replaceChildren(); $('docs-line').textContent = ''; $('doc-empty').hidden = true; docStatus('');
   $('context-docs').hidden = !user;
   if (!user) { show('signed-out'); return; }
   $('doc-scope-wrap').hidden = !scopeMeeting;
   if (scopeMeeting) $('doc-scope').value = 'meeting';
+  foldDocs(!scopeMeeting); // opened from a meeting to add documents: the panel is open
   loadDocs();
   if (scopeMeeting) setTimeout(() => $('context-docs').scrollIntoView?.({ block: 'start' }), 0);
-  $('subtitle').textContent = `Meetings saved to ${user.email || 'your account'}, newest first. Only you can see them.`;
   show('loading');
   load();
 });

@@ -71,14 +71,15 @@ test('V2-CALC-04: records inputs with their line, time and whether the number wa
 
 // ---- models ----
 
-test('V2-MOD-01: Haiku and Sonnet are offered; a retired Opus choice falls back to the default', () => {
-  assert.deepEqual(MODELS, ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5-6', 'claude-opus-5-5', 'claude-opus-5-6']);
+test('V2-MOD-01: Haiku 5.5, Sonnet 5.6 and Opus 5.6 are offered; the retired 5.5 ones become 5.6', () => {
+  assert.deepEqual(MODELS, ['claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-opus-5-6']);
   assert.equal(modelField.parse('claude-sonnet-5-6'), 'claude-sonnet-5-6', 'Sonnet 5.6 is offered (2026-12-22)');
   assert.equal(modelField.parse('claude-opus-5-6'), 'claude-opus-5-6', 'Opus 5.6 is offered (2026-12-22)');
-  assert.equal(modelField.parse('claude-sonnet-5-5'), 'claude-sonnet-5-5');
-  assert.equal(modelField.parse('claude-opus-5-5'), 'claude-opus-5-5', 'Opus 5.5 is offered again');
+  assert.equal(modelField.parse('claude-sonnet-5-5'), 'claude-sonnet-5-6');
+  assert.equal(modelField.parse('claude-opus-5-5'), 'claude-opus-5-6');
   assert.equal(modelField.safeParse('claude-fable-5-2').success, false);
-  assert.equal(costOf('claude-haiku-5-5', { input: 1_000_000, output: 1_000_000 }), 0.6);
+  assert.equal(costOf('claude-haiku-5-5', { input: 100_000, output: 1_000_000 }), 0.51);
+  assert.equal(costOf('claude-haiku-5-5', { input: 1_000_000, output: 1_000_000 }), 3, 'five times the price over 100K tokens');
   assert.equal(costOf('unknown', { input: 1 }), null);
 });
 
@@ -221,7 +222,7 @@ test('V2-RECAP-01: generates a recap with structured output, maps lines to times
       openQuestions: [],
     },
   };
-  const r = await call('A', 'POST', `/${id}/ai/recap`, { model: 'claude-sonnet-5-5', effort: 'medium', timeZone: 'UTC' });
+  const r = await call('A', 'POST', `/${id}/ai/recap`, { model: 'claude-sonnet-5-6', effort: 'medium', timeZone: 'UTC' });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   const recap = r.body.recap;
   assert.equal(recap.summary, 'Budget review.');
@@ -229,9 +230,9 @@ test('V2-RECAP-01: generates a recap with structured output, maps lines to times
   assert.deepEqual(recap.actionItems[0], { task: 'Send the design quote', owner: 'Marcus', due: 'Friday', refs: ['m2_1'] });
   assert.equal(recap.followUp, null);
   assert.equal(recap.edited, false);
-  assert.equal(recap.model, 'claude-sonnet-5-5');
+  assert.equal(recap.model, 'claude-sonnet-5-6');
   const req = calls[0];
-  assert.equal(req.model, 'claude-sonnet-5-5');
+  assert.equal(req.model, 'claude-sonnet-5-6');
   assert.equal(req.output_config.effort, 'medium');
   assert.equal(req.output_config.format.type, 'json_schema');
   assert.doesNotMatch(JSON.stringify(req.output_config.format.schema), /followUp/);

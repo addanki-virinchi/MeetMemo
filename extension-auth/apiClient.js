@@ -118,6 +118,9 @@ export function createApiClient({ baseUrl, authProvider, fetchImpl = (...a) => f
     },
     appendSegments: (meetingId, segments) => request(`/v1/meetings/${id(meetingId)}/segments`, { method: 'POST', body: { segments } }),
     deleteMeeting: (meetingId) => request(`/v1/meetings/${id(meetingId)}`, { method: 'DELETE' }),
+    // Claude cost counter and credit (F34)
+    getSpend: (opts) => request('/v1/ai-spend', opts),
+    setCredit: (body, opts) => request('/v1/ai-spend/credit', { method: 'PUT', body, ...opts }),
     // Ask Meet Memo
     askMeeting,
     listAiThreads: (meetingId, opts) => request(`/v1/meetings/${id(meetingId)}/ai/threads`, opts),

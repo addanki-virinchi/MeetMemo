@@ -30,13 +30,11 @@
   <main class="container">
     <div class="page-header">
       <div>
-        <p class="eyebrow">Transcription history</p>
         <h1 class="page-title">Meetings</h1>
-        <p class="page-sub" id="subtitle">Every meeting MeetMemo saved to your account, newest first.</p>
       </div>
       <label class="search" id="search-wrap" hidden>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-        <input class="input" id="search" type="search" placeholder="Search meetings" aria-label="Search meetings by code, title or text">
+        <input class="input" id="search" type="search" placeholder="Search meetings" aria-label="Search meetings by person, code, title or text">
       </label>
     </div>
 
@@ -46,9 +44,17 @@
     <p id="error" class="notice error" hidden></p>
 
     <section id="context-docs" class="card docs-panel" aria-labelledby="docs-title" hidden>
+      <div class="docs-bar">
+        <h2 id="docs-title">Meeting documents</h2>
+        <span id="docs-line"></span>
+        <button type="button" class="btn small expand" id="docs-fold" aria-expanded="false" aria-controls="docs-body">Manage
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+      </div>
+      <p id="doc-status" class="notice" role="status" hidden></p>
+      <div id="docs-body" hidden>
       <div class="docs-head">
         <div>
-          <h2 id="docs-title">Meeting documents</h2>
           <p class="docs-sub">Give Claude background for your calls: a client profile, requirements, product or pricing details, an agenda, prepared questions, notes, screenshots. PDF, Word, text, Markdown and images (PNG, JPG and more) work. In a meeting, both the <b>Claude tab</b> and the <b>Cards tab</b> use every document that is switched on. What is said on the call comes first, then documents, then screenshots. These documents decide what Claude knows; to change how it speaks and responds, use <a href="behaviour.html">AI behaviour instructions</a>.</p>
           <label class="doc-scope" id="doc-scope-wrap" hidden>Use new uploads in
             <select class="input" id="doc-scope">
@@ -63,15 +69,16 @@
         </button>
         <input type="file" id="doc-file" multiple hidden accept=".pdf,.docx,.txt,.md,.markdown,.csv,.pptx,.xlsx,.odt,.json,.html,.rtf,image/*,text/*">
       </div>
-      <p id="doc-status" class="notice" role="status" hidden></p>
       <ul id="doc-list" class="doc-list"></ul>
       <p id="doc-empty" class="doc-empty" hidden>No documents yet. Upload one before your next call; Text, Word, PowerPoint, Excel, PDF and image files are supported (up to 10 MB each).</p>
+      </div>
     </section>
 
     <section id="view-loading" aria-busy="true">
       <div class="meeting-list">
-        <div class="card meeting-card"><div class="head"><span class="skeleton" style="width:30%"></span><span class="skeleton" style="width:55%;height:16px"></span><span class="skeleton" style="width:40%"></span></div></div>
-        <div class="card meeting-card"><div class="head"><span class="skeleton" style="width:25%"></span><span class="skeleton" style="width:48%;height:16px"></span><span class="skeleton" style="width:36%"></span></div></div>
+        <div class="card meeting-row"><div class="head"><span class="skeleton" style="width:55%;height:16px"></span></div></div>
+        <div class="card meeting-row"><div class="head"><span class="skeleton" style="width:48%;height:16px"></span></div></div>
+        <div class="card meeting-row"><div class="head"><span class="skeleton" style="width:60%;height:16px"></span></div></div>
       </div>
     </section>
 

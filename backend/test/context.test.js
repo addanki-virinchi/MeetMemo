@@ -124,7 +124,7 @@ test('CONTEXT-04: the segment cache reads a meeting once, then only its newest m
   assert.equal(third.length, 2501);
 });
 
-test('CONTEXT-05: the Claude tab and Cards have separate server defaults (Opus 5.5 medium / Haiku 5.5 high)', async () => {
+test('CONTEXT-05: the Claude tab and Cards have separate server defaults (Opus 5.6 medium / Haiku 5.5 medium)', async () => {
   const calls = [];
   const anthropic = { messages: { async parse(params) { calls.push(params); return { stop_reason: 'end_turn', parsed_output: { found: true, question: 'q', text: 'Answer.' }, usage: {} }; } } };
   const db = createFakeFirestore();
@@ -133,8 +133,8 @@ test('CONTEXT-05: the Claude tab and Cards have separate server defaults (Opus 5
   app.use((req, res, next) => { req.user = { uid: 'U1', name: null }; next(); });
   app.use('/v1/meetings/:id/ai', createAiRouter({
     db, FieldValue, FieldPath, anthropic, model: 'claude-haiku-5-5', assistPerWindow: 1000,
-    assistModel: 'claude-opus-5-5', assistOptions: { defaultEffort: 'medium' },
-    cardsModel: 'claude-haiku-5-5', cardsOptions: { defaultEffort: 'high' },
+    assistModel: 'claude-opus-5-6', assistOptions: { defaultEffort: 'medium' },
+    cardsModel: 'claude-haiku-5-5', cardsOptions: { defaultEffort: 'medium' },
   }));
   app.use('/v1/meetings', createMeetingsRouter({ db, FieldValue, FieldPath }));
   app.use(notFound);
@@ -145,9 +145,9 @@ test('CONTEXT-05: the Claude tab and Cards have separate server defaults (Opus 5
   try {
     const { id } = await post('/v1/meetings', { title: 'Call', platform: 'googlemeet', segmentIdScheme: 2 });
     const r = await post(`/v1/meetings/${id}/ai/assist`, { action: 'answer' });
-    assert.equal(r.model, 'claude-opus-5-5');
+    assert.equal(r.model, 'claude-opus-5-6');
     assert.equal(r.effort, 'medium');
-    assert.equal(calls[0].model, 'claude-opus-5-5');
+    assert.equal(calls[0].model, 'claude-opus-5-6');
     assert.equal(calls[0].output_config.effort, 'medium');
     const picked = await post(`/v1/meetings/${id}/ai/assist`, { action: 'answer', model: 'claude-haiku-5-5', effort: 'low' });
     assert.equal(picked.model, 'claude-haiku-5-5', "the user's own choice wins");

@@ -11,17 +11,27 @@
   const PREFS_KEY = 'meetmemo_prefs';
   const TIMEOUT_MS = 240_000; // a sleeping host can take ~50 s to wake up; Opus at high effort can think for minutes
   const MAX_LINES = 600;
-  // Immediate AI (the Claude tab): Opus 5.5 at medium effort unless the user picked something else
+  // Immediate AI (the Claude tab): Opus 5.6 at low effort unless the user picked something else
   // (Settings or the picker in the Claude tab, saved as meetmemo_prefs aiModel / aiEffort). The
   // Cards tab has its own choice (cardsModel / cardsEffort, sync/cards-worker.js).
-  const MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5-6', 'claude-opus-5-5', 'claude-opus-5-6'];
+  const MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-opus-5-6'];
+  const ACTIONS = ['answer', 'next', 'concerns', 'close'];
   const EFFORTS = ['low', 'medium', 'high', 'xhigh'];
-  const DEFAULT_MODEL = 'claude-opus-5-5';
-  const DEFAULT_EFFORT = 'medium';
+  const DEFAULT_MODEL = 'claude-opus-5-6';
+  const DEFAULT_EFFORT = 'low';
   const choiceOf = (prefs) => ({
     model: MODELS.includes(prefs.aiModel) ? prefs.aiModel : DEFAULT_MODEL,
     effort: EFFORTS.includes(prefs.aiEffort) ? prefs.aiEffort : DEFAULT_EFFORT,
   });
+  // Sonnet 5.5 and Opus 5.5 are no longer offered (2026-12-28). A saved choice (Claude tab or Cards)
+  // moves to the 5.6 version once, when the worker starts; the server does the same (ai/models.js).
+  const RETIRED = { 'claude-sonnet-5-5': 'claude-sonnet-5-6', 'claude-opus-5-5': 'claude-opus-5-6' };
+  async function moveRetired(storage) {
+    const prefs = (await storage.get(PREFS_KEY))[PREFS_KEY];
+    const moved = {};
+    for (const k of ['aiModel', 'cardsModel']) if (RETIRED[prefs?.[k]]) moved[k] = RETIRED[prefs[k]];
+    if (Object.keys(moved).length) await storage.set({ [PREFS_KEY]: { ...prefs, ...moved } });
+  }
   const fail = (code, message) => Object.assign(new Error(message || code), { code });
   // Pictures attached to "Ask me anything" (F17): at most 4, already downsized by the tab.
   const MAX_IMAGES = 4;
@@ -32,6 +42,26 @@
       && im.data.length >= 16 && im.data.length <= MAX_IMAGE_B64 && /^[A-Za-z0-9+/]+=*$/.test(im.data))
     .slice(0, MAX_IMAGES)
     .map((im) => ({ mediaType: im.mediaType, data: im.data }));
+
+  // The chat's earlier pictures, by the saved question they came with (F35): the newest MAX_EARLIER, and
+  // no more than the server takes in one request. The tab already picked them; this only checks.
+  const MAX_EARLIER = 8;
+  const MAX_REQUEST_B64 = 20_000_000;
+  function earlierOf(list, images) {
+    let left = MAX_EARLIER;
+    let room = MAX_REQUEST_B64 - images.reduce((n, im) => n + im.data.length, 0);
+    const out = [];
+    for (const e of (Array.isArray(list) ? [...list].reverse() : [])) {
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(e?.questionId || '')) continue;
+      const pics = imagesOf(e.images);
+      const size = pics.reduce((n, im) => n + im.data.length, 0);
+      if (!pics.length || pics.length > left || size > room) continue;
+      left -= pics.length;
+      room -= size;
+      out.unshift({ questionId: e.questionId, images: pics });
+    }
+    return out;
+  }
 
   function createAssistEngine({ storage, authority, sync, baseUrl, segmentDocId, fetchImpl = (...a) => fetch(...a) }) {
     async function call(uid, path, body, retried = false) {
@@ -78,7 +108,7 @@
       let timeZone;
       try { timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { timeZone = undefined; }
       const previous = (Array.isArray(msg.previous) ? msg.previous : [])
-        .filter((p) => ['answer', 'next', 'close'].includes(p?.action) && String(p.text || '').trim())
+        .filter((p) => ACTIONS.includes(p?.action) && String(p.text || '').trim())
         .slice(-30)
         .map((p) => ({ action: p.action, text: String(p.text).slice(0, 2000) }));
       const path = `/v1/meetings/${encodeURIComponent(mapping.meetingId)}/ai/assist`;
@@ -98,6 +128,8 @@
         return await call(user.uid, path, body);
       } catch (err) {
         // A server from before accountName existed rejects unknown fields: ask it again without.
+        // One from before the Concerns button (F36) rejects that action.
+        if (err?.code === 'invalid_request' && msg.action === 'concerns') throw fail('concerns_unsupported');
         if (err?.code !== 'invalid_request' || !body.accountName) throw err;
         const { accountName, ...older } = body;
         return call(user.uid, path, older);
@@ -120,6 +152,8 @@
       } catch (err) {
         throw fail('network', err?.message);
       }
+      const threadId = typeof msg.threadId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(msg.threadId) ? msg.threadId : null;
+      const earlier = threadId ? earlierOf(msg.earlier, images) : [];
       // The answer reads the saved transcript: upload the lines captured so far first.
       try { await sync.drain?.(); } catch { /* answer from what is already saved */ }
       const prefs = (await storage.get(PREFS_KEY))[PREFS_KEY] || {};
@@ -130,7 +164,10 @@
         ...(images.length ? { images } : {}),
         // Asked during the call: the answer also reads the meeting's documents and shared screen.
         context: 'meeting',
-        ...(typeof msg.threadId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(msg.threadId) ? { threadId: msg.threadId } : {}),
+        ...(threadId ? { threadId } : {}),
+        // The last question again: its answer is replaced, not added to the chat.
+        ...(threadId && msg.regenerate === true ? { regenerate: true } : {}),
+        ...(earlier.length ? { earlier } : {}),
         ...(prefs.aiLanguage ? { answerLanguage: prefs.aiLanguage } : {}),
         ...choiceOf(prefs),
         ...(timeZone ? { timeZone } : {}),
@@ -154,8 +191,14 @@
         return r;
       };
       let res = await send();
+      let data = res.ok ? null : await res.json().catch(() => ({}));
+      // A server from before the chat (F35) does not know `earlier`: ask without the older pictures.
+      if (data?.error === 'invalid_request' && body.earlier) {
+        delete body.earlier;
+        res = await send();
+        data = res.ok ? null : await res.json().catch(() => ({}));
+      }
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
         const code = res.status === 404 && data.error === 'route_not_found' ? 'route_not_found' : data.error || `http_${res.status}`;
         // A server from before pictures and meeting context rejects the new fields: a text question
         // is asked again without them; a picture can't be, so say the server needs updating.
@@ -173,12 +216,13 @@
       }
 
       let text = '';
-      let threadId = null;
+      let answeredIn = null;
+      let questionId = null;
       let status = 'complete';
       let lineCount = null;
       const calcs = []; // calculator results: numbers used, expression, result, source times
       const handle = (event, data) => {
-        if (event === 'meta') { threadId = data.threadId || null; lineCount = data.lineCount ?? null; }
+        if (event === 'meta') { answeredIn = data.threadId || null; questionId = data.questionId || null; lineCount = data.lineCount ?? null; }
         else if (event === 'calc' && data?.calc) calcs[data.index ?? calcs.length] = data.calc;
         else if (event === 'delta') { text += data.text || ''; onText(text); }
         else if (event === 'done') status = data.status || 'complete';
@@ -209,7 +253,7 @@
         if (done) break;
       }
       if (!text.trim()) throw fail('empty_answer', 'No answer came back. Try again.');
-      return { text, threadId, status, lineCount, calcs: calcs.filter(Boolean), model: body.model, effort: body.effort, images: images.length };
+      return { text, threadId: answeredIn, questionId, status, lineCount, calcs: calcs.filter(Boolean), model: body.model, effort: body.effort, images: images.length };
     }
 
     // How many uploaded context documents the assistant will use in this meeting (shown in the
@@ -241,10 +285,12 @@
     return { run, ask, docs };
   }
 
-  self.MeetMemoAssist = { createAssistEngine };
+  self.MeetMemoAssist = { createAssistEngine, moveRetired };
 
   // ---- wiring (skipped by tests that load this file with MEETMEMO_SYNC_NO_AUTOSTART) ----
   if (self.MEETMEMO_SYNC_NO_AUTOSTART || !self.chrome?.runtime?.onConnect || !self.MeetMemoSync) return;
+  moveRetired(chrome.storage.local).catch(() => {});
+
   const engine = createAssistEngine({
     storage: chrome.storage.local,
     authority: self.MeetMemoSync.authority,
@@ -258,7 +304,7 @@
     let open = true;
     port.onDisconnect.addListener(() => { open = false; });
     port.onMessage.addListener(async (msg) => {
-      const isAssist = msg?.type === 'assist' && ['answer', 'next', 'close'].includes(msg.action);
+      const isAssist = msg?.type === 'assist' && ACTIONS.includes(msg.action);
       const isAsk = msg?.type === 'ask';
       if (!isAssist && !isAsk && msg?.type !== 'docs') return;
       // Streamed answer text for "Ask me anything", at most every 150 ms.

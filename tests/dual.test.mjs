@@ -1,5 +1,5 @@
 // DUAL-* (2026-12-10): the two AI workflows are configured separately and share one meeting
-// context. Claude tab = Immediate AI (default Opus 5.5, medium), Cards = Background AI (default
+// context. Claude tab = Immediate AI (default Opus 5.6, low), Cards = Background AI (default
 // Haiku 5.5, high; cadence covered by CARDS-INTERVAL-01). Context documents can be for every
 // meeting or for one meeting; the Claude tab counts the ones its meeting uses. Backend side:
 // backend/test/context.test.js (CONTEXT-*) and CTX-04/05, CARDS-14.
@@ -20,38 +20,38 @@ function assistEngine(local, fetchImpl) {
 }
 const json = (v) => new Response(JSON.stringify(v), { status: 200, headers: { 'Content-Type': 'application/json' } });
 
-test('DUAL-01: the Claude tab sends Opus 5.5 at medium effort by default; the Cards choice never leaks into it', async () => {
+test('DUAL-01: the Claude tab sends Opus 5.6 at low effort by default; the Cards choice never leaks into it', async () => {
   const bodies = [];
   const e = assistEngine({ meetmemo_prefs: { cardsModel: 'claude-haiku-5-5', cardsEffort: 'high' } }, async (url, opts) => {
     bodies.push(JSON.parse(opts.body));
     return json({ action: 'answer', text: 'Sure.' });
   });
   await e.run({ action: 'answer', meeting: { sessionId: 'tab-1' }, lines: [] });
-  assert.equal(bodies[0].model, 'claude-opus-5-5');
-  assert.equal(bodies[0].effort, 'medium');
-  const picked = assistEngine({ meetmemo_prefs: { aiModel: 'claude-sonnet-5-5', aiEffort: 'low', cardsModel: 'claude-opus-5-5' } }, async (url, opts) => {
+  assert.equal(bodies[0].model, 'claude-opus-5-6');
+  assert.equal(bodies[0].effort, 'low');
+  const picked = assistEngine({ meetmemo_prefs: { aiModel: 'claude-sonnet-5-6', aiEffort: 'low', cardsModel: 'claude-opus-5-6' } }, async (url, opts) => {
     bodies.push(JSON.parse(opts.body));
     return json({ action: 'answer', text: 'Sure.' });
   });
   await picked.run({ action: 'next', meeting: { sessionId: 'tab-1' }, lines: [] });
-  assert.equal(bodies[1].model, 'claude-sonnet-5-5');
+  assert.equal(bodies[1].model, 'claude-sonnet-5-6');
   assert.equal(bodies[1].effort, 'low');
 });
 
 test('DUAL-02: Settings has an independent model and effort for the Claude tab and for Cards, with the right defaults', () => {
   const html = read('settings.html');
   for (const id of ['ai-model', 'ai-effort', 'cards-model', 'cards-effort']) assert.match(html, new RegExp(`id="${id}"`), id);
-  assert.match(html, /id="cards-model"[\s\S]*claude-haiku-5-5[\s\S]*claude-sonnet-5-5[\s\S]*claude-opus-5-5/);
+  assert.match(html, /id="cards-model"[\s\S]*claude-haiku-5-5[\s\S]*claude-sonnet-5-6[\s\S]*claude-opus-5-6/);
   const js = read('settings.js');
-  assert.match(js, /\$\('ai-model'\)\.value = [^;]*'claude-opus-5-5'/);
-  assert.match(js, /\$\('ai-effort'\)\.value = [^;]*'medium'/);
+  assert.match(js, /\$\('ai-model'\)\.value = [^;]*'claude-opus-5-6'/);
+  assert.match(js, /\$\('ai-effort'\)\.value = [^;]*'low'/);
   assert.match(js, /\$\('cards-model'\)\.value = [^;]*'claude-haiku-5-5'/);
-  assert.match(js, /\$\('cards-effort'\)\.value = [^;]*'high'/);
+  assert.match(js, /\$\('cards-effort'\)\.value = [^;]*'medium'/);
   assert.match(js, /setPrefs\(\{ cardsModel:/);
   assert.match(js, /setPrefs\(\{ cardsEffort:/);
   const dock = read('sync/assist-dock.js');
-  assert.match(dock, /const DEFAULT_MODEL = 'claude-opus-5-5';/, 'the in-tab picker shows the same default');
-  assert.match(dock, /const DEFAULT_EFFORT = 'medium';/);
+  assert.match(dock, /const DEFAULT_MODEL = 'claude-opus-5-6';/, 'the in-tab picker shows the same default');
+  assert.match(dock, /const DEFAULT_EFFORT = 'low';/);
   assert.match(read('sync/cards-worker.js'), /prefs\.cardsModel/);
   assert.doesNotMatch(read('sync/cards-worker.js'), /prefs\.aiModel/, 'Cards never read the Claude tab choice');
 });
@@ -74,7 +74,7 @@ test('DUAL-03: the Claude tab counts the documents its meeting uses and can open
   assert.equal(noMeeting.active, 1);
 
   const links = read('extension-auth/links.js');
-  assert.match(links, /function openPage\(name, \{ meetingId \} = \{\}\)/);
+  assert.match(links, /function openPage\(name, \{ meetingId, section \} = \{\}\)/);
   const worker = read('sync/worker.js');
   assert.match(worker, /\?meeting=\$\{encodeURIComponent\(msg\.meetingId\)\}#context-docs/);
   assert.match(worker, /\/\^\[A-Za-z0-9_-\]\{1,64\}\$\/\.test\(msg\.meetingId\)/, 'only a plain id goes into the URL');

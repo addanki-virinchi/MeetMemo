@@ -2,29 +2,30 @@ import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import Anthropic from '@anthropic-ai/sdk';
-import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
+import { outputFormat, isCutOff } from '../ai/outputFormat.js';
+import { NO_SPEND } from '../ai/spend.js';
 import { asyncHandler, httpError } from '../middleware/error.js';
 import { logger } from '../logger.js';
 import { isValidSegmentDocId } from '../lib/segments.js';
 import { resolveTimeZone } from '../ai/transcript.js';
 import { AI_MESSAGES, mapAiError } from '../ai/errors.js';
-import { modelField, effortField, applyModelChoice, slowness, DEFAULT_EFFORT } from '../ai/models.js';
+import { modelField, effortField, applyModelChoice, slowness, DEFAULT_EFFORT, costOf, usageOf } from '../ai/models.js';
 import {
   ACTIONS, OUTPUT_SCHEMAS, MAX_CLIENT_LINES, buildDocsBlock, mergeTranscript, buildAssistRequest, isRepeatSuggestion,
 } from '../ai/assist.js';
 import { createSegmentCache, meetingDocs, meetingScreens, screenBlock } from '../ai/context.js';
 import { activeBehaviour } from './aiBehaviourRouter.js';
 
-// In-meeting assistant actions (the Claude tab in the Meet panel): "Answer Client",
-// "Next Best Question" and "Close the Conversation". Mounted at /v1/meetings/:id/ai/assist behind
+// In-meeting assistant actions (the Claude tab in the Meet panel): the buttons Q (`next`),
+// A (`answer`), Concerns (`concerns`) and Close (`close`). Mounted at /v1/meetings/:id/ai/assist behind
 // requireAuth. Reads the meeting (ownership), the whole saved call (through the shared per-meeting
 // segment cache, condensed for long calls by ai/context.js), and the user's active context
 // documents for this meeting. Each answer is saved in meetings/{id}/aiAssist (ASSIST_LOG) for the
 // meeting's interaction history (read by GET /ai/claude-log). The client sends its newest caption lines, which may not be
-// saved yet, and the suggestions it already showed (so "Next Best Question" does not repeat itself).
+// saved yet, and the suggestions it already showed (so Q does not repeat itself).
 
 const TIMEOUT_MS = 45_000;
-// meetings/{id}/aiAssist/{autoId}: { action, at, model, effort, text, question?, found?, why?, nextStep? }
+// meetings/{id}/aiAssist/{autoId}: { action, at, model, effort, text, question?, found?, why?, concern?, nextStep? }
 export const ASSIST_LOG = 'aiAssist';
 
 const lineSchema = z.object({
@@ -51,6 +52,7 @@ export function createAssistRouter({
   perWindow = 40, windowMs = 10 * 60_000, timeoutMs = TIMEOUT_MS,
   segments = createSegmentCache({ FieldPath }), // shared with the Cards router (aiRouter.js)
   defaultEffort = DEFAULT_EFFORT, // when the request names none (config: AI_ASSIST_EFFORT)
+  spend = NO_SPEND, // the cost counter (ai/spend.js)
 }) {
   const router = Router({ mergeParams: true });
   const meetings = db.collection('meetings');
@@ -93,7 +95,7 @@ export function createAssistRouter({
     let usedModel = model;
 
     // One attempt at the model call; `avoid`, when set, names a reply just rejected as a repeat
-    // (Next Best Question, F9) so the retry is told explicitly not to give it again.
+    // (Q, F9) so the retry is told explicitly not to give it again.
     async function ask(avoid) {
       const params = applyModelChoice(buildAssistRequest({
         action: body.action,
@@ -113,7 +115,7 @@ export function createAssistRouter({
         answerLanguage: body.answerLanguage,
       }), { model: body.model, effort: usedEffort }, { fallback: model });
       usedModel = params.model;
-      params.output_config = { ...params.output_config, format: zodOutputFormat(OUTPUT_SCHEMAS[body.action]) };
+      params.output_config = { ...params.output_config, format: outputFormat(OUTPUT_SCHEMAS[body.action]) };
 
       const startedAt = Date.now();
       let message;
@@ -131,9 +133,11 @@ export function createAssistRouter({
       logger.info({
         action: body.action, model: usedModel, effort: usedEffort, ms: Date.now() - startedAt, lines: lines.length, docs: docsBlock.used, behaviour: !!behaviour, retry: !!avoid,
         stopReason: message.stop_reason,
-        usage: { input: u.input_tokens ?? 0, output: u.output_tokens ?? 0, cacheRead: u.cache_read_input_tokens ?? 0 },
+        usage: usageOf(u), usd: costOf(usedModel, usageOf(u)),
       }, 'Assist answered');
 
+      spend.record(req.user.uid, ref.id, { feature: 'buttons', model: usedModel, usage: u });
+      if (isCutOff(message)) throw httpError(502, 'ai_cut_off', AI_MESSAGES.ai_cut_off);
       if (message.stop_reason === 'refusal') throw httpError(422, 'ai_declined', AI_MESSAGES.ai_declined);
       const parsed = message.parsed_output;
       if (!parsed || !String(parsed.text || '').trim()) throw httpError(502, 'empty_answer', AI_MESSAGES.empty_answer);
@@ -141,7 +145,7 @@ export function createAssistRouter({
     }
 
     let out = await ask(null);
-    // Next Best Question (F9): the prompt already says not to repeat <earlier_suggestions>, but a
+    // Q (F9): the prompt already says not to repeat <earlier_suggestions>, but a
     // fast, low-effort model sometimes does, especially when nothing new was said since the last
     // click. One retry, naming the rejected text, catches most of those; if it repeats again the
     // reply still goes out rather than failing the click.
@@ -165,6 +169,7 @@ export function createAssistRouter({
         action: body.action, at: Date.now(), model: usedModel, effort: usedEffort, text: String(out.text),
         ...(body.action === 'answer' ? { found: out.found !== false, question: String(out.question || '') } : {}),
         ...(body.action === 'next' ? { why: String(out.why || '') } : {}),
+        ...(body.action === 'concerns' ? { concern: String(out.concern || '') } : {}),
         ...(body.action === 'close' ? { nextStep: String(out.nextStep || '') } : {}),
       });
     } catch (err) {

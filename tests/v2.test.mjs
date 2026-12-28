@@ -37,8 +37,8 @@ test('V2-EXT-01: Ask in the meeting panel returns the calculations with the answ
   assert.deepEqual(JSON.parse(JSON.stringify(r.calcs)), [calc]); // the worker runs in another VM realm
 });
 
-test('V2-EXT-02: Haiku, Sonnet and Opus 5.5 are sent; an unknown model falls back to the Claude tab default (Opus 5.5)', async () => {
-  for (const [model, sent] of [['claude-haiku-5-5', 'claude-haiku-5-5'], ['claude-made-up-9', 'claude-opus-5-5']]) {
+test('V2-EXT-02: the picked model is sent; an unknown one falls back to the Claude tab default (Opus 5.6); the 5.5 ones are gone', async () => {
+  for (const [model, sent] of [['claude-haiku-5-5', 'claude-haiku-5-5'], ['claude-made-up-9', 'claude-opus-5-6']]) {
     const bodies = [];
     const e = engine({ aiModel: model, aiEffort: 'high' }, async (url, opts) => {
       bodies.push(JSON.parse(opts.body));
@@ -49,7 +49,7 @@ test('V2-EXT-02: Haiku, Sonnet and Opus 5.5 are sent; an unknown model falls bac
     assert.equal(bodies[0].effort, 'high');
   }
   for (const f of ['sync/assist-worker.js', 'sync/live-worker.js', 'ai/askPanel.js', 'ai/recapPanel.js', 'sync/assist-dock.js', 'settings.js', 'settings.html']) {
-    assert.match(read(f), /claude-opus-5-5/, `${f} offers Opus 5.5`);
+    if (!/recapPanel|assist-worker/.test(f)) assert.doesNotMatch(read(f), /claude-(sonnet|opus)-5-5/, `${f} no longer offers the 5.5 models`);
     for (const id of ['claude-sonnet-5-6', 'claude-opus-5-6']) assert.match(read(f), new RegExp(id), `${f} offers ${id} (2026-12-22)`);
   }
 });
@@ -57,13 +57,13 @@ test('V2-EXT-02: Haiku, Sonnet and Opus 5.5 are sent; an unknown model falls bac
 test('V2-EXT-03: the model picker is in the Ask box + menu (F25), there is no Claude-tab controls row (F26), Settings has plain rows', () => {
   const html = read('settings.html');
   assert.doesNotMatch(html, /class="advanced"/);
-  assert.match(html, /id="ai-model"[\s\S]*claude-haiku-5-5[\s\S]*claude-sonnet-5-5/);
+  assert.match(html, /id="ai-model"[\s\S]*claude-haiku-5-5[\s\S]*claude-sonnet-5-6/);
   assert.match(html, /id="ai-effort"[\s\S]*low[\s\S]*medium[\s\S]*high[\s\S]*value="xhigh">Xhigh</);
   assert.match(html, /id="cards-effort"[\s\S]*value="xhigh">Xhigh</);
   const dock = read('sync/assist-dock.js');
   // F26: no controls row; This Meeting, documents, AI behaviour and the screen switch are ⋯ menu items.
   assert.doesNotMatch(dock, /el\('div', 'bar'\)|docsBtn|behBtn|scopeBtn|function dropdown\(|function placeMenu\(/);
-  assert.match(dock, /wrap\.append\(cards\);/);
+  assert.match(dock, /wrap\.append\(empty, askGroup, past, response\);/);
   assert.doesNotMatch(dock, /'chip pick'/);
   assert.doesNotMatch(dock, /mountToggle\(/, 'the Cards switch left the Claude tab');
   // The + menu: models by name only (no taglines), four efforts incl. Xhigh, then pictures and voice (no Screenshot).

@@ -5,6 +5,7 @@ import { createAnthropicClient } from '../ai/client.js';
 import { createAiRouter } from './aiRouter.js';
 import { createDriveUploader } from '../drive/screenshots.js';
 import { logger } from '../logger.js';
+import { spend } from '../ai/spendStore.js';
 
 // Company Google Drive for shared-screen screenshots (F23): off unless all four GDRIVE_* are set.
 export const drive = createDriveUploader({ ...config.drive, logger });
@@ -19,8 +20,8 @@ export default createAiRouter({
   questionsPerWindow: config.ai.questionsPerWindow,
   liveModel: config.ai.liveModel,
   livePerWindow: config.ai.livePerWindow,
-  // The two AI workflows are configured separately: the Claude tab answers on demand (Opus 5.5 at
-  // medium effort by default) and the Cards passes run in the background (Haiku 5.5 at high).
+  // The two AI workflows are configured separately: the Claude tab answers on demand (Opus 5.6 at
+  // low effort by default) and the Cards passes run in the background (Haiku 5.5 at medium).
   // Both defaults apply only when the extension's request names no model or effort.
   assistModel: config.ai.assistModel,
   assistOptions: { defaultEffort: config.ai.assistEffort },
@@ -30,4 +31,5 @@ export default createAiRouter({
   screenModel: config.ai.screenModel,
   screenPerWindow: config.ai.screenPerWindow,
   drive,
+  spend,
 });

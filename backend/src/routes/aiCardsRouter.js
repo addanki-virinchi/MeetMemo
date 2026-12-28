@@ -3,7 +3,8 @@ import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import crypto from 'node:crypto';
 import Anthropic from '@anthropic-ai/sdk';
-import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
+import { outputFormat, isCutOff } from '../ai/outputFormat.js';
+import { NO_SPEND, SAVER_MODEL } from '../ai/spend.js';
 import { asyncHandler, httpError } from '../middleware/error.js';
 import { logger } from '../logger.js';
 import { isValidSegmentDocId } from '../lib/segments.js';
@@ -103,8 +104,9 @@ export function createCardsRouter({
   perWindow = 240, windowMs = 10 * 60_000, now = () => Date.now(),
   passTimeoutMs = PASS_TIMEOUT_MS, openTimeoutMs = OPEN_TIMEOUT_MS, askEveryMs = ASK_EVERY_MS,
   segments = createSegmentCache({ FieldPath, now }), // shared with the Claude tab (aiRouter.js)
-  defaultEffort = 'high', // the passes' effort when the request names none (config: AI_CARDS_EFFORT)
+  defaultEffort = 'medium', // the passes' effort when the request names none (config: AI_CARDS_EFFORT)
   sortModel = 'claude-haiku-5-5', sortTimeoutMs = SORT_TIMEOUT_MS, // config: AI_CARDS_SORT_MODEL
+  spend = NO_SPEND, // the cost counter and low-credit guard (ai/spend.js)
 }) {
   const router = Router({ mergeParams: true });
   const meetings = db.collection('meetings');
@@ -142,6 +144,13 @@ export function createCardsRouter({
     return { ref, snap };
   }
 
+  // The low-credit guard (F34): at the user's warning amount or less, all Cards work, taps included,
+  // runs on the cheapest model. Decided here, so it also holds for an extension that is out of date.
+  async function thrifty(req, body) {
+    if (!(await spend.low(req.user.uid)) || tabModel(body) === SAVER_MODEL) return body;
+    return { ...body, model: SAVER_MODEL };
+  }
+
   async function loadCards(ref) {
     const snap = await ref.collection('aiCards').get();
     return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -170,7 +179,8 @@ export function createCardsRouter({
     return mergeTranscript({ savedLines: await segments.load(ref), clientLines });
   }
 
-  async function callModel(params, timeoutMs, what) {
+  // `who`: { uid, meetingId } the cost is counted for.
+  async function callModel(params, timeoutMs, what, who) {
     const started = now();
     let message;
     try {
@@ -185,12 +195,14 @@ export function createCardsRouter({
     const u = message.usage || {};
     const usage = { input: u.input_tokens ?? 0, output: u.output_tokens ?? 0, cacheRead: u.cache_read_input_tokens ?? 0, cacheWrite: u.cache_creation_input_tokens ?? 0 };
     logger.info({ what, model: params.model, ms: now() - started, stopReason: message.stop_reason, usage, usd: costOf(params.model, usage) }, 'Cards model call');
+    spend.record(who.uid, who.meetingId, { feature: 'cards', model: params.model, usage: u });
+    if (isCutOff(message)) throw httpError(502, 'ai_cut_off', AI_MESSAGES.ai_cut_off);
     if (message.stop_reason === 'refusal') throw httpError(422, 'ai_declined', AI_MESSAGES.ai_declined);
     if (!message.parsed_output) throw httpError(502, 'empty_answer', AI_MESSAGES.empty_answer);
     return message.parsed_output;
   }
 
-  const withFormat = (params, schema) => ({ ...params, output_config: { ...params.output_config, format: zodOutputFormat(schema) } });
+  const withFormat = (params, schema) => ({ ...params, output_config: { ...params.output_config, format: outputFormat(schema) } });
 
   async function writeCards(ref, before, after) {
     const prev = new Map(before.map((c) => [c.id, JSON.stringify(c)]));
@@ -299,42 +311,56 @@ export function createCardsRouter({
       const askCards = currentCardsBlock(cards, transcript.segmentToLabel, { kinds: ['ask'] });
       const asked = askedBlock(cards);
       miss('cards');
+      const who = { uid, meetingId: ref.id };
       const base = { model, docsBlock, transcript, screens, asked, answerLanguage: body.answerLanguage };
       const [answerOut, askOut] = await Promise.all([
-        callModel(withFormat(thinkParams(buildPassRequest({ ...base, pass: 'answer', cardsBlock: answerCards })), ANSWER_PASS_OUTPUT), passTimeoutMs, 'answer-pass'),
-        askDue ? callModel(withFormat(thinkParams(buildPassRequest({ ...base, pass: 'ask', cardsBlock: askCards })), ASK_PASS_OUTPUT), passTimeoutMs, 'ask-pass').catch((err) => { logger.warn({ code: err.code }, 'Ask pass failed'); return null; }) : null,
+        callModel(withFormat(thinkParams(buildPassRequest({ ...base, pass: 'answer', cardsBlock: answerCards })), ANSWER_PASS_OUTPUT), passTimeoutMs, 'answer-pass', who)
+          .catch((err) => { if (err.code !== 'ai_cut_off') throw err; ran.cutOff = true; return null; }),
+        askDue ? callModel(withFormat(thinkParams(buildPassRequest({ ...base, pass: 'ask', cardsBlock: askCards })), ASK_PASS_OUTPUT), passTimeoutMs, 'ask-pass', who).catch((err) => { logger.warn({ code: err.code }, 'Ask pass failed'); return null; }) : null,
       ]);
-      ran.answer = true;
+      // Also after a cut-off reply (ran.cutOff): the same words would be cut off, and paid for, again.
+      // The client's next words start a new pass; the cards stand as they are until then.
       next.clientMark = clientMark;
       next.screenMark = screenMark;
-      next.lastAnswerAt = now();
-      next.passes = (next.passes || 0) + 1;
-      next.substance = answerOut.substantive_client_lines;
-      next.priceAsked = !!answerOut.price_question;
-      // A later pass that counts fewer lines (the model's count can wobble) never closes the gate
-      // again or throws its cards away.
-      // business_intent decides (an older model output without it falls back to the count).
-      const intent = typeof answerOut.business_intent === 'boolean'
-        ? answerOut.business_intent : answerOut.substantive_client_lines >= MIN_SUBSTANCE;
-      if (next.gateOpen || intent) {
-        const opening = !next.gateOpen;
-        next.gateOpen = true;
-        const ctx = { labelToSegment: transcript.labelToSegment, tsOf, now: now(), newId };
-        after = mergeAnswerPass(after, answerOut, { ...ctx, refToId: answerCards.refToId, model: tabModel(body), lang: tabLang(body) });
+      if (!answerOut) {
         if (askOut) {
-          after = mergeAskPass(after, askOut, { ...ctx, refToId: askCards.refToId });
+          after = mergeAskPass(after, askOut, { labelToSegment: transcript.labelToSegment, tsOf, now: now(), newId, refToId: askCards.refToId });
           ran.ask = true;
           next.lastAskAt = now();
           next.askMark = clientMark;
-        } else if (opening) {
-          // The gate just opened: the first Ask cards come right after, not a minute later.
-          const out = await callModel(withFormat(thinkParams(buildPassRequest({ ...base, pass: 'ask', cardsBlock: askCards })), ASK_PASS_OUTPUT), passTimeoutMs, 'ask-pass').catch(() => null);
-          if (out) { after = mergeAskPass(after, out, { ...ctx, refToId: askCards.refToId }); ran.ask = true; next.lastAskAt = now(); next.askMark = clientMark; }
         }
+      } else {
+        ran.answer = true;
+        next.lastAnswerAt = now();
+        next.passes = (next.passes || 0) + 1;
+        next.madeBy = { model: chosen.model || model, effort: chosen.effort }; // for the Learning Log
+        next.substance = answerOut.substantive_client_lines;
+        next.priceAsked = !!answerOut.price_question;
+        // A later pass that counts fewer lines (the model's count can wobble) never closes the gate
+        // again or throws its cards away.
+        // business_intent decides (an older model output without it falls back to the count).
+        const intent = typeof answerOut.business_intent === 'boolean'
+          ? answerOut.business_intent : answerOut.substantive_client_lines >= MIN_SUBSTANCE;
+        if (next.gateOpen || intent) {
+          const opening = !next.gateOpen;
+          next.gateOpen = true;
+          const ctx = { labelToSegment: transcript.labelToSegment, tsOf, now: now(), newId };
+          after = mergeAnswerPass(after, answerOut, { ...ctx, refToId: answerCards.refToId, model: tabModel(body), lang: tabLang(body) });
+          if (askOut) {
+            after = mergeAskPass(after, askOut, { ...ctx, refToId: askCards.refToId });
+            ran.ask = true;
+            next.lastAskAt = now();
+            next.askMark = clientMark;
+          } else if (opening) {
+            // The gate just opened: the first Ask cards come right after, not a minute later.
+            const out = await callModel(withFormat(thinkParams(buildPassRequest({ ...base, pass: 'ask', cardsBlock: askCards })), ASK_PASS_OUTPUT), passTimeoutMs, 'ask-pass', who).catch(() => null);
+            if (out) { after = mergeAskPass(after, out, { ...ctx, refToId: askCards.refToId }); ran.ask = true; next.lastAskAt = now(); next.askMark = clientMark; }
+          }
+        }
+        next.lastPass = next.gateOpen
+          ? passOutcome({ gateOpen: true, substance: Math.max(answerOut.substantive_client_lines, localSubstance), at: now() })
+          : passOutcome({ gateOpen: false, substance: Math.min(answerOut.substantive_client_lines, localSubstance), by: 'model', at: now() });
       }
-      next.lastPass = next.gateOpen
-        ? passOutcome({ gateOpen: true, substance: Math.max(answerOut.substantive_client_lines, localSubstance), at: now() })
-        : passOutcome({ gateOpen: false, substance: Math.min(answerOut.substantive_client_lines, localSubstance), by: 'model', at: now() });
     }
     const extra = { model: tabModel(body), lang: tabLang(body) };
     if (ran.unchanged) {
@@ -354,16 +380,17 @@ export function createCardsRouter({
       const first = orderCards(stored, latestTs, sort)[0];
       if (first?.kind === 'answer' && first.type === 'client_question' && !draftValid(drafts.get(first.id), first, { now: now(), ...extra })) {
         const ctx = { lines, cards: stored, docsBlock, transcript, screens, timeZone, latestTs };
-        ensureDraft(ref, ctx, body, first).catch(() => {});
+        ensureDraft(uid, ref, ctx, body, first).catch(() => {});
       }
     }
     return { ...view(stored, next, latestTs, { sort, drafts, ...extra }), ran };
   }
 
   router.post('/pass', limiter, asyncHandler(async (req, res) => {
-    const body = passSchema.parse(req.body);
+    const asked = passSchema.parse(req.body);
     const { ref, snap } = await ownedMeeting(req);
     if (!anthropic) throw httpError(503, 'ai_unavailable', AI_MESSAGES.ai_unavailable);
+    const body = await thrifty(req, asked);
     const key = ref.id;
     if (running.has(key)) {
       // A pass is already running for this meeting: report the cards as they are (the caller runs
@@ -375,7 +402,7 @@ export function createCardsRouter({
     const job = runPass(req, body, ref, snap);
     running.set(key, job);
     try {
-      res.json(await job);
+      res.json({ ...(await job), saver: body !== asked, creditLeft: await spend.lowLeft(req.user.uid) });
     } finally {
       running.delete(key);
     }
@@ -422,14 +449,14 @@ export function createCardsRouter({
   // Firestore remains the source of truth for user-opened cards. (Used by /prepare, which tabs from
   // before ready answers still call.)
   const drafts = new Map();
-  function answerFor(key, params, preparing) {
+  function answerFor(key, params, preparing, who) {
     const fingerprint = crypto.createHash('sha256').update(JSON.stringify(params)).digest('hex');
     const cached = drafts.get(key);
     if (cached?.fingerprint === fingerprint && cached.expires > now()) return cached.job;
-    if (!preparing) return callModel(params, openTimeoutMs, 'open');
+    if (!preparing) return callModel(params, openTimeoutMs, 'open', who);
     const entry = { fingerprint, expires: now() + 90_000 };
     const remove = () => { if (drafts.get(key) === entry) drafts.delete(key); };
-    entry.job = callModel(params, openTimeoutMs, 'prepare').catch(err => { remove(); throw err; });
+    entry.job = callModel(params, openTimeoutMs, 'prepare', who).catch(err => { remove(); throw err; });
     drafts.set(key, entry);
     setTimeout(remove, 90_000).unref();
     if (drafts.size > 256) drafts.delete(drafts.keys().next().value);
@@ -473,14 +500,14 @@ export function createCardsRouter({
   }
 
   // Writes one card's ready answer (once per card version; a second caller shares the same job).
-  function ensureDraft(ref, ctx, body, card) {
+  function ensureDraft(uid, ref, ctx, body, card) {
     const key = `${ref.id}/${card.id}`;
     const rev = cardRev(card);
     const lang = tabLang(body);
     const cur = drafting.get(key);
     if (cur && cur.rev === rev && cur.model === tabModel(body) && cur.lang === lang) return cur.job;
     const params = openParams(ctx, body, card);
-    const job = callModel(params, openTimeoutMs, 'ready').then(async (out) => {
+    const job = callModel(params, openTimeoutMs, 'ready', { uid, meetingId: ref.id }).then(async (out) => {
       const draft = { ...wordsFrom(out, card), rev, model: params.model, effort: OPEN_EFFORT, lang, at: now() };
       await ref.collection('aiCardDrafts').doc(card.id).set(draft);
       return draft;
@@ -525,7 +552,7 @@ export function createCardsRouter({
         notes = { model: ready.model, effort: OPEN_EFFORT };
       } else {
         const params = openParams(ctx, body, card);
-        words = wordsFrom(await answerFor(cacheKey, params, preparing), card);
+        words = wordsFrom(await answerFor(cacheKey, params, preparing, { uid: req.user.uid, meetingId: ref.id }), card);
         // Which model wrote it, for the interaction history (F22).
         notes = { model: params.model, effort: OPEN_EFFORT };
       }
@@ -543,8 +570,9 @@ export function createCardsRouter({
   }
 
   router.post('/:cardId/prepare', limiter, asyncHandler(async (req, res) => {
-    const body = openSchema.parse(req.body || {});
+    const asked = openSchema.parse(req.body || {});
     const { ref, snap } = await ownedMeeting(req);
+    const body = await thrifty(req, asked);
     const { cref, card } = await cardOf(ref, req.params.cardId);
     if (card.kind !== 'answer' || card.status !== 'open' || card.dismissed || card.spoken) {
       res.json({ draft: null });
@@ -568,8 +596,9 @@ export function createCardsRouter({
 
   router.post('/:cardId/open', limiter, asyncHandler(async (req, res) => {
     const started = now();
-    const body = openSchema.parse(req.body || {});
+    const asked = openSchema.parse(req.body || {});
     const { ref, snap } = await ownedMeeting(req);
+    const body = await thrifty(req, asked);
     const { cref, card } = await cardOf(ref, req.params.cardId);
     // Written once: after that the card never changes.
     if (card.spoken) { logOpen(ref, card, body, 'saved', started); res.json({ card: publicCard(card) }); return; }
@@ -599,14 +628,16 @@ export function createCardsRouter({
       const chosen = body.model || sortModel;
       const params = withFormat(applyModelChoice(buildSortRequest({ model: chosen, transcript, cardsBlock, asked: askedBlock(cards) }), { model: chosen, effort: 'low' }, { fallback: sortModel, thinkingOff: true, minTokens: 3000 }), SORT_OUTPUT);
       const started = now();
-      const out = await callModel(params, sortTimeoutMs, 'sort');
+      const out = await callModel(params, sortTimeoutMs, 'sort', { uid: req.user.uid, meetingId: ref.id });
       const { scores, topId } = applySort(out, cardsBlock.refToId);
       sort = { at: now(), mark, latestTs, scores, topId, model: params.model };
       // Positions before and after, as the panel would show them.
       const before = orderCards(cards, latestTs, prev);
       const after = orderCards(cards, latestTs, sort);
       await ref.collection('aiCardsMeta').doc('sort').set(sort);
-      learn(ref, sortLogEntry({ before, after, sort, at: sort.at, model: params.model, ms: now() - started }));
+      // `cards`' own model and effort too, so calls on different settings can be compared later.
+      const { madeBy = null } = await loadState(ref);
+      learn(ref, { ...sortLogEntry({ before, after, sort, at: sort.at, model: params.model, ms: now() - started }), madeBy });
       ran.sorted = true;
     }
     // The cards as they are now (a pass may have finished meanwhile), in the new order.
@@ -615,8 +646,9 @@ export function createCardsRouter({
   }
 
   router.post('/sort', limiter, asyncHandler(async (req, res) => {
-    const body = sortSchema.parse(req.body || {});
+    const asked = sortSchema.parse(req.body || {});
     const { ref, snap } = await ownedMeeting(req);
+    const body = await thrifty(req, asked);
     if (!anthropic) throw httpError(503, 'ai_unavailable', AI_MESSAGES.ai_unavailable);
     if (sorting.has(ref.id)) { res.json({ busy: true, ran: {} }); return; }
     const job = runSort(req, body, ref, snap);
@@ -632,7 +664,7 @@ export function createCardsRouter({
     let drafts = await loadDrafts(ref);
     const ordered = orderCards(ctx.cards, ctx.latestTs, ctx.sort);
     const targets = ctx.state.gateOpen ? draftTargets(ordered, drafts, { now: now(), model: m, lang, max: DRAFT_TOP }) : [];
-    const results = await Promise.allSettled(targets.map((c) => ensureDraft(ref, ctx, body, c)));
+    const results = await Promise.allSettled(targets.map((c) => ensureDraft(req.user.uid, ref, ctx, body, c)));
     const made = results.filter((r) => r.status === 'fulfilled').length;
     if (targets.length) drafts = await loadDrafts(ref);
     const [cards, sort] = targets.length ? await Promise.all([loadCards(ref), loadSort(ref)]) : [ctx.cards, ctx.sort];
@@ -640,8 +672,9 @@ export function createCardsRouter({
   }
 
   router.post('/ready', limiter, asyncHandler(async (req, res) => {
-    const body = readySchema.parse(req.body || {});
+    const asked = readySchema.parse(req.body || {});
     const { ref, snap } = await ownedMeeting(req);
+    const body = await thrifty(req, asked);
     if (!anthropic) throw httpError(503, 'ai_unavailable', AI_MESSAGES.ai_unavailable);
     if (readying.has(ref.id)) { res.json({ busy: true, ran: {} }); return; }
     const job = runReady(req, body, ref, snap);
@@ -677,7 +710,7 @@ export function createCardsRouter({
         userName: body.userName, userNames: names, timeZone, answerLanguage: body.answerLanguage,
         screens: screenBlock(shown, { timeZone, latestTs: lines[lines.length - 1]?.ts || now() }),
       }), { model: body.model, effort }, { fallback: model }), CLOSING_OUTPUT);
-      const verdict = closeVerdict(await callModel(params, passTimeoutMs, body.open ? 'close-open' : 'close-check'));
+      const verdict = closeVerdict(await callModel(params, passTimeoutMs, body.open ? 'close-open' : 'close-check', { uid: req.user.uid, meetingId: ref.id }));
       if (body.open && !verdict.text) throw httpError(502, 'empty_answer', AI_MESSAGES.empty_answer);
       next = { ...verdict, mark, model: params.model, effort, lang, at: now(), logged: prev?.logged || null };
       // When the alert came on or went away, and why: to check its timing later.
@@ -697,8 +730,9 @@ export function createCardsRouter({
   }
 
   router.post('/close', closeLimiter, asyncHandler(async (req, res) => {
-    const body = closeSchema.parse(req.body || {});
+    const asked = closeSchema.parse(req.body || {});
     const { ref, snap } = await ownedMeeting(req);
+    const body = await thrifty(req, asked);
     if (!anthropic) throw httpError(503, 'ai_unavailable', AI_MESSAGES.ai_unavailable);
     if (closing.has(ref.id) && !body.open) { res.json({ busy: true, ran: {} }); return; }
     // A tap waits for the check in flight: it is probably writing the very line the tap needs.

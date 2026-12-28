@@ -7,13 +7,14 @@ import { AI_MESSAGES, mapAiError } from './errors.js';
 // Turns an uploaded PDF or image into plain text with Claude, once, at upload time. Shared by the
 // meeting documents (contextDocsRouter.js) and the AI behaviour instructions (aiBehaviourRouter.js).
 // Returns { text, truncated }; throws httpErrors with user-facing messages.
-export async function extractText({ anthropic, model, body, timeoutMs, what = 'Context document' }) {
+export async function extractText({ anthropic, model, body, timeoutMs, what = 'Context document', onUsage = null }) {
   if (!anthropic) throw httpError(503, 'ai_unavailable', AI_MESSAGES.ai_unavailable);
   const startedAt = Date.now();
   try {
     const final = await anthropic.messages
       .stream(buildExtractRequest({ model, mimeType: body.mimeType, data: body.data, name: body.name }), { signal: AbortSignal.timeout(timeoutMs) })
       .finalMessage();
+    onUsage?.(final.usage); // the cost counter (ai/spend.js)
     if (final.stop_reason === 'refusal') throw httpError(422, 'ai_declined', "Claude couldn't read this document.");
     const text = final.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
     logger.info({ model, ms: Date.now() - startedAt, stopReason: final.stop_reason, usage: final.usage && { input: final.usage.input_tokens, output: final.usage.output_tokens } }, `${what} extracted`);

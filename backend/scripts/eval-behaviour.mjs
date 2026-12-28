@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// Live check that AI behaviour instructions really change what the three Claude tab actions
+// Live check that AI behaviour instructions really change what the four Claude tab actions
 // write. Builds the exact request the server sends (buildAssistRequest + applyModelChoice + the
 // structured output format), runs every action under several very different behaviour documents,
 // and checks each reply against what that document asked for. Facts and speaker roles are checked
 // too: they must not change whatever the instructions say.
 //
-//   ANTHROPIC_API_KEY=sk-... node scripts/eval-behaviour.mjs [--model claude-sonnet-5-5] [--effort low|medium|high]
+//   ANTHROPIC_API_KEY=sk-... node scripts/eval-behaviour.mjs [--model claude-sonnet-5-6] [--effort low|medium|high]
 //   node scripts/eval-behaviour.mjs --dry      builds every request without calling the API
 //
 // The behaviour documents below are test fixtures, deliberately unlike each other so the effect is
@@ -17,7 +17,7 @@ import { applyModelChoice } from '../src/ai/models.js';
 
 const arg = (name, fallback) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : fallback; };
 const DRY = process.argv.includes('--dry');
-const MODEL = arg('model', 'claude-sonnet-5-5');
+const MODEL = arg('model', 'claude-sonnet-5-6');
 const EFFORT = arg('effort', 'low');
 
 const T0 = Date.UTC(2026, 11, 5, 15, 0);
@@ -77,7 +77,7 @@ const BEHAVIOURS = [
   },
   {
     id: 'next-only-budget',
-    text: 'Only for "Next Best Question": always ask about the client\'s monthly advertising budget, phrased in under 20 words.',
+    text: 'Only for "Q": always ask about the client\'s monthly advertising budget, phrased in under 20 words.',
     checks: { next: [['asks about budget', (t) => /budget|spend/i.test(t)], ['under 20 words', (t) => words(t) < 20]] },
   },
 ];

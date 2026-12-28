@@ -1,6 +1,7 @@
 import dotenv from 'dotenv';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { currentModel } from './ai/models.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const env = process.env.NODE_ENV || 'development';
@@ -58,23 +59,23 @@ export const config = {
   ai: {
     apiKey: isPlaceholder(process.env.ANTHROPIC_API_KEY) ? null : process.env.ANTHROPIC_API_KEY.trim(),
     enabled: process.env.AI_ENABLED !== 'false',
-    model: process.env.AI_MODEL?.trim() || 'claude-haiku-5-5',
+    model: currentModel(process.env.AI_MODEL?.trim()) || 'claude-haiku-5-5',
     questionsPerWindow: Number(process.env.AI_RATE_LIMIT_PER_10MIN || 20),
     // Live auto-answer. Defaults to AI_MODEL (Claude Haiku) so one variable switches both.
-    liveModel: process.env.AI_LIVE_MODEL?.trim() || process.env.AI_MODEL?.trim() || 'claude-haiku-5-5',
+    liveModel: currentModel(process.env.AI_LIVE_MODEL?.trim() || process.env.AI_MODEL?.trim()) || 'claude-haiku-5-5',
     livePerWindow: Number(process.env.AI_LIVE_RATE_LIMIT_PER_10MIN || 60),
     // The Claude tab's on-demand actions (Immediate AI) when the request names no model / effort.
-    assistModel: process.env.AI_ASSIST_MODEL?.trim() || 'claude-opus-5-5',
-    assistEffort: ['low', 'medium', 'high', 'xhigh'].includes(process.env.AI_ASSIST_EFFORT?.trim()) ? process.env.AI_ASSIST_EFFORT.trim() : 'medium',
+    assistModel: currentModel(process.env.AI_ASSIST_MODEL?.trim()) || 'claude-opus-5-6',
+    assistEffort: ['low', 'medium', 'high', 'xhigh'].includes(process.env.AI_ASSIST_EFFORT?.trim()) ? process.env.AI_ASSIST_EFFORT.trim() : 'low',
     // Version 3 Cards tab (Background AI): both passes run on this model at this effort unless the
     // request names one (the extension sends the user's Cards choice from Settings).
-    cardsModel: process.env.AI_CARDS_MODEL?.trim() || 'claude-haiku-5-5',
-    cardsEffort: ['low', 'medium', 'high', 'xhigh'].includes(process.env.AI_CARDS_EFFORT?.trim()) ? process.env.AI_CARDS_EFFORT.trim() : 'high',
+    cardsModel: currentModel(process.env.AI_CARDS_MODEL?.trim()) || 'claude-haiku-5-5',
+    cardsEffort: ['low', 'medium', 'high', 'xhigh'].includes(process.env.AI_CARDS_EFFORT?.trim()) ? process.env.AI_CARDS_EFFORT.trim() : 'medium',
     // Cards usefulness sort (F27): a quick background call after each client turn, low effort and no
     // thinking, independent of the Cards model choice.
-    cardsSortModel: process.env.AI_CARDS_SORT_MODEL?.trim() || 'claude-haiku-5-5',
+    cardsSortModel: currentModel(process.env.AI_CARDS_SORT_MODEL?.trim()) || 'claude-haiku-5-5',
     // Customer-screen reading (F18): one vision call per changed frame, at low effort.
-    screenModel: process.env.AI_SCREEN_MODEL?.trim() || 'claude-haiku-5-5',
+    screenModel: currentModel(process.env.AI_SCREEN_MODEL?.trim()) || 'claude-haiku-5-5',
     screenPerWindow: Number(process.env.AI_SCREEN_RATE_LIMIT_PER_10MIN || 240),
   },
   // Company Google Drive for shared-screen screenshots (F23, src/drive/screenshots.js). All four

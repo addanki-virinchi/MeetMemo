@@ -5,14 +5,14 @@
 // its scrolling area. React never touches the inside of that element, so this script mounts its
 // own UI there in a shadow root and re-mounts whenever React re-creates it:
 //
-//   Answer Client            answers the other side's latest question
-//   Next Best Question       the best next question (prepared questions first, never a repeat)
-//   Close the Conversation   a natural line that moves the call toward a next step
+//   Q         the best question to ask next (prepared questions first, never a repeat)
+//   A         what to say to the question they just asked
+//   Concerns  what to say to address what is worrying them
+//   Close     a natural line that moves the call toward a next step
 //
-// The answer appears directly under the action that asked for it; the other actions shrink to a
-// single line while an answer is shown. Each action has an up/down arrow (the same chevron as the
-// widget's own collapse button) that folds it to its title and hides its answer; running the
-// action unfolds it again. Requests go to the service worker
+// The four buttons (F36) sit in a row directly above the Ask box, in the placeholder
+// [data-meetmemo-quick] (mountQuick), so they never scroll away. The answer shows here, with the
+// last few answers dimmed above it. Requests go to the service worker
 // (sync/assist-worker.js) over the "meetmemo-assist" port with this tab's newest caption lines;
 // the worker adds the account's token, and the backend adds the uploaded context documents.
 // There is no controls row (F26): "This meeting" (All live answers, the documents, AI behaviour and
@@ -20,8 +20,9 @@
 // Cards are switched off in Settings, or per meeting in the Cards tab (F25).
 //
 // "Ask me anything" (the bundled panel's input, content.js) calls self.MEETMEMO_ASSIST.ask():
-// the question is answered here, above the actions, instead of opening another page. Every
-// answer has a close (X) button that returns the tab to the actions. The + button beside that
+// the question is answered here as a chat (F35): follow-ups show under each other and Claude reads the
+// earlier questions, answers and screenshots again. The chat is kept in this tab until it is ended;
+// its pictures are never stored. Every answer has a close (X) button. The + button beside that
 // input (mountAttach, F25) holds the model and effort, Attach pictures and Voice input. The
 // Screenshot button is in the panel header, left of the ⋯ menu (F26).
 (() => {
@@ -31,39 +32,50 @@
 
   const ACTIONS = [
     {
-      id: 'answer',
-      label: 'Answer Client',
-      hint: 'Craft a helpful, on-topic response to their latest question.',
-      icon: '<path d="M20.5 11.5a8.5 8.5 0 0 1-12.3 7.6L3.5 20.5l1.4-4.4A8.5 8.5 0 1 1 20.5 11.5z"/><path d="m12.8 6.8-3.3 5h4l-2.3 4.4"/>',
-      result: 'Say this',
+      id: 'next',
+      label: 'Q',
+      hint: 'Q: the best question to ask next',
+      icon: '<circle cx="12" cy="12" r="9"/><path d="M9.4 9.3a2.7 2.7 0 0 1 5.2.9c0 1.8-2.6 2.2-2.6 3.9M12 17h.01"/>',
+      result: 'Ask next',
     },
     {
-      id: 'next',
-      label: 'Next Best Question',
-      hint: 'Keep the conversation moving with a relevant follow-up.',
-      icon: '<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>',
-      result: 'Ask this',
+      id: 'answer',
+      label: 'A',
+      hint: 'A: what to say to the question they just asked',
+      icon: '<path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-4.5 3.5V17H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/><path d="M7.5 9.5h9M7.5 12.7h5.5"/>',
+      result: 'Answer',
+    },
+    {
+      id: 'concerns',
+      label: 'Concerns',
+      hint: 'Concerns: what to say to address what is worrying them',
+      icon: '<path d="M12 3.5 5 6v5.5c0 4.3 2.9 7.4 7 9 4.1-1.6 7-4.7 7-9V6z"/><path d="M12 8.5v4M12 15.7h.01"/>',
+      result: 'Concerns',
     },
     {
       id: 'close',
-      label: 'Close the Conversation',
-      hint: 'Wrap up with a proposal, next step, or clear decision.',
-      icon: '<path d="M5 21V4"/><path d="M5 4h12l-2.5 4.5L17 13H5"/>',
-      result: 'Say this to close',
+      label: 'Close',
+      hint: 'Close: move the call toward a next step',
+      icon: '<circle cx="12" cy="12" r="9"/><path d="m8 12.3 2.8 2.8L16 9.7"/>',
+      result: 'Close',
     },
   ];
+  // Each button's colour, also used by its answer: --c text and icon, --b fill, --l line.
+  const COLOURS = `
+    [data-action="next"] { --c: #6fe0a0; --b: #23382d; --l: #38644c; }
+    [data-action="answer"] { --c: #93b8ff; --b: #26334d; --l: #3f5a8c; }
+    [data-action="concerns"] { --c: #cbb2ff; --b: #352c4b; --l: #5c4b85; }
+    [data-action="close"] { --c: #ffb85f; --b: #443320; --l: #7a5a2f; }`;
   const byId = Object.fromEntries(ACTIONS.map((a) => [a.id, a]));
   byId.ask = { id: 'ask', label: 'Ask', result: 'Answer' };
 
   // Model picker for Immediate AI (the Claude tab; shared with Ask Meet Memo through meetmemo_prefs
-  // aiModel / aiEffort). Default Opus 5.5 at medium effort. The Cards tab has its own model and
+  // aiModel / aiEffort). Default Opus 5.6 at low effort. The Cards tab has its own model and
   // effort (Settings: cardsModel / cardsEffort). Picked from the Ask box's + menu (F25).
   const PREFS_KEY = 'meetmemo_prefs';
   const MODELS = [
     { id: 'claude-haiku-5-5', name: 'Haiku 5.5' },
-    { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5' },
     { id: 'claude-sonnet-5-6', name: 'Sonnet 5.6' },
-    { id: 'claude-opus-5-5', name: 'Opus 5.5' },
     { id: 'claude-opus-5-6', name: 'Opus 5.6' },
   ];
   // xhigh, shown as "Xhigh" (Claude API effort level above high; all three models accept it).
@@ -73,8 +85,8 @@
     { id: 'high', name: 'High' },
     { id: 'xhigh', name: 'Xhigh' },
   ];
-  const DEFAULT_MODEL = 'claude-opus-5-5';
-  const DEFAULT_EFFORT = 'medium';
+  const DEFAULT_MODEL = 'claude-opus-5-6';
+  const DEFAULT_EFFORT = 'low';
   const modelName = (id) => MODELS.find((m) => m.id === id)?.name || 'Claude';
   const effortName = (id) => EFFORTS.find((e) => e.id === id)?.name || '';
 
@@ -98,6 +110,7 @@
     transcript_too_long: 'This transcript is too long for Claude to read in one go.',
     stream_cut: 'The connection dropped before the answer finished. Try again.',
     empty_question: 'Type a question first.',
+    concerns_unsupported: 'This MeetMemo server is out of date and does not have Concerns yet. The other buttons work.',
     images_unsupported: 'This MeetMemo server is out of date and cannot read pictures yet. Ask without the picture, or deploy the latest backend.',
   };
 
@@ -121,82 +134,44 @@
     /* No controls row (F26): This Meeting, documents, AI behaviour and the shared-screen switch are
        items of the panel's ⋯ menu (MEETMEMO_ASSIST.menuItems, rendered by ui/panelMenu.js). */
 
-    /* ---- action cards ---- */
-    .cards { display: grid; gap: 8px; padding: 2px 0 6px; }
-    .card { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 60px; padding: 8px 12px;
-      text-align: left; background: var(--s1); border: 1px solid var(--b2); border-radius: 14px; cursor: pointer;
-      transition: background .12s, border-color .12s, min-height .15s, padding .15s; }
-    .card:hover:not(:disabled) { background: #2b2d32; }
-    .card:disabled { cursor: default; }
-    .cards.busy .card:disabled:not([aria-busy="true"]) { opacity: .55; }
-    .tile { display: grid; place-items: center; width: 42px; height: 42px; flex: none; border-radius: 11px;
-      background: var(--s3); color: var(--t1); transition: width .15s, height .15s; }
-    .tile svg { width: 20px; height: 20px; }
-    .txt { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
-    .txt b { font-size: 15px; font-weight: 600; color: var(--t1); line-height: 1.3; overflow-wrap: anywhere; }
-    .txt small { font-size: 12.5px; color: var(--t2); line-height: 1.35; overflow-wrap: anywhere; }
-    .state { display: grid; place-items: center; width: 26px; height: 26px; flex: none; border-radius: 50%; }
-    .card.selected { background: linear-gradient(0deg, var(--g-tint), var(--g-tint)), var(--s1);
-      border-color: var(--g-line); box-shadow: 0 0 0 1px var(--g-line) inset; }
-    .card.selected .tile { background: rgba(102,221,149,.16); color: var(--g); }
-    .state.ok { background: var(--g); color: #0e2a19; }
-    .state.ok svg { width: 15px; height: 15px; }
-    .spinner { width: 20px; height: 20px; border: 2.5px solid rgba(102,221,149,.25); border-top-color: var(--g);
-      border-radius: 50%; animation: spin .8s linear infinite; }
-    @keyframes spin { to { transform: rotate(360deg); } }
-    /* Inactive actions shrink to one line while an answer is on screen. */
-    .card.compact { min-height: 46px; padding: 6px 12px; gap: 12px; }
-    .card.compact .tile { width: 32px; height: 32px; border-radius: 9px; }
-    .card.compact .tile svg { width: 16px; height: 16px; }
-    .card.compact small { display: none; }
-    .card.compact b { font-size: 14px; }
+    ${COLOURS}
+    .wrap { display: grid; grid-template-columns: minmax(0, 1fr); padding: 2px 4px 8px; }
+    .empty { display: grid; gap: 4px; padding: 44px 12px; text-align: center; color: var(--t2); font-size: 13px; }
+    .empty b { color: var(--t1); font-size: 15px; font-weight: 600; }
 
-    /* ---- per-action collapse arrow (same chevron as the widget header's collapse button) ---- */
-    .head { position: relative; }
-    .head .card { padding-inline-end: 48px; }
-    .fold { position: absolute; top: 50%; right: 8px; z-index: 1; display: grid; place-items: center;
-      width: 30px; height: 30px; padding: 0; transform: translateY(-50%); border: 0; border-radius: 8px;
-      background: none; color: var(--t2); cursor: pointer; transition: background .12s, color .12s; }
-    .fold:hover { background: var(--s3); color: var(--t1); }
-    .fold svg { width: 18px; height: 18px; }
-    .card.folded { min-height: 46px; padding-block: 6px; }
-    .card.folded .tile { width: 32px; height: 32px; border-radius: 9px; }
-    .card.folded .tile svg { width: 16px; height: 16px; }
-    .card.folded small { display: none; }
-    .card.folded b { font-size: 14px; }
-
-    /* ---- the selected action and its answer ---- */
-    .group { display: grid; gap: 6px; scroll-margin-top: 40px; }
-    .group.open { padding: 0 0 6px; border-radius: 16px; background: #232428; }
-    .group.open .card.selected { margin: 0; }
-    /* While its answer is open, the action shrinks to one line too, so the answer gets the room (F25). */
-    .group.open .card.selected { min-height: 46px; padding-block: 6px; }
-    .group.open .card.selected .tile { width: 32px; height: 32px; border-radius: 9px; }
-    .group.open .card.selected .tile svg { width: 16px; height: 16px; }
-    .group.open .card.selected small { display: none; }
-    .group.open .card.selected b { font-size: 14px; }
-    .response { position: relative; margin: 0 6px; padding: 6px 10px 0; border-radius: 12px;
-      background: var(--s1); border: 1px solid var(--b2); }
-    .response::before { content: ''; position: absolute; top: -7px; left: 30px; width: 12px; height: 12px;
-      background: var(--s1); border-left: 1px solid var(--b2); border-top: 1px solid var(--b2); transform: rotate(45deg); }
-    .response.failed { border-color: rgba(255,138,122,.45); }
-    /* Compact one-line header: ✦ Say this · 10:42 · Opus 5.5 · Medium  ×  (F25). */
-    .label { display: flex; flex-wrap: nowrap; align-items: center; gap: 5px; min-height: 22px; margin: 0 0 2px;
-      color: var(--t2); font-size: 12px; font-weight: 500; line-height: 1.2; }
-    .label svg { width: 12px; height: 12px; color: var(--g); }
-    .label > span { flex: none; white-space: nowrap; }
-    .label time { flex: 1 1 auto; min-width: 0; color: var(--t3); font-size: 11px; font-weight: 400;
+    /* ---- one answer; the last few stay above it, dimmed ---- */
+    .label { display: flex; align-items: center; gap: 7px; min-height: 24px; margin: 0 0 6px; color: var(--c, var(--t2)); }
+    .label svg { width: 16px; height: 16px; }
+    .label > span { flex: none; font-size: 13.5px; font-weight: 600; white-space: nowrap; }
+    .label time { flex: 1 1 auto; min-width: 0; color: var(--t3); font-size: 12px; text-align: end;
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .x { display: grid; place-items: center; width: 22px; height: 22px; flex: none; margin: 0 -6px 0 0; padding: 0;
+    .response.failed .label { color: var(--t2); }
+    .past { display: grid; gap: 14px; }
+    .past > div { color: var(--t2); font-size: 14px; }
+    .past .label { opacity: .75; }
+    .past:not(:empty) + .response:not([hidden]) { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--b1); }
+    .x { display: grid; place-items: center; width: 24px; height: 24px; flex: none; margin: 0 -5px 0 0; padding: 0;
       border: 0; border-radius: 6px; background: none; color: var(--t3); cursor: pointer; }
     .x:hover { background: var(--s3); color: var(--t1); }
     .x svg { width: 13px; height: 13px; color: currentColor; }
-    .askgroup { display: grid; gap: 6px; scroll-margin-top: 40px; padding: 6px 0; border-radius: 16px; background: #232428; }
-    .askgroup .response::before { display: none; }
-    .q.ask { font-style: normal; color: var(--t1); font-weight: 500; font-size: 13.5px; }
+
+    /* The chat (F35): questions on the right with their pictures, answers on the left. */
+    .askgroup, .thread { display: grid; gap: 10px; }
+    .askgroup { grid-template-columns: minmax(0, 1fr); padding: 2px 0 8px; font-size: 13.5px; line-height: 1.45; }
+    .thread { grid-template-columns: minmax(0, 1fr); }
+    .chathead { display: flex; align-items: center; justify-content: space-between; min-height: 22px; padding: 0 2px; color: var(--t3); font-size: 11px; }
+    .mine { justify-self: end; max-width: 84%; padding: 8px 11px; border-radius: 14px 14px 4px 14px; background: var(--s3);
+      color: var(--t1); white-space: pre-wrap; overflow-wrap: anywhere; }
+    .shots { display: flex; flex-wrap: wrap; gap: 6px; }
+    .shots + span { display: block; margin-top: 6px; }
+    .shots img { display: block; width: 84px; height: 50px; border-radius: 7px; object-fit: cover; background: #000; }
+    .theirs { max-width: 94%; padding: 0 2px; }
+    .askgroup .response { padding: 0 2px; }
+    .askgroup .label { display: none; }
+    .askgroup .text { font-size: 13.5px; line-height: 1.5; font-weight: 400; }
     .q { margin: 0 0 4px; color: var(--t2); font-size: 12.5px; font-style: italic; }
-    .text { margin: 0; color: var(--t1); font-size: 15px; line-height: 1.55; overflow-wrap: anywhere; }
-    .text.muted { color: var(--t2); font-size: 13.5px; }
+    .text { margin: 0; color: #fff; font-size: 15px; font-weight: 400; line-height: 1.5; overflow-wrap: anywhere; text-wrap: pretty; }
+    .text.muted { color: var(--t2); font-size: 14px; font-weight: 400; }
     /* Markdown in answers (ui/markdown.js supplies the layout; these are the widget's colours). */
     .text.md { --md-strong: var(--t1); --md-link: var(--g); --md-line: var(--b2); --md-code-bg: #1b1c20; --md-muted: var(--t3);
       --md-code-fg: #e6e7ea; --md-k: #c678dd; --md-s: #98c379; --md-n: #d19a66; --md-c: #7f848e; --md-f: #61afef; --md-ty: #e5c07b; }
@@ -225,37 +200,23 @@
     .skeleton i:nth-child(2) { width: 88%; }
     .skeleton i:nth-child(3) { width: 62%; }
     @keyframes shimmer { to { background-position: -200% 0; } }
-    .foot { display: flex; align-items: stretch; margin: 6px -4px 0; border-top: 1px solid var(--b1); }
-    .foot button { flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; height: 32px;
-      border: 0; background: none; color: var(--t1); font-size: 13px; cursor: pointer; border-radius: 8px; }
-    .foot button:hover:not(:disabled) { background: rgba(255,255,255,.05); }
-    .foot button:disabled { color: var(--t3); cursor: default; }
-    .foot button svg { width: 15px; height: 15px; color: var(--t2); }
-    .foot .vr { width: 1px; margin: 8px 0; background: var(--b2); flex: none; }
-
-    /* ---- expanded answer: the rest of the tab steps aside ---- */
-    .wrap.expanded .card:not(.selected) { display: none; }
-    .wrap.asking .card { display: none; }
-    .wrap.expanded .text { font-size: 16px; line-height: 1.6; }
+    .foot { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px -4px 0; }
+    .foot button { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 8px;
+      border: 0; border-radius: 8px; background: none; color: var(--t2); font-size: 12.5px; cursor: pointer; }
+    .foot button:hover:not(:disabled) { background: var(--s2); color: var(--t1); }
+    .foot button svg { width: 15px; height: 15px; }
 
     @media (prefers-reduced-motion: reduce) {
-      .skeleton i, .spinner, .text .caret { animation: none; }
-      .card, .tile, .fold { transition: none; }
+      .skeleton i, .text .caret { animation: none; }
     }
   `;
 
   const ICONS = {
-    chev: '<path d="m6 9 6 6 6-6"/>',
-    up: '<path d="m6 15 6-6 6 6"/>',
     sliders: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1M15 4v4M9 10v4M17 16v4"/>',
     doc: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/>',
-    check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
-    sparkle: '<path d="M12 2.5c.5 4.8 2.7 7 7.5 7.5-4.8.5-7 2.7-7.5 7.5-.5-4.8-2.7-7-7.5-7.5 4.8-.5 7-2.7 7.5-7.5z" fill="currentColor" stroke="none"/>',
     copy: '<rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
     copied: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
     regen: '<path d="M20 11a8 8 0 0 0-14.7-4.3L4 8"/><path d="M4 3.5V8h4.5"/><path d="M4 13a8 8 0 0 0 14.7 4.3L20 16"/><path d="M20 20.5V16h-4.5"/>',
-    expand: '<path d="M14 4h6v6"/><path d="m20 4-7 7"/><path d="M10 20H4v-6"/><path d="m4 20 7-7"/>',
-    collapse: '<path d="M4 14h6v6"/><path d="m10 14-7 7"/><path d="M20 10h-6V4"/><path d="m14 10 7-7"/>',
     alert: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5h.01"/>',
     close: '<path d="M6 6l12 12M18 6 6 18"/>',
     image: '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="m20.5 16-4.8-4.8L6 19.5"/>',
@@ -285,18 +246,17 @@
     if (label) { b.title = label; b.setAttribute('aria-label', label); }
     return b;
   };
-  const chev = () => { const s = svg(ICONS.chev, 2.2); s.classList.add('chev'); return s; };
   // Ask answers mark transcript citations as [[cite:N]]; the widget shows plain text.
   const stripCites = (t) => String(t || '').replace(/\s?\[\[cite:\d+\]\]/g, '');
   const clock = (ts) => { try { return new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); } catch { return ''; } };
 
   // ---- state (module-wide, so a re-mounted placeholder shows the same thing) ----
-  const meetings = new Map(); // sessionId -> { previous: [{action, text}], last }
+  // sessionId -> { previous: [{action, text}], last, past: [button answers shown above it], chat }
+  const meetings = new Map();
+  const MAX_PAST = 3;
   let busy = null; // action id in flight
   let token = 0; // bumped when an answer is closed, so a late result does not reopen it
   let current = null; // { action, at, data } | { action, at, error } | { action, at, loading: true }
-  let expanded = false; // the answer fills the tab
-  const folded = new Set(); // action ids collapsed with their up/down arrow
   let docs = null; // { active, total } | null when unknown
   let docsAt = 0;
   const mounts = new Set(); // { host, root, update, reveal }
@@ -359,7 +319,7 @@
   function meetingState() {
     const m = self.MEETMEMO_SYNC?.currentMeeting?.();
     if (!m) return null;
-    if (!meetings.has(m.sessionId)) meetings.set(m.sessionId, { previous: [], last: null });
+    if (!meetings.has(m.sessionId)) meetings.set(m.sessionId, { previous: [], last: null, past: [], chat: [] });
     return { meeting: m, st: meetings.get(m.sessionId) };
   }
 
@@ -411,15 +371,16 @@
     if (r.ok) { docs = r.data; render(); }
   }
 
-  // Keep the action that is answering, and its answer, in view.
+  // Keep the newest answer in view.
   function reveal() { for (const m of mounts) m.reveal?.(); }
 
   async function run(action) {
     if (busy) return;
-    folded.delete(action); // asking an action shows its answer
     const ctx = meetingState();
     if (!ctx) { current = { action, at: Date.now(), error: { code: 'no_meeting' } }; render(); reveal(); return; }
     busy = action;
+    const was = ctx.st.last;
+    if (was?.data && was.action !== 'ask') ctx.st.past = [...ctx.st.past, was].slice(-MAX_PAST);
     const mine = ++token;
     const asked = { model: choice.model, effort: choice.effort };
     current = { action, at: Date.now(), loading: true, ...asked };
@@ -461,33 +422,51 @@
   }
 
   // "Ask me anything": answered in the Claude tab, streamed as it is written. Follow-up
-  // questions continue the same conversation (threadId) until the answer is closed.
-  async function ask(question, images = takePending()) {
+  // questions continue the same conversation (threadId) until the chat is ended: `st.chat` holds its
+  // answered turns { question, images, at, data, model, effort }, oldest first.
+  const MAX_EARLIER = 8; // pictures sent again with a follow-up, newest first
+  function earlierPictures(chat) {
+    const out = [];
+    let left = MAX_EARLIER;
+    for (const t of [...chat].reverse()) {
+      if (!t.images?.length || !t.data?.questionId || t.images.length > left) continue;
+      left -= t.images.length;
+      out.unshift({ questionId: t.data.questionId, images: t.images.map(({ mediaType, data }) => ({ mediaType, data })) });
+    }
+    return out;
+  }
+
+  async function ask(question, images = takePending(), { again = false } = {}) {
     const text = String(question || '').trim();
     if ((!text && !images.length) || busy) return false;
     const ctx = meetingState();
     if (!ctx) { current = { action: 'ask', question: text, images, at: Date.now(), error: { code: 'no_meeting' } }; render(); reveal(); return true; }
     busy = 'ask';
+    // Regenerate: the last answer is replaced, here and on the server.
+    const redo = again && ctx.st.threadId && ctx.st.chat.length && ctx.st.chat[ctx.st.chat.length - 1] === current ? ctx.st.chat.pop() : null;
     const mine = ++token;
     const asked = { model: choice.model, effort: choice.effort, images };
     current = { action: 'ask', question: text, at: Date.now(), loading: true, partial: '', ...asked };
-    expanded = false;
     render();
     reveal();
     try { await self.MEETMEMO_SYNC?.flush?.(); } catch { /* answer from what is saved */ }
     const pictures = images.map(({ mediaType, data }) => ({ mediaType, data }));
-    const send = (threadId) => request({ type: 'ask', meeting: ctx.meeting, question: text, ...(pictures.length ? { images: pictures } : {}), ...(threadId ? { threadId } : {}) }, (partial) => {
+    const send = (threadId) => request({
+      type: 'ask', meeting: ctx.meeting, question: text, ...(pictures.length ? { images: pictures } : {}),
+      ...(threadId ? { threadId, earlier: earlierPictures(ctx.st.chat), ...(redo ? { regenerate: true } : {}) } : {}),
+    }, (partial) => {
       if (mine !== token || !current?.loading) return;
       current.partial = partial;
       render();
     });
     let r = await send(ctx.st.threadId);
-    if (!r.ok && r.error?.code === 'thread_not_found') { ctx.st.threadId = null; r = await send(null); }
+    if (!r.ok && r.error?.code === 'thread_not_found') { ctx.st.threadId = null; ctx.st.chat = []; r = await send(null); }
     if (mine !== token) { render(); return true; } // closed while answering
     busy = null;
     if (r.ok) {
       if (r.data.threadId) ctx.st.threadId = r.data.threadId;
       current = { action: 'ask', question: text, at: Date.now(), data: r.data, ...asked };
+      ctx.st.chat.push(current);
     } else {
       current = { action: 'ask', question: text, at: Date.now(), error: r.error || { code: 'failed' }, ...asked };
     }
@@ -497,23 +476,23 @@
     return true;
   }
 
-  // The close (X) on an answer: back to the actions. A request still running is ignored.
+  // The close (X) on an answer: back to the empty tab. A request still running is ignored. On a chat it
+  // ends the chat; on a button's answer it leaves the chat for the next question.
   function closeAnswer() {
+    const chat = !current || current.action === 'ask';
+    const shown = current?.images || [];
     token += 1;
     busy = null;
     current = null;
-    expanded = false;
     const ctx = meetingState();
-    if (ctx) { ctx.st.last = null; ctx.st.threadId = null; }
-    render();
-  }
-
-  // The up/down arrow on an action: fold it to its title (and hide its answer), or unfold it.
-  function toggleFold(action) {
-    if (folded.has(action)) folded.delete(action);
-    else {
-      folded.add(action);
-      if (current?.action === action) expanded = false; // nothing left to fill the tab with
+    if (ctx) {
+      ctx.st.last = null;
+      ctx.st.past = [];
+      if (chat) {
+        for (const p of new Set([...ctx.st.chat.flatMap((t) => t.images || []), ...shown])) URL.revokeObjectURL(p.url);
+        ctx.st.chat = [];
+        ctx.st.threadId = null;
+      }
     }
     render();
   }
@@ -551,28 +530,9 @@
     const wrap = el('section', 'wrap');
     wrap.setAttribute('aria-label', 'Claude meeting assistant');
 
-    // ---- actions, with the answer under the selected one ----
-    const cards = el('div', 'cards');
-    const groups = ACTIONS.map((a) => {
-      const group = el('div', 'group');
-      const card = button('card');
-      card.dataset.action = a.id;
-      card.title = a.hint;
-      const tile = el('span', 'tile');
-      tile.append(svg(a.icon, 1.9));
-      const txt = el('span', 'txt');
-      txt.append(el('b', '', a.label), el('small', '', a.hint));
-      const state = el('span', 'state');
-      card.append(tile, txt, state);
-      card.addEventListener('click', () => run(a.id));
-      const fold = button('fold');
-      fold.addEventListener('click', () => toggleFold(a.id));
-      const head = el('div', 'head');
-      head.append(card, fold);
-      group.append(head);
-      cards.append(group);
-      return { id: a.id, label: a.label, group, card, state, fold };
-    });
+    const empty = el('div', 'empty');
+    empty.append(el('b', '', 'Tap a button for your next line'), el('span', '', 'Or type a question below'));
+    const past = el('div', 'past');
 
     const response = el('div', 'response');
     response.setAttribute('aria-live', 'polite');
@@ -582,7 +542,8 @@
     const closeBtn = button('x', 'Close this answer');
     closeBtn.append(svg(ICONS.close, 2.2));
     closeBtn.addEventListener('click', closeAnswer);
-    label.append(svg(ICONS.sparkle), labelText, labelTime, closeBtn);
+    const labelIcon = el('span');
+    label.append(labelIcon, labelText, labelTime, closeBtn);
     const thinking = el('p', 'thinking', 'Claude is reading the conversation…');
     const skeleton = el('div', 'skeleton');
     skeleton.append(el('i'), el('i'), el('i'));
@@ -620,78 +581,120 @@
     again.append(svg(ICONS.regen, 1.8), againText);
     again.addEventListener('click', () => {
       if (!current) return;
-      if (current.action === 'ask') ask(current.question, current.images || []);
+      if (current.action === 'ask') ask(current.question, current.images || [], { again: true });
       else run(current.action);
     });
     const signIn = button('', 'Sign in to MeetMemo');
     signIn.append(el('span', '', 'Sign in'));
     signIn.addEventListener('click', () => self.MEETMEMO_LINKS?.signIn('claude-switch'));
-    const expand = button('');
-    const expandIcon = el('span');
-    const expandText = el('span');
-    expand.append(expandIcon, expandText);
-    expand.addEventListener('click', () => { expanded = !expanded; render(); reveal(); });
-    const vr = () => el('span', 'vr');
-    const vr1 = vr();
-    const vr2 = vr();
-    foot.append(copy, vr1, again, signIn, vr2, expand);
+    foot.append(copy, again, signIn);
     response.append(label, thinking, skeleton, q, text, calcBox, note, error, foot);
 
     const askGroup = el('div', 'askgroup');
     askGroup.hidden = true;
-    cards.prepend(askGroup);
-    wrap.append(cards);
+    const chatHead = el('div', 'chathead');
+    const chatWith = el('span');
+    const endBtn = button('x', 'End this chat');
+    endBtn.append(svg(ICONS.close, 2.2));
+    endBtn.addEventListener('click', closeAnswer);
+    chatHead.append(chatWith, endBtn);
+    const thread = el('div', 'thread');
+    askGroup.append(chatHead, thread);
+    const turnNodes = new WeakMap(); // turn -> { mine, theirs }, so pictures are not rebuilt while an answer streams
+    wrap.append(empty, askGroup, past, response);
     root.append(wrap);
 
-    let revealAt = 0;
+    // One earlier turn, or the question being answered (its answer is `response`, under the thread).
+    function questionNode(turn) {
+      const box = el('div', 'mine');
+      if (turn.images?.length) {
+        const shots = el('div', 'shots');
+        for (const p of turn.images) {
+          const img = el('img');
+          img.src = p.url;
+          img.alt = p.name;
+          shots.append(img);
+        }
+        box.append(shots);
+      }
+      if (turn.question) box.append(el('span', '', turn.question));
+      return box;
+    }
+    function answerNode(turn) {
+      const box = el('div', 'theirs');
+      const body = el('div', 'text md');
+      const said = stripCites(turn.data.text);
+      const MD = self.MeetMemoMarkdown;
+      if (MD) body.append(...MD.render(said, { streaming: false }).childNodes);
+      else { body.textContent = said; body.style.whiteSpace = 'pre-wrap'; }
+      const calcs = el('div', 'calcs');
+      renderCalcs(calcs, turn.data.calcs);
+      box.append(body, calcs);
+      return box;
+    }
+    function drawThread() {
+      const earlier = (meetingState()?.st.chat || []).filter((t) => t !== current);
+      const nodes = [];
+      for (const t of [...earlier, current]) {
+        let n = turnNodes.get(t);
+        if (!n) { n = { mine: questionNode(t) }; turnNodes.set(t, n); }
+        nodes.push(n.mine);
+        if (t !== current) nodes.push(n.theirs || (n.theirs = answerNode(t)));
+      }
+      if (nodes.length !== thread.childNodes.length || nodes.some((n, i) => thread.childNodes[i] !== n)) thread.replaceChildren(...nodes);
+    }
+
+    // The answers button by button, newest last: only the line that was shown.
+    let pastDrawn = null;
+    function drawPast(list) {
+      if (pastDrawn === list) return;
+      pastDrawn = list;
+      past.replaceChildren(...list.map((t) => {
+        const box = el('div');
+        box.dataset.action = t.action;
+        const head = el('p', 'label');
+        head.append(svg(byId[t.action].icon), el('span', '', byId[t.action].result), el('time', '', clock(t.at)));
+        box.append(head, el('span', '', t.data.text));
+        return box;
+      }));
+    }
+
+    // Only the panel's own scroller moves: scrollIntoView could also shift the meeting page.
+    function scroller() {
+      let box = root.host;
+      while (box && !(box.scrollHeight > box.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+      return box === document.documentElement || box === document.body ? null : box;
+    }
+    // The newest question or answer goes to the top of the tab.
     function doReveal() {
-      const g = current?.action === 'ask' ? { group: askGroup } : groups.find((x) => x.id === current?.action);
-      if (!g || !g.group.isConnected) return;
-      // Bring the action's top (and as much of the answer as fits) into view, below the sticky bar.
-      const now = Date.now();
-      const smooth = now - revealAt > 400 && !matchMedia('(prefers-reduced-motion: reduce)').matches;
-      revealAt = now;
-      requestAnimationFrame(() => g.group.scrollIntoView({ block: 'nearest', behavior: smooth ? 'smooth' : 'auto' }));
+      requestAnimationFrame(() => {
+        const at = current?.action === 'ask' ? thread.lastChild : response;
+        const box = scroller();
+        if (!box || !current || !at?.isConnected) return;
+        box.scrollTop += at.getBoundingClientRect().top - box.getBoundingClientRect().top - 8;
+      });
     }
 
     function update() {
       const open = !!current;
-      if (!open) expanded = false;
       const asking = open && current.action === 'ask';
-      wrap.classList.toggle('expanded', open && expanded);
-      wrap.classList.toggle('asking', asking);
+      empty.hidden = open;
       askGroup.hidden = !asking;
       if (asking && response.parentNode !== askGroup) askGroup.append(response);
-      cards.classList.toggle('busy', !!busy);
-      for (const g of groups) {
-        const selected = open && current.action === g.id;
-        const loading = selected && !!current.loading;
-        g.card.disabled = !!busy && !loading;
-        g.card.setAttribute('aria-busy', String(busy === g.id));
-        g.card.setAttribute('aria-pressed', String(selected));
-        g.card.classList.toggle('selected', selected);
-        const isFolded = folded.has(g.id);
-        g.card.classList.toggle('compact', open && !selected);
-        g.card.classList.toggle('folded', isFolded);
-        g.group.classList.toggle('open', selected && !isFolded);
-        g.fold.replaceChildren(svg(isFolded ? ICONS.chev : ICONS.up, 2.4));
-        const foldLabel = `${isFolded ? 'Expand' : 'Collapse'} ${g.label}`;
-        g.fold.title = foldLabel;
-        g.fold.setAttribute('aria-label', foldLabel);
-        g.fold.setAttribute('aria-expanded', String(!isFolded));
-        const ok = selected && !loading && !current.error;
-        g.state.classList.toggle('ok', ok);
-        g.state.replaceChildren(...(loading ? [el('span', 'spinner')] : ok ? [svg(ICONS.check, 2.6)] : []));
-        if (selected && response.parentNode !== g.group) g.group.append(response);
-      }
-      response.hidden = !open || (!asking && folded.has(current.action));
-      wrap.classList.toggle('expanded', open && expanded && !response.hidden);
+      else if (!asking && response.parentNode !== wrap) wrap.append(response);
+      past.hidden = !open || asking;
+      drawPast(meetingState()?.st.past || []);
+      response.hidden = !open;
       if (!open) return;
 
       const d = current.data;
       const err = current.error;
       const loading = !!current.loading;
       response.classList.toggle('failed', !!err);
+      if (response.dataset.action !== current.action) {
+        response.dataset.action = current.action;
+        labelIcon.replaceChildren(...(asking ? [] : [svg(byId[current.action].icon)]));
+      }
       labelText.textContent = err ? 'Claude couldn’t answer' : byId[current.action].result;
       thinking.textContent = current.action === 'ask' ? 'Claude is reading the transcript…' : 'Claude is reading the conversation…';
       // Which model and effort produced this result, so answers can be compared.
@@ -699,17 +702,17 @@
       const usedEffort = current.data?.effort || current.effort;
       labelTime.textContent = [clock(current.at), usedModel && modelName(usedModel), usedEffort && effortName(usedEffort)].filter(Boolean).join(' · ');
       const partial = loading && current.action === 'ask' && current.partial ? stripCites(current.partial) : '';
+      if (asking) {
+        drawThread();
+        chatWith.textContent = labelTime.textContent;
+      }
       thinking.hidden = !loading || !!partial;
       skeleton.hidden = !loading || !!partial;
 
       const noQuestion = d && current.action === 'answer' && d.found === false;
       const isAsk = current.action === 'ask';
-      q.classList.toggle('ask', isAsk);
-      const pics = isAsk ? (current.images || []).length : 0;
-      q.hidden = isAsk ? !current.question && !pics : !(d && current.action === 'answer' && d.found !== false && d.question);
-      q.textContent = q.hidden ? '' : isAsk
-        ? [current.question || 'About the attached picture', pics ? `${pics} picture${pics === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ')
-        : `“${d.question}”`;
+      q.hidden = isAsk || !(d && current.action === 'answer' && d.found !== false && d.question);
+      q.textContent = q.hidden ? '' : `“${d.question}”`;
       const shown = d ? (isAsk ? stripCites(d.text) : d.text) : partial;
       text.hidden = !shown;
       shownText = shown || '';
@@ -726,11 +729,8 @@
       renderCalcs(calcBox, d && isAsk ? d.calcs : null);
 
       note.replaceChildren();
-      if (d && current.action === 'next' && d.why) note.append(el('b', '', 'Why: '), d.why);
-      if (d && current.action === 'next' && d.covered?.length) {
-        if (note.childNodes.length) note.append(el('br'));
-        note.append(el('b', '', 'Covered: '), d.covered.join(', '));
-      }
+      // Q shows only the question: its `why` is saved with the meeting (Claude section of the export).
+      if (d && current.action === 'concerns' && d.concern) note.append(el('b', '', 'Their concern: '), d.concern);
       if (d && current.action === 'close' && d.nextStep) note.append(el('b', '', 'Next step: '), d.nextStep);
       // Instructions from the user's AI behaviour document that this reply could not follow, and why.
       const skipped = !isAsk && Array.isArray(d?.skipped) ? d.skipped.filter((s) => s?.instruction) : [];
@@ -750,16 +750,9 @@
       foot.hidden = loading;
       const canCopy = !!d && !noQuestion;
       copy.hidden = !canCopy;
-      vr1.hidden = !canCopy;
       again.hidden = !!(err && ['signed_out', 'reload', 'route_not_found', 'ai_unavailable'].includes(err.code));
       againText.textContent = err ? 'Try again' : 'Regenerate';
       signIn.hidden = !(err && err.code === 'signed_out');
-      expand.hidden = !d;
-      vr2.hidden = expand.hidden || (again.hidden && signIn.hidden && copy.hidden);
-      expandIcon.replaceChildren(svg(expanded ? ICONS.collapse : ICONS.expand, 1.8));
-      expandText.textContent = expanded ? 'Collapse' : 'Expand';
-      expand.title = expanded ? 'Show all actions again' : 'Give the answer the whole tab';
-      expand.setAttribute('aria-pressed', String(expanded));
     }
 
     return { update, reveal: doReveal };
@@ -787,6 +780,68 @@
       }
       return card;
     }));
+  }
+
+  // ---- the four buttons, directly above the Ask box (F36) ----
+  const QUICK_SEL = '[data-meetmemo-quick]';
+  const QUICK_CSS = `
+    :host { all: initial; display: block; container-type: inline-size; font: 14px/1 var(--mm-font, 'Google Sans', 'Segoe UI', Roboto, system-ui, sans-serif); }
+    ${COLOURS}
+    .row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+    button { box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+      height: 58px; margin: 0; padding: 0; border: 1px solid var(--l); border-radius: 12px; background: var(--b); color: #fff;
+      font: inherit; font-weight: 600; cursor: pointer; touch-action: manipulation; transition: transform .12s, background .18s, opacity .18s; }
+    button:hover:not(:disabled) { background: var(--l); }
+    button:active:not(:disabled) { transform: scale(.94); }
+    button:focus-visible { outline: 2px solid #f2f3f5; outline-offset: 2px; }
+    button:disabled { cursor: default; opacity: .5; }
+    button[aria-pressed="true"] { border-color: var(--c); background: var(--c); color: #17181b; opacity: 1; }
+    button[aria-pressed="true"]:hover:not(:disabled) { background: var(--c); }
+    svg { display: block; width: 18px; height: 18px; color: var(--c); }
+    [aria-pressed="true"] svg { color: #17181b; }
+    .spin { display: block; box-sizing: border-box; width: 18px; height: 18px; border: 2.5px solid rgba(23,24,27,.25); border-top-color: #17181b;
+      border-radius: 50%; animation: spin .8s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @container (max-width: 310px) { .row { gap: 6px; } button { font-size: 13px; } }
+    @media (prefers-reduced-motion: reduce) { button { transition: none; } .spin { animation-duration: 2.4s; } }
+  `;
+  const quickMounts = new Set(); // { host, update }
+
+  function mountQuick(host) {
+    if (host.shadowRoot || host.dataset.meetmemoMounted) return;
+    host.dataset.meetmemoMounted = '1';
+    const root = host.attachShadow({ mode: 'open' });
+    const style = el('style');
+    style.textContent = QUICK_CSS;
+    const row = el('div', 'row');
+    row.setAttribute('role', 'group');
+    row.setAttribute('aria-label', 'Your next line');
+    const all = ACTIONS.map((a) => {
+      const b = button('', a.hint);
+      b.dataset.action = a.id;
+      const icon = el('span');
+      icon.append(svg(a.icon));
+      b.append(icon, el('span', '', a.label));
+      b.addEventListener('click', () => run(a.id));
+      row.append(b);
+      return { a, b, icon, spinning: false };
+    });
+    root.append(style, row);
+    const update = () => {
+      host.toggleAttribute('data-tray', !!pending.length || !!attachNote);
+      for (const x of all) {
+        const spinning = busy === x.a.id;
+        x.b.disabled = !!busy;
+        x.b.setAttribute('aria-pressed', String(current?.action === x.a.id));
+        x.b.setAttribute('aria-busy', String(spinning));
+        if (spinning !== x.spinning) {
+          x.spinning = spinning;
+          x.icon.replaceChildren(spinning ? el('span', 'spin') : svg(x.a.icon));
+        }
+      }
+    };
+    quickMounts.add({ host, update });
+    update();
   }
 
   // ---- pictures for "Ask me anything" ----
@@ -848,9 +903,7 @@
     pending = [];
     attachNote = '';
     renderAttach();
-    // The object URLs stay valid until the next attach; the answer only needs the count.
-    setTimeout(() => { for (const p of out) URL.revokeObjectURL(p.url); }, 0);
-    return out;
+    return out; // shown in the chat: their object URLs are released when it ends (closeAnswer)
   }
 
   // A picture file -> a JPEG no larger than IMAGE_SIDE on its long side (GIFs and small PNGs as is).
@@ -1044,6 +1097,10 @@
   }
 
   function renderAttach() {
+    for (const m of [...quickMounts]) {
+      if (!m.host.isConnected) { quickMounts.delete(m); continue; }
+      m.update();
+    }
     for (const m of [...shotMounts]) {
       if (!m.host.isConnected) { shotMounts.delete(m); continue; }
       m.update();
@@ -1280,8 +1337,19 @@
     try { window.dispatchEvent(new Event('meetmemo-menu-changed')); } catch { /* no window */ }
   }
 
+  // The Ask box says what it does while a chat is open.
+  let askPlaceholder = null;
+  function markInput() {
+    const box = document.getElementById('MeetMemo-ai-chat-input');
+    if (!box) return;
+    const chatting = current?.action === 'ask' && !!meetingState()?.st.chat.length;
+    if (chatting && box.placeholder !== 'Ask a follow-up') { askPlaceholder = box.placeholder; box.placeholder = 'Ask a follow-up'; }
+    else if (!chatting && box.placeholder === 'Ask a follow-up') box.placeholder = askPlaceholder || 'Ask me anything...';
+  }
+
   function render() {
     renderAttach();
+    markInput();
     notifyMenu();
     for (const m of [...mounts]) {
       if (!m.host.isConnected) { mounts.delete(m); continue; }
@@ -1301,7 +1369,7 @@
     // A different meeting in this tab: show that meeting's last result, not the previous one's.
     const ctx = meetingState();
     if (!busy) current = ctx?.st.last || null;
-    ui.update();
+    render();
     return true;
   }
 
@@ -1312,6 +1380,8 @@
     for (const host of document.querySelectorAll(HOST_SEL)) mounted = mount(host) || mounted;
     for (const m of [...mounts]) if (!m.host.isConnected) mounts.delete(m);
     for (const host of document.querySelectorAll(ATTACH_SEL)) mountAttach(host);
+    for (const host of document.querySelectorAll(QUICK_SEL)) mountQuick(host);
+    for (const m of [...quickMounts]) if (!m.host.isConnected) quickMounts.delete(m);
     for (const host of document.querySelectorAll(SHOT_SEL)) mountShot(host);
     for (const m of [...shotMounts]) if (!m.host.isConnected) shotMounts.delete(m);
     for (const m of [...attachMounts]) if (!m.host.isConnected) attachMounts.delete(m);

@@ -9,7 +9,7 @@
 // with the newest lines. The server skips the model call when the client said nothing new.
 //
 // Model: the Cards choice from Settings (meetmemo_prefs cardsModel / cardsEffort; default Haiku 5.5
-// at high effort), independent of the Claude tab's aiModel / aiEffort. Results go to
+// at medium effort), independent of the Claude tab's aiModel / aiEffort. Results go to
 // chrome.storage.session, which the Cards tab (sync/cards-dock.js) watches over the
 // "meetmemo-cards" port; the tab also asks this worker to open, dismiss or mark cards seen.
 //
@@ -45,10 +45,10 @@
     return Number.isFinite(v) && v >= 1000 ? v : MIN_GAP_MS;
   };
   const CLOSE_GAP_MS = 30_000; // between two closing checks of one meeting: a minute late is fine
-  const MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5-6', 'claude-opus-5-5', 'claude-opus-5-6'];
+  const MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-opus-5-6'];
   const EFFORTS = ['low', 'medium', 'high', 'xhigh'];
   const DEFAULT_MODEL = 'claude-haiku-5-5';
-  const DEFAULT_EFFORT = 'high';
+  const DEFAULT_EFFORT = 'medium';
   const TIMEOUT_MS = 240_000; // a sleeping host wakes in ~50 s; high effort thinks first
   const MAX_LINES = 120;
 
@@ -107,7 +107,9 @@
       }
       await patchState(uid, meetingId, {
         cards: data.cards || [], gateOpen: !!data.gateOpen, needed: data.needed || null, lastPass: data.lastPass || null,
-        enabled: data.enabled !== false, ...(data.at ? { viewAt: data.at } : {}), ...extra,
+        enabled: data.enabled !== false, ...(data.at ? { viewAt: data.at } : {}),
+        // Low credit (F34): only a pass says so; other replies leave it as it was.
+        ...('creditLeft' in data ? { creditLeft: data.creditLeft, saver: data.saver === true } : {}), ...extra,
       });
       return true;
     }
@@ -353,7 +355,7 @@
       return {
         signedIn: true, on, offBy, meetingId: mapping.meetingId,
         cards: st.cards || [], gateOpen: !!st.gateOpen, needed: st.needed || null, lastPass: st.lastPass || null,
-        enabled: st.enabled !== false, error: st.error || null, running: !!st.running, close: st.close || null,
+        enabled: st.enabled !== false, creditLeft: st.creditLeft ?? null, saver: !!st.saver, error: st.error || null, running: !!st.running, close: st.close || null,
       };
     }
 

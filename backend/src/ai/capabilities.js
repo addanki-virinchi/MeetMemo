@@ -1,4 +1,4 @@
-// What the Claude tab's three actions (Answer Client, Next Best Question, Close the Conversation)
+// What the Claude tab's four buttons (Q, A, Concerns, Close)
 // can and cannot do, in one place. The same lists feed three things, so they cannot drift apart:
 //   - the per-click <sources> block in the prompt (assist.js),
 //   - the instruction check run when the user saves AI behaviour instructions (behaviourCheck.js),
@@ -36,7 +36,7 @@ export const FIXED_RULES = [
   {
     id: 'actions',
     rule: 'Each button keeps its job',
-    detail: 'Answer Client answers the other side\'s latest question, Next Best Question suggests a question for you to ask, and Close the Conversation moves toward a next step. Instructions shape how each one does that, not which job it does.',
+    detail: 'Q suggests a question for you to ask, A answers the other side\'s latest question, Concerns addresses what is worrying them, and Close moves toward a next step. Instructions shape how each one does that, not which job it does.',
     why: 'The panel shows each reply under the button you clicked, with that button\'s extra details.',
   },
   {
@@ -55,7 +55,7 @@ export const CONFIGURABLE = [
   { id: 'missing', area: 'When information is missing', detail: 'What to say when the allowed sources do not have the answer: ask a question back, give the general approach, offer to follow up, or say it plainly.' },
   { id: 'strategy', area: 'Conversation strategy', detail: 'Your methodology, what to emphasise, how to handle objections, when to steer to a close.' },
   { id: 'followups', area: 'Follow-up questions and offers', detail: 'Whether to end with a question, and whether offering to send something after the call is allowed.' },
-  { id: 'per-button', area: 'Per-button rules', detail: 'Rules for one button only, for example only for Next Best Question.' },
+  { id: 'per-button', area: 'Per-button rules', detail: 'Rules for one button only, for example only for Q.' },
 ];
 
 export const SOURCES = [
@@ -124,7 +124,7 @@ export function detectIssues(text) {
 // The public description shown on the AI behaviour page.
 export function publicCapabilities() {
   return {
-    actions: ['Answer Client', 'Next Best Question', 'Close the Conversation'],
+    actions: ['Q', 'A', 'Concerns', 'Close'],
     fixed: FIXED_RULES.map(({ id, rule, detail, why }) => ({ id, rule, detail, why })),
     configurable: CONFIGURABLE,
     sources: SOURCES,

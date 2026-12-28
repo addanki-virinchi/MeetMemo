@@ -155,10 +155,10 @@
   }
 
   // The meeting's Claude interaction history (GET /ai/claude-log → entries, oldest first), as a
-  // section after the transcript: every Answer Client / Next Best Question / Close the Conversation
+  // section after the transcript: every Q / A / Concerns / Close
   // click and every question asked (Ask me anything in the call, Ask Meet Memo on the transcript
   // page), each with Claude's answer and the model that wrote it. Citations become line times.
-  const ACTION_NAMES = { answer: 'Answer Client', next: 'Next Best Question', close: 'Close the Conversation' };
+  const ACTION_NAMES = { answer: 'Answer', next: 'Question to ask', concerns: 'Concerns', close: 'Close' };
   function claudeText(entries, items = []) {
     if (!Array.isArray(entries) || !entries.length) return '';
     const tsOf = new Map(items.map((s) => [s.id, s.ts]));
@@ -180,6 +180,7 @@
         } else out.push('   Claude: (no answer was saved)');
       } else {
         if (e.kind === 'answer') out.push(`   Client asked: ${e.found === false || !e.question ? '(no open client question found)' : indent(e.question)}`);
+        if (e.concern) out.push(`   Concern: ${indent(e.concern)}`);
         out.push(`   Claude: ${indent(e.text)}`);
         if (e.why) out.push(`   Why: ${indent(e.why)}`);
         if (e.nextStep) out.push(`   Next step: ${indent(e.nextStep)}`);
@@ -207,6 +208,7 @@
           return `   ${move}. [${cardKind(c)} · score ${c.score ?? '–'}${flag}] ${c.text}`;
         });
         return [`${i + 1}. [${when}] Sorted ${plural((e.cards || []).length, 'card')}${e.model ? ` · ${MODEL_NAMES[e.model] || e.model}` : ''}${e.ms ? ` · ${secs(e.ms)}` : ''}`,
+          e.madeBy?.model ? `   Cards made on ${modelLabel(e.madeBy.model, e.madeBy.effort)}` : null,
           e.top ? `   Top card: ${e.top.text}` : null, ...cards].filter(Boolean).join('\n');
       }
       if (e.event === 'close-alert') return `${i + 1}. [${when}] ${e.alert ? 'Time to close: alert shown' : 'Alert removed'}${e.sure != null ? ` · sure ${e.sure}/10` : ''}${e.text ? `\n   Why: ${e.text}` : ''}`;

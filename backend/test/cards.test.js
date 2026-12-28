@@ -239,7 +239,7 @@ test('CARDS-04: answer + ask passes make ranked cards; high effort; whole transc
   assert.equal(r.body.gateOpen, true);
   assert.deepEqual(calls.map((c) => c.kind).sort(), ['answer', 'ask'], 'the gate opening runs the first ask pass at once');
   for (const c of calls) {
-    assert.equal(c.params.output_config.effort, 'high');
+    assert.equal(c.params.output_config.effort, 'medium');
     assert.equal(c.params.model, 'claude-haiku-5-5');
     const text = c.params.messages[0].content.map((b) => b.text).join('\n');
     assert.match(text, /Can you hear me now\?/, 'the whole transcript, from the first line');
@@ -589,10 +589,10 @@ test('CARDS-14: a pass with nothing new from the client makes no model call; the
   const id = await meeting('U1');
   script.answer = (p) => ({ substantive_client_lines: 3, price_question: false, cards: [{ ref: null, type: 'worry', key: 'Still optimistic?', mentions: 1, source_ids: [labelOf(p, 's4')], addressed: false }] });
   script.ask = () => ({ asks: [] });
-  const r1 = await pass('U1', id, SUBSTANCE, { model: 'claude-sonnet-5-5', effort: 'medium' });
+  const r1 = await pass('U1', id, SUBSTANCE, { model: 'claude-sonnet-5-6', effort: 'medium' });
   assert.equal(r1.status, 200, JSON.stringify(r1.body));
   const answer = calls.find((c) => c.kind === 'answer').params;
-  assert.equal(answer.model, 'claude-sonnet-5-5', 'the Cards model from the request');
+  assert.equal(answer.model, 'claude-sonnet-5-6', 'the Cards model from the request');
   assert.equal(answer.output_config.effort, 'medium', 'the Cards effort from the request');
   const n = calls.length;
 
@@ -611,7 +611,7 @@ test('CARDS-14: a pass with nothing new from the client makes no model call; the
   clock += 5_000;
   await pass('U1', id, [...SUBSTANCE, ...MORE]);
   assert.equal(calls.filter((c) => c.kind === 'answer').length, 2, 'a new client line runs the answer pass');
-  assert.equal(calls.filter((c) => c.kind === 'answer').at(-1).params.output_config.effort, 'high', 'default Cards effort: high');
+  assert.equal(calls.filter((c) => c.kind === 'answer').at(-1).params.output_config.effort, 'medium', 'default Cards effort: medium');
   assert.equal(calls.filter((c) => c.kind === 'answer').at(-1).params.model, 'claude-haiku-5-5', 'default Cards model: Haiku 5.5');
 
   // A request that forces the ask pass still runs.
@@ -654,7 +654,7 @@ test('Cards preparation invalidates on changed context, language, model and expi
   await prepare();
   body.answerLanguage = 'fr';
   await prepare();
-  body.model = 'claude-sonnet-5-5';
+  body.model = 'claude-sonnet-5-6';
   await prepare();
   assert.equal(calls.length, 4);
   const old = clock;
@@ -724,7 +724,7 @@ test('CARDS-16: the usefulness order: just-asked answer, then asks, then useful 
   const d = { say: 'Hi', rev: cardRev(card), model: 'claude-haiku-5-5', lang: null, at: now };
   assert.ok(draftValid(d, card, { now, model: 'claude-haiku-5-5' }));
   assert.ok(!draftValid(d, { ...card, mentions: 2 }, { now, model: 'claude-haiku-5-5' }), 'the card changed');
-  assert.ok(!draftValid(d, card, { now, model: 'claude-sonnet-5-5' }), 'another model');
+  assert.ok(!draftValid(d, card, { now, model: 'claude-sonnet-5-6' }), 'another model');
   assert.ok(!draftValid(d, card, { now, model: 'claude-haiku-5-5', lang: 'fr' }), 'another language');
   assert.ok(!draftValid(d, card, { now: now + DRAFT_MAX_AGE_MS + 1, model: 'claude-haiku-5-5' }), 'too old');
   assert.deepEqual(draftTargets(order, new Map([['ka1', { ...d, rev: cardRev(order[1]) }]]), { now, model: 'claude-haiku-5-5', max: 3 }).map((x) => x.id), ['kq1', 'kw1']);
@@ -838,6 +838,7 @@ test('CARDS-17: the sort route scores the open cards (server default model, low 
   // The Learning Log has the sort: every card with its score, flag and positions, and the top card.
   const log = await call('U1', 'GET', `/v1/meetings/${id}/ai/cards/log`);
   const sorts = log.body.entries.filter((e) => e.event === 'sort');
+  assert.deepEqual(sorts[0].madeBy, { model: 'claude-haiku-5-5', effort: 'medium' }, 'what found the cards');
   assert.equal(sorts.length, 1, 'the unchanged and failed sorts write nothing');
   assert.equal(sorts[0].top.id, ask.id);
   assert.equal(sorts[0].model, DEFAULT_MODEL);
@@ -887,7 +888,7 @@ test('CARDS-18: ready answers: the top cards are written in the background with 
   assert.equal(o.body.card.spoken.effort, 'medium');
   assert.equal(calls.length, 0, 'no model call on the tap');
   // Another model or language than the ready answer's: written fresh.
-  const o2 = await call('U1', 'POST', `${base}/${number.id}/open`, { ...more, model: 'claude-sonnet-5-5', position: 1 });
+  const o2 = await call('U1', 'POST', `${base}/${number.id}/open`, { ...more, model: 'claude-sonnet-5-6', position: 1 });
   assert.equal(calls.length, 1);
   assert.notEqual(o2.body.card.spoken.say, wordsOf(number.id));
 

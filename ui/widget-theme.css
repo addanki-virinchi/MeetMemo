@@ -363,6 +363,10 @@
 .mm-chat-loading { display: flex !important; justify-content: center !important; padding: 14px 0 !important; }
 .mm-composer { padding: 6px 10px 8px !important; background: var(--mm-bg) !important; }
 .mm-composer .mb-1\.5 { margin-bottom: 0 !important; }
+/* Q, A, Concerns, Close (F36), filled by sync/assist-dock.js. The attached-picture strip floats just
+   above the input, so the buttons move up while it shows. */
+.mm-composer .mm-quick-host { display: block !important; margin-bottom: 8px !important; }
+.mm-composer .mm-quick-host[data-tray] { margin-bottom: 72px !important; }
 textarea.mm-input {
   display: block !important;
   box-sizing: border-box !important;

@@ -18,14 +18,14 @@ const SETTINGS = ['default', 'only', 'preferred', 'limited', 'excluded', 'reques
 
 export const CHECK_SCHEMA = z.object({
   summary: z.string(),
-  applied: z.array(z.object({ area: z.string(), detail: z.string(), actions: z.array(z.enum(['answer', 'next', 'close'])) })),
+  applied: z.array(z.object({ area: z.string(), detail: z.string(), actions: z.array(z.enum(['answer', 'next', 'concerns', 'close'])) })),
   sources: z.array(z.object({ source: z.enum(SOURCE_IDS), setting: z.enum(SETTINGS), detail: z.string() })),
   conflicts: z.array(z.object({ instruction: z.string(), rule: z.string(), resolution: z.string() })),
   unsupported: z.array(z.object({ instruction: z.string(), capability: z.string(), reason: z.string() })),
   unclear: z.array(z.object({ instruction: z.string(), why: z.string() })),
 });
 
-export const CHECK_SYSTEM = `You review a user's AI behaviour instructions for MeetMemo, a meeting assistant. In a live call the user clicks one of three buttons in the Claude tab, and Claude writes the exact words the user says next: "Answer Client" (answer the other side's latest question), "Next Best Question" (a question for the user to ask) and "Close the Conversation" (move toward a next step). The user's instructions steer how Claude does this.
+export const CHECK_SYSTEM = `You review a user's AI behaviour instructions for MeetMemo, a meeting assistant. In a live call the user clicks one of four buttons in the Claude tab, and Claude writes the exact words the user says next: "Q" (a question for the user to ask; called "Next Best Question" before), "A" (answer the other side's latest question; called "Answer Client" before), "Concerns" (the other side's underlying worries, and what to say for each place they may want to go) and "Close" (move toward a next step; called "Close the Conversation" before). The user's instructions steer how Claude does this.
 
 Your job is to tell the user, plainly and briefly, what Claude will and will not do with their instructions, so there are no surprises in a meeting. Report only what the instructions actually say; never invent instructions. Quote or tightly paraphrase the user's words in every "instruction" field.
 
@@ -34,7 +34,7 @@ ${capabilitiesText()}
 
 Fill the fields:
 - summary: one or two sentences on the overall effect, written to the user ("Claude will …").
-- applied: each distinct thing Claude will do differently because of these instructions (area such as Tone, Length, Structure, Sources, Strategy, Follow-ups, Missing information; detail in a few words; actions it applies to: answer, next, close; all three when not limited).
+- applied: each distinct thing Claude will do differently because of these instructions (area such as Tone, Length, Structure, Sources, Strategy, Follow-ups, Missing information; detail in a few words; actions it applies to: next (Q), answer (A), concerns, close; all four when not limited).
 - sources: one entry per information source the instructions mention or imply a preference about (transcript, documents, instructions, general, external). setting: "only" when the instructions restrict Claude to it, "preferred" when it comes first, "limited" when its use is narrowed, "excluded" when it is ruled out, "requested" when they ask for a source that is not available (external), "default" otherwise. Leave out sources the instructions do not touch.
 - conflicts: instructions that ask for something a fixed rule forbids (for example inventing results, answering as the client, claiming to have checked something). rule: which fixed rule; resolution: what Claude will do instead, in one sentence.
 - unsupported: instructions that need a capability the product does not have (web search, live data, CRM or other accounts, email or messages, calendar, other meetings, links or files). reason: in one sentence, with a practical alternative when there is one (for example adding the information to a meeting document).

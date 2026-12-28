@@ -287,6 +287,34 @@ test('ASK-IMG-01: Ask me anything takes pictures with the question and reads doc
   assert.ok(!plain.messages.at(-1).content.some((c) => c.type === 'image' || /screen_observations/.test(c.text || '')));
 });
 
+test('CHAT-01: a follow-up gets the chat\'s earlier pictures with the question they came with; they are counted, limited and never stored', async () => {
+  const uid = 'S6B';
+  const id = await meeting(uid, ['Sales are flat.']);
+  const ask = (body) => { clock += 5000; return call(uid, 'POST', `/v1/meetings/${id}/ai/ask`, { context: 'meeting', ...body }); };
+  const pic = (n) => ({ mediaType: 'image/png', data: img(n) });
+  const meta = (r) => JSON.parse(r.body.match(/event: meta\ndata: (.*)/)[1]);
+  const one = meta(await ask({ question: 'What stands out?', images: [pic('one')] }));
+  const two = meta(await ask({ question: 'And here?', threadId: one.threadId, images: [pic('two')], earlier: [{ questionId: one.questionId, images: [pic('one')] }] }));
+  let msgs = streams.at(-1).messages;
+  const pics = (m) => (Array.isArray(m.content) ? m.content : []).filter((c) => c.type === 'image').map((c) => c.source.data);
+  assert.deepEqual(msgs.map((m) => m.role), ['user', 'assistant', 'user']);
+  assert.deepEqual(pics(msgs[0]), [img('one')], 'with its own question');
+  assert.equal(msgs[0].content.at(-1).text, 'What stands out?');
+  assert.deepEqual(pics(msgs[2]), [img('two')]);
+  // Regenerate: the same question again, its old answer gone, the picture before it still there.
+  await ask({ threadId: one.threadId, regenerate: true, images: [pic('two')], earlier: [{ questionId: one.questionId, images: [pic('one')] }, { questionId: 'unknown', images: [pic('x')] }] });
+  msgs = streams.at(-1).messages;
+  assert.equal(msgs.length, 3);
+  assert.equal(msgs[2].content.at(-1).text, 'And here?');
+  assert.ok(!JSON.stringify(msgs).includes(img('x')), 'a picture of an unknown question is left out');
+  const thread = await call(uid, 'GET', `/v1/meetings/${id}/ai/threads/${one.threadId}`);
+  assert.equal(thread.body.messages.length, 4, 'two questions, two answers');
+  assert.equal(thread.body.messages[2].id, two.questionId);
+  assert.ok(!JSON.stringify(thread.body).includes(img('one')) && !JSON.stringify(thread.body).includes(img('two')));
+  const nine = [1, 2, 3].map((n) => ({ questionId: `q${n}`, images: [pic('a'), pic('b'), pic('c')] }));
+  assert.equal((await ask({ question: 'x', threadId: one.threadId, earlier: nine })).status, 400);
+});
+
 test('ASK-IMG-02: a picture alone can be asked about, even before anyone spoke; limits are enforced', async () => {
   const uid = 'S7';
   const id = await meeting(uid);

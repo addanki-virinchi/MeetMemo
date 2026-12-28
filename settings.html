@@ -100,13 +100,11 @@
       <div class="setting-row">
         <div>
           <label class="label" for="ai-model">Claude tab model</label>
-          <div class="hint">Immediate answers when you click Answer Client, Next Best Question, Close the Conversation or Ask me anything. Default: Opus 5.5, the most capable. Haiku is fastest and cheapest, Sonnet is in between. Also selectable from the + button beside Ask me anything in a meeting. Ask Meet Memo and Recap on the transcript page use it too once you pick one here.</div>
+          <div class="hint">Immediate answers when you tap Q, A, Concerns or Close, or use Ask me anything. Default: Opus 5.6 at Low effort. Haiku is fastest and cheapest, Sonnet is in between. Also selectable from the + button beside Ask me anything in a meeting. Ask Meet Memo and Recap on the transcript page use it too once you pick one here.</div>
         </div>
         <select class="input" id="ai-model">
           <option value="claude-haiku-5-5">Haiku 5.5</option>
-          <option value="claude-sonnet-5-5">Sonnet 5.5</option>
           <option value="claude-sonnet-5-6">Sonnet 5.6</option>
-          <option value="claude-opus-5-5">Opus 5.5</option>
           <option value="claude-opus-5-6">Opus 5.6</option>
         </select>
       </div>
@@ -136,16 +134,14 @@
         </div>
         <select class="input" id="cards-model">
           <option value="claude-haiku-5-5">Haiku 5.5</option>
-          <option value="claude-sonnet-5-5">Sonnet 5.5</option>
           <option value="claude-sonnet-5-6">Sonnet 5.6</option>
-          <option value="claude-opus-5-5">Opus 5.5</option>
           <option value="claude-opus-5-6">Opus 5.6</option>
         </select>
       </div>
       <div class="setting-row">
         <div>
           <label class="label" for="cards-effort">Cards effort</label>
-          <div class="hint">How much Claude thinks on each background pass. Default: High. Lower is quicker and cheaper.</div>
+          <div class="hint">How much Claude thinks on each background pass. Default: Medium. Lower is quicker and cheaper.</div>
         </div>
         <select class="input" id="cards-effort">
           <option value="low">Low</option>
@@ -174,6 +170,26 @@
           <option value="30">30 seconds</option>
           <option value="60">60 seconds</option>
         </select>
+      </div>
+    </section>
+
+    <section class="card settings-section" id="cost" aria-labelledby="h-cost" hidden>
+      <h2 id="h-cost">Claude cost</h2>
+      <p>Counted by MeetMemo, so it is close but not exact. Other apps on the same key are not included.</p>
+      <p class="notice" id="cost-note" role="status" hidden></p>
+      <div id="cost-body" hidden>
+        <div class="cost-big"><b id="cost-big"></b><span id="cost-of"></span></div>
+        <div class="cost-meter" id="cost-meter" hidden><i id="cost-fill"></i><u id="cost-mark"></u></div>
+        <table class="cost-table">
+          <thead><tr><th scope="col">Feature</th><th scope="col" id="cost-since"></th><th scope="col">Last meeting</th></tr></thead>
+          <tbody id="cost-rows"></tbody>
+        </table>
+        <div class="cost-set">
+          <label>Monthly credit<input class="input" id="credit-amount" type="number" min="1" max="100000" step="any" inputmode="decimal" placeholder="$"></label>
+          <label>Renews on<input class="input" id="credit-renews" type="date"></label>
+          <label>Warn me at<input class="input" id="credit-warn" type="number" min="0" max="100000" step="any" inputmode="decimal" placeholder="$"></label>
+        </div>
+        <p class="hint" id="credit-hint">At the warning, Cards switch to Haiku. Your questions and buttons keep the model you picked. Changing the credit starts its count again.</p>
       </div>
     </section>
 
