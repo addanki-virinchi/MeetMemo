@@ -192,6 +192,12 @@
 /* Collapsed, the header shrinks to its controls to cover as little of the meeting as possible (F30). */
 .mm-widget.mm-collapsed { align-self: flex-start !important; height: auto !important; }
 .mm-widget.mm-collapsed .mm-widget-inner { width: max-content !important; min-width: 0 !important; margin-left: auto !important; }
+/* The folded body still counts for `max-content`: one long answer made the bar as wide as the window. It keeps
+   its own width (nothing re-wraps) but takes none here. */
+.mm-widget.mm-collapsed .mm-widget-col > .mm-main,
+.mm-widget.mm-collapsed .mm-widget-col > .select-text {
+  width: var(--mm-widget-w, 360px) !important; margin-left: calc(-1 * var(--mm-widget-w, 360px)) !important; align-self: flex-end !important;
+}
 .mm-widget.mm-collapsed .mm-brand-row { gap: 10px !important; }
 /* The panel floats over the meeting (F30). Teams keeps Leave and its toolbar in the top right corner:
    sit below them, open or collapsed. 160 = 112 + header 40 + 8 at the bottom (mmBodyH in content.js). */

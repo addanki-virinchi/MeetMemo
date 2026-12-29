@@ -376,6 +376,37 @@ test('speaker names are attached from device info', async () => {
   assert.equal(backend.all()[0].speaker, 'Ada');
 });
 
+test('SYNC-07: after a rejoin the lines the panel brought back are known to Claude and saved, each once', async () => {
+  const browser = createBrowser();
+  const backend = meetingsBackend();
+  const worker = startWorker(browser, backend);
+  await signIn(worker, 'A');
+  const tab = meetTab(browser);
+  const blocks = [
+    { messageId: 'c/1', messageVersion: 2, speakerName: 'Dana', transcript: 'Our orders fell by half.', timestamp: 1000 },
+    { messageId: 'c/2', messageVersion: 1, speakerName: 'Sam', transcript: 'Since when?', timestamp: 2000 },
+    { messageId: 'c/3', messageVersion: 1, speakerName: 'Sam', transcript: 'Removed by the user', timestamp: 3000, isDeleted: true },
+    { messageId: 'chat', messageVersion: 1, speakerName: 'Sam', transcript: 'a chat message', timestamp: 3500, type: 'chat' },
+  ];
+  let reads = 0;
+  tab.ctx.MEETMEMO_PANEL = { currentTranscript: () => ({ isPaused: false, get blocks() { reads += 1; return blocks; } }) };
+  tab.speak('c/4', 'Since October.');
+  tab.flush();
+  const known = tab.ctx.MEETMEMO_SYNC.recentLines();
+  assert.equal(known.map((l) => l.text).join('|'), 'Our orders fell by half.|Since when?|Since October.', 'in the order they were said');
+  assert.equal(known[0].speaker, 'Dana');
+  await waitFor(() => saved(browser, backend, ['Our orders fell by half.', 'Since October.', 'Since when?']), 'the earlier lines to be saved');
+  const once = reads;
+  tab.flush();
+  assert.equal(reads, once, 'the panel list is not walked on every flush');
+  tab.speak('c/2', 'Since when exactly?', 2);
+  tab.flush();
+  await waitFor(() => saved(browser, backend, ['Our orders fell by half.', 'Since October.', 'Since when exactly?']), 'a later correction to update the same line');
+  blocks.push({ messageId: 'c/5', messageVersion: 1, speakerName: 'Dana', transcript: 'It worries me.', timestamp: Date.now() + 5 });
+  tab.ctx.MEETMEMO_SYNC.catchUp();
+  assert.equal(tab.ctx.MEETMEMO_SYNC.recentLines().at(-1).text, 'It worries me.', 'a button press looks again');
+});
+
 test('SYNC-05: one line the backend permanently rejects is isolated and dropped; the rest still save', async () => {
   const browser = createBrowser(); const backend = meetingsBackend();
   const real = backend.fetchImpl;

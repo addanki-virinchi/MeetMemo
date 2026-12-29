@@ -139,6 +139,23 @@
       .slice(-max);
   }
 
+  // After a rejoin within a minute the panel shows the earlier lines of the call again, but this new tab
+  // never heard them. They are taken over once per meeting (same caption ids, so nothing doubles) and
+  // saved with this meeting: Claude knows what the Transcript tab shows. `all`: look again (a button press).
+  let caughtUp = null;
+  function catchUp(all = false) {
+    const code = meetingCode();
+    if (stopped || !code || (!all && caughtUp === code)) return;
+    let blocks;
+    try { blocks = self.MEETMEMO_PANEL?.currentTranscript?.()?.blocks; } catch { return; }
+    if (!Array.isArray(blocks) || !blocks.length) return;
+    caughtUp = code;
+    for (const b of blocks.slice(-MAX_PENDING)) {
+      if (!b || b.isDeleted || b.messageId == null || accepted.has(String(b.messageId))) continue;
+      queue({ type: b.type, messageId: b.messageId, messageVersion: b.messageVersion, text: b.transcript, deviceName: b.speakerName, ts: Number(b.timestamp) || undefined }, { history: true });
+    }
+  }
+
   function queue(m, { history = false } = {}) {
     if (!m || m.type === 'chat' || m.messageId == null) return; // in-meeting chat is not transcript
     const text = String(m.text ?? '').trim().slice(0, 10000);
@@ -147,7 +164,7 @@
     const rev = Math.max(0, Math.floor(Number(m.messageVersion) || 0));
     const prev = accepted.get(key);
     if (prev && (rev < prev.rev || (rev === prev.rev && text === prev.text))) return; // stale or duplicate
-    const ts = prev?.ts ?? Date.now(); // first-seen time keeps ordering stable across edits
+    const ts = prev?.ts ?? m.ts ?? Date.now(); // first-seen time keeps ordering stable across edits
     if (firstTs === null || ts < firstTs) firstTs = ts;
     accepted.delete(key); // re-insert so the cap evicts the least recently changed
     const speaker = m.deviceName || speakers.get(m.deviceId);
@@ -287,7 +304,7 @@
     }
   });
 
-  const interval = setInterval(flush, FLUSH_MS);
+  const interval = setInterval(() => { catchUp(); flush(); }, FLUSH_MS);
   // Best effort only: durability comes from the frequent hand-over above. Sends even while a
   // batch is in flight; duplicates are harmless because writes are idempotent per revision.
   addEventListener('pagehide', () => {
@@ -312,6 +329,8 @@
     // The newest caption lines of this tab (oldest first), including ones not uploaded yet; used
     // as live context by the Claude tab's assistant actions (sync/assist-dock.js).
     recentLines,
+    // Called on a press of a Claude-tab button, before recentLines.
+    catchUp: () => catchUp(true),
     userName: () => selfName,
     // Counters only, never caption text (diagnostics, e.g. from the console when captions seem stuck).
     stats: () => ({ pending: pending.size, dropped, inFlight: !!inFlight, workerReconnects: Math.max(0, connects - 1), lastReceiptAt, stopped }),

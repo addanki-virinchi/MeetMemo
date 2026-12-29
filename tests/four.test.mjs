@@ -145,6 +145,47 @@ test('FOUR-06: on a server from before the Concerns button, one press still give
   assert.equal((await press()).text, 'I bill once a month.', 'an answer without the label is still shown');
 });
 
+test('FOUR-07: after a Concerns answer the other buttons still work on a server from before that button', async () => {
+  const ctx = runClassic(['sync/assist-worker.js'], { MEETMEMO_SYNC_NO_AUTOSTART: true, TextDecoder, Intl });
+  const bodies = [];
+  const engine = ctx.MeetMemoAssist.createAssistEngine({
+    storage: { get: async () => ({}) },
+    authority: { getUser: async () => ({ uid: 'A', displayName: 'Sam Lee' }), getAuth: async () => ({ idToken: 't', user: { uid: 'A' } }) },
+    sync: { ensureMeeting: async () => ({ meetingId: 'm1', scheme: 2 }) },
+    baseUrl: 'http://api.test', segmentDocId: async (id) => id,
+    fetchImpl: async (url, init) => {
+      const body = JSON.parse(init.body);
+      bodies.push(body);
+      if (body.previous?.some((p) => p.action === 'concerns')) return Response.json({ error: 'invalid_request' }, { status: 400 });
+      return Response.json({ text: 'What would a good first month look like?' });
+    },
+  });
+  const lines = [{ sourceId: 'c/1', speaker: 'Dana', text: 'Our orders fell by half.', ts: 1000 }];
+  const previous = [{ action: 'next', text: 'Earlier question?' }, { action: 'concerns', text: 'I bill once a month.' }];
+  const r = await engine.run({ action: 'next', meeting: { sessionId: 's' }, lines, previous });
+  assert.equal(r.text, 'What would a good first month look like?');
+  assert.equal(bodies.length, 2);
+  assert.deepEqual(bodies[1].previous.map((p) => p.action), ['next'], 'only the Concerns answer is left out');
+  assert.equal(bodies[1].lines[0].text, 'Our orders fell by half.', 'the conversation is still sent');
+  assert.equal(bodies[1].accountName, 'Sam Lee');
+});
+
+test('FOUR-08: a press first takes over what the Transcript tab shows; Concerns also saves the newest lines', async () => {
+  const steps = [];
+  const p = await open(() => ({ ok: true, data: { text: 'x' } }), {
+    MEETMEMO_SYNC: {
+      currentMeeting: () => ({ sessionId: 'tab-1' }), userName: () => null,
+      catchUp: () => { steps.push('catchUp'); }, flush: async () => { steps.push('flush'); }, recentLines: () => { steps.push('lines'); return []; },
+    },
+  });
+  await p.tap(p.buttons[0]);
+  assert.deepEqual(steps, ['catchUp', 'lines']);
+  steps.length = 0;
+  await p.tap(p.buttons[2]);
+  assert.equal(p.sent.at(-1).action, 'concerns');
+  assert.deepEqual(steps, ['catchUp', 'flush', 'lines']);
+});
+
 test('FOUR-03: a saved Sonnet 5.5 or Opus 5.5 moves to 5.6 for the Claude tab and Cards; everything else is kept', async () => {
   const { MeetMemoAssist } = runClassic(['sync/assist-worker.js'], { MEETMEMO_SYNC_NO_AUTOSTART: true, TextDecoder, Intl });
   const moved = async (prefs) => {

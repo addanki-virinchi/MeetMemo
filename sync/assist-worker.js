@@ -156,7 +156,14 @@
             throw ['invalid_request', 'route_not_found'].includes(e?.code) ? fail('concerns_unsupported') : e;
           }
         }
-        if (err?.code !== 'invalid_request' || !body.accountName) throw err;
+        if (err?.code !== 'invalid_request') throw err;
+        // The same server also refuses a Concerns answer among the earlier suggestions: leave those out.
+        const known = previous.filter((p) => p.action !== 'concerns');
+        if (known.length < previous.length) {
+          body.previous = known;
+          try { return await call(user.uid, path, body); } catch (e) { if (e?.code !== 'invalid_request') throw e; }
+        }
+        if (!body.accountName) throw err;
         const { accountName, ...older } = body;
         return call(user.uid, path, older);
       }

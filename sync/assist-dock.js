@@ -391,6 +391,9 @@
     current = { action, at: Date.now(), loading: true, ...asked };
     render();
     reveal();
+    self.MEETMEMO_SYNC?.catchUp?.(); // everything the Transcript tab shows
+    // An older server answers Concerns from the saved transcript (assist-worker.js): save the newest lines first.
+    if (action === 'concerns') { try { await self.MEETMEMO_SYNC?.flush?.(); } catch { /* answer from what is saved */ } }
     const r = await request({
       type: 'assist',
       action,

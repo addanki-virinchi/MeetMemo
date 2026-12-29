@@ -438,6 +438,8 @@ test('ROUTE-01: bundle bridge anchors are present exactly once', () => {
   once(content, 'createElement(Pke,{mmCollapsed:mmCol,onMmCollapse:mmToggleCol,');
   once(content, '"aria-label":mmC?"Expand widget":"Collapse widget","aria-expanded":!mmC,onClick:mmT||e}');
   assert.ok(read('ui/widget-theme.css').includes('.mm-widget.mm-collapsed .mm-widget-col > .mm-main'), 'collapsed body CSS');
+  // Folded, a long answer must not make the bar as wide as the window (F30): the body takes no width.
+  assert.ok(read('ui/widget-theme.css').includes('margin-left: calc(-1 * var(--mm-widget-w, 360px)) !important; align-self: flex-end !important;'), 'the folded body takes no width');
   // Ask me anything: voice input fills the box; questions are answered in the widget.
   once(content, 'ie.default.createElement(mmMic,{value:r,onText:i}),ie.default.createElement(Fv,{entryMethod:"custom_user_prompt"');
   once(content, 'if(self.MEETMEMO_ASSIST){self.MEETMEMO_ASSIST.ask(r)&&i("");return}');
