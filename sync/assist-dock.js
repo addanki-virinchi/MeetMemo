@@ -136,6 +136,10 @@
 
     ${COLOURS}
     .wrap { display: grid; grid-template-columns: minmax(0, 1fr); padding: 2px 4px 8px; }
+    /* Low credit (F35), here while there is no Cards tab. */
+    .low { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      margin: 0 0 8px; padding: 8px 12px; border-radius: 10px; background: #3a3120; color: #ffd58a; }
+    .low button { padding: 2px 4px; border: 0; background: none; font-weight: 600; cursor: pointer; }
     .empty { display: grid; gap: 4px; padding: 44px 12px; text-align: center; color: var(--t2); font-size: 13px; }
     .empty b { color: var(--t1); font-size: 15px; font-weight: 600; }
 
@@ -379,6 +383,7 @@
     const ctx = meetingState();
     if (!ctx) { current = { action, at: Date.now(), error: { code: 'no_meeting' } }; render(); reveal(); return; }
     busy = action;
+    if (action === 'close') self.MEETMEMO_CARDS?.closeSeen?.(); // the "!" has done its job
     const was = ctx.st.last;
     if (was?.data && was.action !== 'ask') ctx.st.past = [...ctx.st.past, was].slice(-MAX_PAST);
     const mine = ++token;
@@ -532,6 +537,13 @@
 
     const empty = el('div', 'empty');
     empty.append(el('b', '', 'Tap a button for your next line'), el('span', '', 'Or type a question below'));
+    const low = el('div', 'low');
+    low.hidden = true;
+    const lowText = el('span');
+    const lowMore = button('', 'Open the cost card in Settings');
+    lowMore.append('Details');
+    lowMore.addEventListener('click', () => self.MEETMEMO_LINKS?.openPage('settings', { section: 'cost' }));
+    low.append(lowText, lowMore);
     const past = el('div', 'past');
 
     const response = el('div', 'response');
@@ -601,7 +613,7 @@
     const thread = el('div', 'thread');
     askGroup.append(chatHead, thread);
     const turnNodes = new WeakMap(); // turn -> { mine, theirs }, so pictures are not rebuilt while an answer streams
-    wrap.append(empty, askGroup, past, response);
+    wrap.append(low, empty, askGroup, past, response);
     root.append(wrap);
 
     // One earlier turn, or the question being answered (its answer is `response`, under the thread).
@@ -676,6 +688,8 @@
     }
 
     function update() {
+      lowText.textContent = self.MEETMEMO_CARDS?.creditLine?.() || '';
+      low.hidden = !lowText.textContent;
       const open = !!current;
       const asking = open && current.action === 'ask';
       empty.hidden = open;
@@ -788,7 +802,7 @@
     :host { all: initial; display: block; container-type: inline-size; font: 14px/1 var(--mm-font, 'Google Sans', 'Segoe UI', Roboto, system-ui, sans-serif); }
     ${COLOURS}
     .row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-    button { box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+    button { position: relative; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
       height: 58px; margin: 0; padding: 0; border: 1px solid var(--l); border-radius: 12px; background: var(--b); color: #fff;
       font: inherit; font-weight: 600; cursor: pointer; touch-action: manipulation; transition: transform .12s, background .18s, opacity .18s; }
     button:hover:not(:disabled) { background: var(--l); }
@@ -799,6 +813,11 @@
     button[aria-pressed="true"]:hover:not(:disabled) { background: var(--c); }
     svg { display: block; width: 18px; height: 18px; color: var(--c); }
     [aria-pressed="true"] svg { color: #17181b; }
+    /* Time to close (F31): the Cards model's sign, on the corner, takes no room. */
+    .bang { position: absolute; top: -7px; right: -5px; width: 18px; height: 18px; border-radius: 50%; background: #ff6b35; color: #fff;
+      font-weight: 800; font-size: 13px; line-height: 18px; text-align: center; box-shadow: 0 0 0 2px var(--mm-bg, #212226); }
+    .bang::before { content: '!'; }
+    .bang[hidden] { display: none; }
     .spin { display: block; box-sizing: border-box; width: 18px; height: 18px; border: 2.5px solid rgba(23,24,27,.25); border-top-color: #17181b;
       border-radius: 50%; animation: spin .8s linear infinite; }
     @keyframes spin { to { transform: rotate(360deg); } }
@@ -823,8 +842,10 @@
       icon.append(svg(a.icon));
       b.append(icon, el('span', '', a.label));
       b.addEventListener('click', () => run(a.id));
+      let bang = null;
+      if (a.id === 'close') { bang = el('span', 'bang'); bang.hidden = true; bang.setAttribute('aria-hidden', 'true'); b.append(bang); }
       row.append(b);
-      return { a, b, icon, spinning: false };
+      return { a, b, icon, bang, spinning: false };
     });
     root.append(style, row);
     const update = () => {
@@ -837,6 +858,10 @@
         if (spinning !== x.spinning) {
           x.spinning = spinning;
           x.icon.replaceChildren(spinning ? el('span', 'spin') : svg(x.a.icon));
+        }
+        if (x.bang) {
+          x.bang.hidden = !self.MEETMEMO_CARDS?.closeAlert?.();
+          x.b.setAttribute('aria-label', x.bang.hidden ? x.a.hint : `Time to close. ${x.a.hint}`);
         }
       }
     };
@@ -1396,6 +1421,7 @@
       chrome.storage.onChanged.addListener((c, area) => { if (area === 'local' && PREFS_KEY in c) { readChoice(c[PREFS_KEY].newValue); render(); } });
     } catch { /* extension reloaded */ }
     new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
+    try { window.addEventListener('meetmemo-close-alert', render); } catch { /* no window */ }
     // Documents uploaded on the Meetings page while this tab is open are picked up on return.
     document.addEventListener('visibilitychange', () => { if (!document.hidden && mounts.size) refreshDocs(true).catch(() => {}); });
     // A picture pasted into the "Ask me anything" box is attached to the question.

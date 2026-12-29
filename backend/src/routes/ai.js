@@ -6,6 +6,7 @@ import { createAiRouter } from './aiRouter.js';
 import { createDriveUploader } from '../drive/screenshots.js';
 import { logger } from '../logger.js';
 import { spend } from '../ai/spendStore.js';
+import { briefs } from '../ai/briefStore.js';
 
 // Company Google Drive for shared-screen screenshots (F23): off unless all four GDRIVE_* are set.
 export const drive = createDriveUploader({ ...config.drive, logger });
@@ -32,4 +33,5 @@ export default createAiRouter({
   screenPerWindow: config.ai.screenPerWindow,
   drive,
   spend,
+  briefs,
 });

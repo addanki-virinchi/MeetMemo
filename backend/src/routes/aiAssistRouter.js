@@ -4,6 +4,7 @@ import { z } from 'zod';
 import Anthropic from '@anthropic-ai/sdk';
 import { outputFormat, isCutOff } from '../ai/outputFormat.js';
 import { NO_SPEND } from '../ai/spend.js';
+import { NO_BRIEFS } from '../ai/brief.js';
 import { asyncHandler, httpError } from '../middleware/error.js';
 import { logger } from '../logger.js';
 import { isValidSegmentDocId } from '../lib/segments.js';
@@ -11,7 +12,7 @@ import { resolveTimeZone } from '../ai/transcript.js';
 import { AI_MESSAGES, mapAiError } from '../ai/errors.js';
 import { modelField, effortField, applyModelChoice, slowness, DEFAULT_EFFORT, costOf, usageOf } from '../ai/models.js';
 import {
-  ACTIONS, OUTPUT_SCHEMAS, MAX_CLIENT_LINES, buildDocsBlock, mergeTranscript, buildAssistRequest, isRepeatSuggestion,
+  ACTIONS, BUTTON_OUTPUT, MAX_CLIENT_LINES, buttonReply, docsNow, identifyUser, mergeTranscript, buildAssistRequest, isRepeatSuggestion,
 } from '../ai/assist.js';
 import { createSegmentCache, meetingDocs, meetingScreens, screenBlock } from '../ai/context.js';
 import { activeBehaviour } from './aiBehaviourRouter.js';
@@ -53,6 +54,7 @@ export function createAssistRouter({
   segments = createSegmentCache({ FieldPath }), // shared with the Cards router (aiRouter.js)
   defaultEffort = DEFAULT_EFFORT, // when the request names none (config: AI_ASSIST_EFFORT)
   spend = NO_SPEND, // the cost counter (ai/spend.js)
+  briefs = NO_BRIEFS, // one brief instead of a long set of documents (ai/brief.js)
 }) {
   const router = Router({ mergeParams: true });
   const meetings = db.collection('meetings');
@@ -87,7 +89,8 @@ export function createAssistRouter({
       meetingScreens(db, ref),
     ]);
     const lines = mergeTranscript({ savedLines, clientLines: body.lines });
-    const docsBlock = buildDocsBlock(docs);
+    const { self } = identifyUser(lines, [body.userName, body.accountName, req.user.name]);
+    const docsBlock = docsNow(await briefs.docsFor(req.user.uid, docs, ref.id), docs, lines, self);
     const timeZone = resolveTimeZone(body.timeZone);
     // What the shared screen showed (F18), if screen reading is on for this meeting.
     const screens = screenBlock(shown, { timeZone, latestTs: lines[lines.length - 1]?.ts || Date.now() });
@@ -115,7 +118,7 @@ export function createAssistRouter({
         answerLanguage: body.answerLanguage,
       }), { model: body.model, effort: usedEffort }, { fallback: model });
       usedModel = params.model;
-      params.output_config = { ...params.output_config, format: outputFormat(OUTPUT_SCHEMAS[body.action]) };
+      params.output_config = { ...params.output_config, format: outputFormat(BUTTON_OUTPUT) }; // one format for all four: one saved copy
 
       const startedAt = Date.now();
       let message;
@@ -131,7 +134,7 @@ export function createAssistRouter({
       }
       const u = message.usage || {};
       logger.info({
-        action: body.action, model: usedModel, effort: usedEffort, ms: Date.now() - startedAt, lines: lines.length, docs: docsBlock.used, behaviour: !!behaviour, retry: !!avoid,
+        action: body.action, model: usedModel, effort: usedEffort, ms: Date.now() - startedAt, lines: lines.length, docs: docsBlock.used, docsState: docsBlock.state, behaviour: !!behaviour, retry: !!avoid,
         stopReason: message.stop_reason,
         usage: usageOf(u), usd: costOf(usedModel, usageOf(u)),
       }, 'Assist answered');
@@ -141,7 +144,7 @@ export function createAssistRouter({
       if (message.stop_reason === 'refusal') throw httpError(422, 'ai_declined', AI_MESSAGES.ai_declined);
       const parsed = message.parsed_output;
       if (!parsed || !String(parsed.text || '').trim()) throw httpError(502, 'empty_answer', AI_MESSAGES.empty_answer);
-      return parsed;
+      return buttonReply(body.action, parsed);
     }
 
     let out = await ask(null);

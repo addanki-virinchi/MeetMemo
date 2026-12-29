@@ -28,6 +28,11 @@ function day(ts, timeZone) {
 // One caption per line; a stray closing tag in caption text cannot end the transcript block early.
 const clean = (s) => String(s ?? '').replace(/\s+/g, ' ').trim().replace(/<\/(transcript|meeting)/gi, '<\\/$1');
 
+// Lines per block of `parts`. In a live call the complete blocks no longer change, so a question can
+// reuse the ones the last question saved (F37); the newest lines may still be revised.
+export const LINES_PER_PART = 100;
+const SETTLING_LINES = 5;
+
 export function buildTranscriptContext(meeting, segments, { timeZone = 'UTC' } = {}) {
   const lineToSegment = new Map();
   const segmentToLine = new Map();
@@ -46,8 +51,10 @@ export function buildTranscriptContext(meeting, segments, { timeZone = 'UTC' } =
     meeting.title && meeting.title !== 'Untitled meeting' ? `Title: ${clean(meeting.title)}` : null,
     `Platform: ${PLATFORMS[meeting.platform] || 'Online meeting'}`,
     segments.length ? `Date: ${day(segments[0].ts, timeZone)} (times are ${timeZone})` : null,
-    `Lines: ${segments.length}`,
   ].filter(Boolean);
-  const text = `<meeting>\n${header.join('\n')}\n</meeting>\n<transcript>\n${lines.join('\n')}\n</transcript>`;
-  return { text, lineToSegment, segmentToLine, segmentInfo, lineCount: segments.length };
+  const stable = Math.max(0, Math.floor((lines.length - SETTLING_LINES) / LINES_PER_PART));
+  const parts = Array.from({ length: stable }, (_, i) => `${lines.slice(i * LINES_PER_PART, (i + 1) * LINES_PER_PART).join('\n')}\n`);
+  parts.push(`${lines.slice(stable * LINES_PER_PART).join('\n')}\n</transcript>`);
+  parts[0] = `<meeting>\n${header.join('\n')}\n</meeting>\n<transcript>\n${parts[0]}`;
+  return { text: parts.join(''), parts, lineToSegment, segmentToLine, segmentInfo, lineCount: segments.length };
 }

@@ -35,7 +35,7 @@ function page() {
   };
 }
 
-async function open(reply) {
+async function open(reply, extra = {}) {
   const browser = createBrowser();
   const dom = page();
   const sent = [];
@@ -55,6 +55,7 @@ async function open(reply) {
     MutationObserver: class { observe() {} },
     requestAnimationFrame() {},
     MEETMEMO_SYNC: { currentMeeting: () => ({ sessionId: 'tab-1' }), recentLines: () => [], userName: () => null },
+    ...extra,
   });
   await new Promise((r) => setTimeout(r, 200));
   const buttons = row.shadowRoot.all().filter((e) => e.tagName === 'button');
@@ -115,4 +116,46 @@ test('FOUR-03: a saved Sonnet 5.5 or Opus 5.5 moves to 5.6 for the Claude tab an
   assert.deepEqual(await moved({ aiModel: 'claude-opus-5-5', aiEffort: 'high', cardsModel: 'claude-sonnet-5-5' }), { aiModel: 'claude-opus-5-6', aiEffort: 'high', cardsModel: 'claude-sonnet-5-6' });
   assert.equal(await moved({ aiModel: 'claude-haiku-5-5' }), null, 'nothing to move, nothing written');
   assert.equal(await moved(null), null);
+});
+
+test('FOUR-05: with Cards off the Claude tab shows the low-credit line, with a way to the cost card', async () => {
+  let line = '';
+  const opened = [];
+  const heard = {};
+  const p = await open(() => ({ ok: true, data: { text: 'x' } }), {
+    window: { addEventListener: (n, f) => { heard[n] = f; }, dispatchEvent() {} },
+    MEETMEMO_CARDS: { closeAlert: () => false, closeSeen() {}, creditLine: () => line },
+    MEETMEMO_LINKS: { openPage: (...a) => opened.push(a) },
+  });
+  const low = p.ui.find('low');
+  assert.equal(low.hidden, true);
+  line = '$24 left.';
+  heard['meetmemo-close-alert']();
+  assert.deepEqual([low.hidden, low.childNodes[0].textContent], [false, '$24 left.']);
+  low.childNodes[1].click();
+  assert.equal(JSON.stringify(opened), '[["settings",{"section":"cost"}]]');
+});
+
+test('FOUR-04: the Close button shows the "!" the Cards model raises; one press asks the Claude tab for the line and the sign is gone', async () => {
+  let alert = false;
+  let seen = 0;
+  const heard = {};
+  const p = await open((m) => ({ ok: true, data: { text: `${m.action} line`, effort: 'low' } }), {
+    window: { addEventListener: (n, f) => { heard[n] = f; }, dispatchEvent() {} },
+    MEETMEMO_CARDS: { closeAlert: () => alert, closeSeen: () => { seen += 1; alert = false; } },
+  });
+  const close = p.buttons[3];
+  const bang = close.find('bang');
+  assert.equal(bang.hidden, true);
+  assert.ok(p.buttons.slice(0, 3).every((b) => !b.find('bang')), 'only on Close');
+  alert = true;
+  heard['meetmemo-close-alert']();
+  assert.equal(bang.hidden, false);
+  assert.equal(close.textContent, 'Close', 'no extra words');
+  assert.match(close.attrs['aria-label'], /^Time to close\./);
+  await p.tap(p.buttons[0]);
+  assert.deepEqual([seen, bang.hidden], [0, false], 'another button leaves it');
+  await p.tap(close);
+  assert.deepEqual([seen, bang.hidden, p.sent.at(-1).action, p.text()], [1, true, 'close', 'close line']);
+  assert.doesNotMatch(close.attrs['aria-label'], /Time to close/);
 });

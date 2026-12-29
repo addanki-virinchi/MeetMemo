@@ -14,6 +14,7 @@ import aiRouter, { drive } from './routes/ai.js';
 import contextDocsRouter from './routes/contextDocs.js';
 import aiBehaviourRouter from './routes/aiBehaviour.js';
 import { createSpendRouter } from './routes/aiSpendRouter.js';
+import { createCardsUseRouter } from './routes/aiCardsUseRouter.js';
 import { spend } from './ai/spendStore.js';
 
 export function createApp() {
@@ -34,7 +35,7 @@ export function createApp() {
   app.use(rateLimit({ windowMs: config.rateLimit.windowMs, limit: config.rateLimit.max, standardHeaders: true, legacyHeaders: false }));
 
   // features lets the extension tell an outdated deployment from a missing meeting.
-  app.get('/healthz', (req, res) => res.json({ ok: true, features: ['ai-ask', 'ai-live', 'ai-assist', 'ai-assist-concerns', 'context-docs', 'ai-behaviour', 'ai-cards', 'ai-screen', 'ai-ask-images', 'ai-stats', 'ai-claude-log', 'screen-drive', 'ai-cards-sort', 'ai-cards-ready', 'ai-cards-log', 'ai-cards-close', 'ai-spend'] }));
+  app.get('/healthz', (req, res) => res.json({ ok: true, features: ['ai-ask', 'ai-live', 'ai-assist', 'ai-assist-concerns', 'context-docs', 'ai-behaviour', 'ai-cards', 'ai-screen', 'ai-ask-images', 'ai-stats', 'ai-claude-log', 'screen-drive', 'ai-cards-sort', 'ai-cards-ready', 'ai-cards-log', 'ai-cards-close', 'ai-spend', 'ai-brief', 'ai-cards-use'] }));
   // Readiness: also proves Firestore is reachable with the configured credentials.
   app.get('/readyz', async (req, res) => {
     const r = await checkFirestore();
@@ -49,6 +50,7 @@ export function createApp() {
   app.use('/v1/context-docs', requireAuth, contextDocsRouter);
   app.use('/v1/ai-behaviour', requireAuth, aiBehaviourRouter);
   app.use('/v1/ai-spend', requireAuth, createSpendRouter({ spend })); // the user's own cost counter (F34)
+  app.use('/v1/ai-cards-use', requireAuth, createCardsUseRouter({ db })); // cards made and opened (F38)
 
   app.use(notFound);
   app.use(errorHandler);

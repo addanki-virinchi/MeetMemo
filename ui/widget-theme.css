@@ -246,6 +246,14 @@
 .mm-tab-count { display: inline-flex !important; flex: none !important; }
 /* Time to close (F31): the "!" of sync/cards-dock.js sits on the Cards tab's corner. */
 .mm-tab { position: relative !important; }
+/* Cards are off by default (F38): their tab shows only when sync/cards-dock.js says they are on.
+   Without it the "!" sits on the Claude tab, next to it in the row. */
+.mm-tabs:not([data-mm-cards]) > .mm-tab:last-child { display: none !important; }
+.mm-tabs[data-mm-bang] > :nth-last-child(2) { position: relative !important; }
+.mm-tabs[data-mm-bang] > :nth-last-child(2)::after {
+  content: "!"; position: absolute; top: -8px; right: -5px; z-index: 1; width: 18px; height: 18px; border-radius: 50%; background: #ff6b35; color: #fff;
+  font: 800 13px/18px var(--mm-font, system-ui, sans-serif); text-align: center; box-shadow: 0 0 0 2px var(--mm-bg, #212226); pointer-events: none;
+}
 /* The same "!" on the collapsed bar, over the corner of the MeetMemo mark. */
 .mm-close-bang { display: none !important; }
 .mm-widget.mm-collapsed .mm-close-bang:not([hidden]) {

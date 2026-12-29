@@ -347,7 +347,7 @@ test('LIVE-E2E-05: a deleted meeting stops AI work; an outdated server is not re
   s.be.st.answer = () => json(404, { error: 'not_found', message: 'Meeting not found' });
   s.tab.speak('q/6', 'who owns the migration checklist', 1, 'Marcus');
   assert.ok(await waitFor(() => !s.browser.session.data.has(`meetmemo_live:A:${s.meetingId}`)), 'cards dropped');
-  assert.equal(s.browser.local.data.has(`meetmemo_autoanswer:A:${s.meetingId}`), false, 'setting dropped');
+  assert.ok(await waitFor(() => !s.browser.local.data.has(`meetmemo_autoanswer:A:${s.meetingId}`)), 'setting dropped'); // removed right after the cards
   const before = s.be.ai().length;
   s.tab.speak('q/7', 'what is the timeline for the EU launch', 1, 'Priya');
   await new Promise((r) => setTimeout(r, 1000));

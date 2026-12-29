@@ -335,7 +335,7 @@ export const OPEN_EFFORT = 'medium';
 
 // The spoken line for one tapped card (an Answer card: what to say; an Ask card: the question with
 // a bridge, plus why to ask it and what to listen for).
-export function buildOpenRequest({ model, docsBlock, transcript, screens = null, card, segmentToLabel, latest, answerLanguage }) {
+export function buildOpenRequest({ model, docsBlock, excerpts = null, transcript, screens = null, card, segmentToLabel, latest, answerLanguage }) {
   const lang = answerLanguage ? languageName(answerLanguage) : null;
   const latestText = latest ? `The client's latest words: [${segmentToLabel.get(latest.id) || ''}] ${clean(latest.text, 600)}` : "The client hasn't spoken yet.";
   const stale = latest && card.sources?.length && !card.sources.includes(latest.id) ? 'This card is about something said earlier, not the latest turn.' : 'This card is about the latest turn.';
@@ -352,6 +352,7 @@ export function buildOpenRequest({ model, docsBlock, transcript, screens = null,
           ? [{ type: 'text', text: transcript.parts[0], cache_control: { type: 'ephemeral' } }, { type: 'text', text: transcript.parts[1] }]
           : [{ type: 'text', text: transcript.text }]),
         ...(screens ? [{ type: 'text', text: screens }] : []),
+        ...(excerpts ? [{ type: 'text', text: excerpts }] : []),
         { type: 'text', text: `<card>\n${cardLine(card, segmentToLabel, 'C1')}\n${latestText}\n${stale}\n</card>` },
         { type: 'text', text: `${card.kind === 'ask' ? ASK_OPEN_INSTRUCTION : OPEN_INSTRUCTION}${lang ? `\nWrite in ${lang}.` : ''}` },
       ],

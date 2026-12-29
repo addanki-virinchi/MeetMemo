@@ -67,7 +67,7 @@
   const DEFAULT_EFFORT = 'medium';
   const modelName = (id) => MODELS.find((m) => m.id === id)?.name || 'Claude';
   const effortName = (id) => EFFORTS.find((e) => e.id === id)?.name || '';
-  let choice = { model: DEFAULT_MODEL, effort: DEFAULT_EFFORT, prepare: true };
+  let choice = { model: DEFAULT_MODEL, effort: DEFAULT_EFFORT, prepare: true, cards: false };
   const FLAGS = { duplicate: 'Duplicate', covered: 'Covered', stale: 'Older' };
   // How long the order stays put after the reader last used the list (pointer, wheel, keys).
   const HOLD_MS = 4000;
@@ -352,10 +352,28 @@
     render();
     if (closeExpanded && (closeState.status === 'idle' || closeState.status === 'error')) runClose();
   }
-  const timeToClose = () => !!(state?.signedIn && state.on && state.close?.alert);
+  // Also while Cards are off in Settings (F38): the closing check runs on its own.
+  const timeToClose = () => !!(state?.signedIn && (state.on || state.offBy === 'settings') && state.close?.alert);
   const alerting = () => timeToClose() && !closeOpened;
+  // The Close button in the Claude tab (assist-dock.js) shows the same "!", and that tab the low-credit
+  // line while there is no Cards tab to show it. It is told only when one of them changes; pressing
+  // that button counts as opened here too.
+  const creditLine = () => (typeof state?.creditLeft !== 'number' ? '' : `$${state.creditLeft >= 10 ? Math.floor(state.creditLeft) : Math.max(0, state.creditLeft).toFixed(2)} left.`);
+  let alertTold = 'false';
+  function tellAlert() {
+    const sign = `${alerting()}${self.MEETMEMO_CARDS.creditLine()}`;
+    if (alertTold === sign) return;
+    alertTold = sign;
+    try { window.dispatchEvent(new Event('meetmemo-close-alert')); } catch { /* no window */ }
+  }
+  self.MEETMEMO_CARDS = {
+    closeAlert: alerting,
+    creditLine: () => (state?.on ? '' : creditLine()),
+    closeSeen: () => { if (alerting()) { closeOpened = true; render(); } },
+  };
 
-  // The "!" on the collapsed bar, where the tabs are folded away: a click unfolds the panel on Cards.
+  // The "!" on the collapsed bar, where the tabs are folded away: a click unfolds the panel on Cards,
+  // or on the Claude tab while Cards are off.
   // It floats over the bar's corner and takes no room (ui/widget-theme.css shows it only collapsed).
   function mountBar() {
     if (bar?.isConnected) return;
@@ -366,7 +384,9 @@
     bar.onclick = (e) => {
       e?.stopPropagation?.();
       document.querySelector('.mm-widget.mm-collapsed .mm-collapse-btn')?.click();
-      document.querySelector(COUNT_SEL)?.closest?.('button')?.click();
+      const tab = document.querySelector(COUNT_SEL)?.closest?.('button');
+      const claude = tab?.previousElementSibling;
+      (choice.cards || !claude ? tab : claude.querySelector('button') || claude)?.click();
     };
     brand.parentNode.insertBefore(bar, brand.nextSibling);
   }
@@ -606,7 +626,7 @@
         offToggle = null;
         const open = btn('signin', 'Open Settings');
         open.addEventListener('click', () => self.MEETMEMO_LINKS?.openPage('settings'));
-        wrap.replaceChildren(el('p', 'empty', 'Cards are off for every meeting. Switch them on in Settings.'), open);
+        wrap.replaceChildren(el('p', 'empty', 'Cards are off. You can switch them on in Settings.'), open);
         return [];
       }
       // Off for this meeting only: the meeting's switch (sync/claude-dock.js) is shown here, since
@@ -667,8 +687,7 @@
       details.addEventListener('click', () => self.MEETMEMO_LINKS?.openPage('settings', { section: 'cost' }));
       lowNode.append(el('span'), details);
     }
-    const left = Math.max(0, state.creditLeft);
-    lowNode.firstChild.textContent = `$${left >= 10 ? Math.floor(left) : left.toFixed(2)} left.${state.saver ? ' Cards now use Haiku.' : ''}`;
+    lowNode.firstChild.textContent = `${creditLine()}${state.saver ? ' Cards now use Haiku.' : ''}`;
     return lowNode;
   }
 
@@ -706,7 +725,16 @@
     return out;
   }
 
+  // The tabs row (F38): the Cards tab shows only while Cards are on; without it, the "!" sits on the
+  // Claude tab (ui/widget-theme.css).
+  function markTabs(host) {
+    const row = host.closest?.('button')?.parentNode;
+    row?.toggleAttribute?.('data-mm-cards', choice.cards);
+    row?.toggleAttribute?.('data-mm-bang', !choice.cards && alerting());
+  }
+
   function renderCount(root) {
+    markTabs(root.host);
     let b = root.querySelector('.badge');
     if (!b) { b = el('span', 'badge'); root.append(b); }
     const n = state?.signedIn && state.on ? fresh().filter((c) => !folded(c)).length : 0;
@@ -733,13 +761,14 @@
       else renderCount(m.root);
     }
     if (visibleIds.length) markSeen(visibleIds);
+    tellAlert();
   }
 
   // ---- Cards model picker ----
   function readChoice(prefs) {
     const p = prefs && typeof prefs === 'object' ? prefs : {};
     choice = {
-      prepare: p.cardsPrepare !== false, language: p.aiLanguage || '',
+      cards: p.cardsEnabled === true, prepare: p.cardsPrepare !== false, language: p.aiLanguage || '',
       model: MODELS.some((m) => m.id === p.cardsModel) ? p.cardsModel : DEFAULT_MODEL,
       effort: EFFORTS.some((e) => e.id === p.cardsEffort) ? p.cardsEffort : DEFAULT_EFFORT,
     };
@@ -903,8 +932,8 @@
   function start() {
     // The Cards model choice; Settings or another tab changing it updates the picker here.
     try {
-      chrome.storage.local.get(PREFS_KEY).then((r) => { readChoice(r[PREFS_KEY]); updatePickers(); }, () => {});
-      chrome.storage.onChanged?.addListener((c, area) => { if (area === 'local' && PREFS_KEY in c) { readChoice(c[PREFS_KEY].newValue); updatePickers(); } });
+      chrome.storage.local.get(PREFS_KEY).then((r) => { readChoice(r[PREFS_KEY]); render(); }, () => {});
+      chrome.storage.onChanged?.addListener((c, area) => { if (area === 'local' && PREFS_KEY in c) { readChoice(c[PREFS_KEY].newValue); render(); } });
     } catch { /* extension reloaded */ }
     new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
     schedule();

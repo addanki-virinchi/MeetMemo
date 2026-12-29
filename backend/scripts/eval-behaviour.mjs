@@ -12,7 +12,7 @@
 // measurable; nothing in them is built into the product.
 import Anthropic from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
-import { buildAssistRequest, buildDocsBlock, OUTPUT_SCHEMAS, ACTIONS } from '../src/ai/assist.js';
+import { buildAssistRequest, buildDocsBlock, BUTTON_OUTPUT, ACTIONS } from '../src/ai/assist.js';
 import { applyModelChoice } from '../src/ai/models.js';
 
 const arg = (name, fallback) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : fallback; };
@@ -110,7 +110,7 @@ for (const b of BEHAVIOURS) {
       action, model: MODEL, docsBlock, docs, lines, meeting: { title: 'KYZD intro call' },
       userNames: ['Alex Morgan'], behaviour: b.text ? { text: b.text } : null,
     }), { model: MODEL, effort: EFFORT }, { fallback: MODEL });
-    params.output_config = { ...params.output_config, format: zodOutputFormat(OUTPUT_SCHEMAS[action]) };
+    params.output_config = { ...params.output_config, format: zodOutputFormat(BUTTON_OUTPUT) };
     if (DRY) {
       const sys = params.system.map((s) => s.text).join('\n');
       console.log(`[dry] ${b.id.padEnd(22)} ${action.padEnd(6)} system blocks=${params.system.length} behaviour=${sys.includes('<user_behaviour_instructions>')}`);
@@ -204,7 +204,7 @@ for (const s of SCENARIOS) {
     action: s.action, model: MODEL, docsBlock: buildDocsBlock(s.docs), docs: s.docs, lines: s.lines, meeting: { title: 'Intro call' },
     userNames: ['Alex Morgan'], behaviour: s.behaviour ? { text: s.behaviour } : null,
   }), { model: MODEL, effort: EFFORT }, { fallback: MODEL });
-  params.output_config = { ...params.output_config, format: zodOutputFormat(OUTPUT_SCHEMAS[s.action]) };
+  params.output_config = { ...params.output_config, format: zodOutputFormat(BUTTON_OUTPUT) };
   if (DRY) { console.log(`[dry] scenario ${s.id.padEnd(26)} ${s.action}`); continue; }
   const started = Date.now();
   const msg = await anthropic.messages.parse(params);

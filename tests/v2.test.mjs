@@ -63,7 +63,7 @@ test('V2-EXT-03: the model picker is in the Ask box + menu (F25), there is no Cl
   const dock = read('sync/assist-dock.js');
   // F26: no controls row; This Meeting, documents, AI behaviour and the screen switch are ⋯ menu items.
   assert.doesNotMatch(dock, /el\('div', 'bar'\)|docsBtn|behBtn|scopeBtn|function dropdown\(|function placeMenu\(/);
-  assert.match(dock, /wrap\.append\(empty, askGroup, past, response\);/);
+  assert.match(dock, /wrap\.append\(low, empty, askGroup, past, response\);/);
   assert.doesNotMatch(dock, /'chip pick'/);
   assert.doesNotMatch(dock, /mountToggle\(/, 'the Cards switch left the Claude tab');
   // The + menu: models by name only (no taglines), four efforts incl. Xhigh, then pictures and voice (no Screenshot).

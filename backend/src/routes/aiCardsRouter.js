@@ -13,7 +13,8 @@ import { AI_MESSAGES, mapAiError } from '../ai/errors.js';
 import { modelField, effortField, applyModelChoice, slowness, costOf } from '../ai/models.js';
 import { createSegmentCache, meetingDocs, meetingScreens, screenBlock, screensMark } from '../ai/context.js';
 import { hit, miss } from '../ai/cacheStats.js';
-import { buildDocsBlock, mergeTranscript, identifyUser } from '../ai/assist.js';
+import { mergeTranscript, identifyUser, findExcerpts, excerptsBlock } from '../ai/assist.js';
+import { NO_BRIEFS } from '../ai/brief.js';
 import { ASSIST_LOG } from './aiAssistRouter.js';
 import {
   MIN_SUBSTANCE, ANSWER_PASS_OUTPUT, ASK_PASS_OUTPUT, OPEN_OUTPUT, ASK_OPEN_OUTPUT, OPEN_EFFORT,
@@ -107,6 +108,7 @@ export function createCardsRouter({
   defaultEffort = 'medium', // the passes' effort when the request names none (config: AI_CARDS_EFFORT)
   sortModel = 'claude-haiku-5-5', sortTimeoutMs = SORT_TIMEOUT_MS, // config: AI_CARDS_SORT_MODEL
   spend = NO_SPEND, // the cost counter and low-credit guard (ai/spend.js)
+  briefs = NO_BRIEFS, // one brief instead of a long set of documents (ai/brief.js)
 }) {
   const router = Router({ mergeParams: true });
   const meetings = db.collection('meetings');
@@ -269,7 +271,7 @@ export function createCardsRouter({
     const names = [body.userName, body.accountName, req.user.name];
     const timeZone = resolveTimeZone(body.timeZone);
     const transcript = transcriptBlock(lines, { names, timeZone, title: snap.data().title });
-    const docsBlock = buildDocsBlock(docs);
+    const docsBlock = await briefs.docsFor(uid, docs, ref.id);
     const latest = lines[lines.length - 1];
     const latestTs = latest?.ts || now();
     // What the shared screen showed (F18): context for both passes, and a new reading counts as news.
@@ -470,7 +472,7 @@ export function createCardsRouter({
     const transcript = transcriptBlock(lines, { names: [body.userName, body.accountName, req.user.name], timeZone, title: snap.data().title });
     const latestTs = lines[lines.length - 1]?.ts || now();
     const screens = screenBlock(shown, { timeZone, latestTs });
-    return { lines, cards, state, sort, docsBlock: buildDocsBlock(docs), transcript, screens, timeZone, latestTs };
+    return { lines, cards, state, sort, docs, docsBlock: await briefs.docsFor(req.user.uid, docs, ref.id), transcript, screens, timeZone, latestTs };
   }
   async function followContext(body, ref) {
     const [lines, cards, state, sort] = await Promise.all([loadLines(ref, body.lines), loadCards(ref), loadState(ref), loadSort(ref)]);
@@ -481,8 +483,11 @@ export function createCardsRouter({
   function openParams(ctx, body, card) {
     const { transcript } = ctx;
     const latest = [...ctx.lines].reverse().find((l) => !transcript.self.has(String(l.speaker ?? '').trim())) || null;
+    // With a brief above, the exact words of the documents about this card come along.
+    const about = [...ctx.lines.filter((l) => (card.sources || []).includes(l.id)), { speaker: '', text: `${card.text || ''} ${card.question || ''}` }];
+    const excerpts = ctx.docsBlock.state === 'brief' ? excerptsBlock(findExcerpts(ctx.docs, about), ctx.docsBlock) : null;
     return withFormat(applyModelChoice(buildOpenRequest({
-      model, docsBlock: ctx.docsBlock, transcript, screens: ctx.screens, card, segmentToLabel: transcript.segmentToLabel, latest, answerLanguage: body.answerLanguage,
+      model, docsBlock: ctx.docsBlock, excerpts, transcript, screens: ctx.screens, card, segmentToLabel: transcript.segmentToLabel, latest, answerLanguage: body.answerLanguage,
     }), { model: body.model, effort: OPEN_EFFORT }, { fallback: model }), card.kind === 'ask' ? ASK_OPEN_OUTPUT : OPEN_OUTPUT);
   }
   function wordsFrom(out, card) {
@@ -684,7 +689,7 @@ export function createCardsRouter({
 
   // ---- The Close card (F31) ----
   async function runClose(req, body, ref, snap, waited) {
-    const started = now();
+    const startedAt = now();
     const closeRef = ref.collection('aiCardsMeta').doc('close');
     const [closeSnap, state, lines] = await Promise.all([closeRef.get(), loadState(ref), loadLines(ref, body.lines)]);
     const prev = closeSnap.exists ? closeSnap.data() : null;
@@ -696,7 +701,9 @@ export function createCardsRouter({
     const mark = latestClientMark(lines, self);
 
     if (!body.open) {
-      if (!state.gateOpen || !mark) return { close: publicClose(prev), ran: { skipped: 'waiting' } };
+      // A pass opens the gate. While Cards are off there are none: then the same local check decides.
+      const started = state.gateOpen || meaningfulClientLines(lines, self).length >= MIN_SUBSTANCE;
+      if (!started || !mark) return { close: publicClose(prev), ran: { skipped: 'waiting' } };
       if (prev && prev.mark === mark && prev.model === m && prev.effort === effort && (prev.lang ?? null) === lang) return { close: publicClose(prev), ran: { unchanged: true } };
     }
     let next = prev;
@@ -706,7 +713,7 @@ export function createCardsRouter({
       const [docs, behaviour, shown] = await Promise.all([activeDocs(req.user.uid, ref.id), activeBehaviour(db, req.user.uid), meetingScreens(db, ref, now())]);
       const timeZone = resolveTimeZone(body.timeZone);
       const params = withFormat(applyModelChoice(buildClosingRequest({
-        prev, asked: !!body.open, model, docs, docsBlock: buildDocsBlock(docs), behaviour, lines, meeting: snap.data(),
+        prev, asked: !!body.open, model, docs, docsBlock: await briefs.docsFor(req.user.uid, docs, ref.id), behaviour, lines, meeting: snap.data(),
         userName: body.userName, userNames: names, timeZone, answerLanguage: body.answerLanguage,
         screens: screenBlock(shown, { timeZone, latestTs: lines[lines.length - 1]?.ts || now() }),
       }), { model: body.model, effort }, { fallback: model }), CLOSING_OUTPUT);
@@ -717,7 +724,7 @@ export function createCardsRouter({
       if (!!prev?.alert !== next.alert) learn(ref, { event: 'close-alert', at: next.at, kind: 'close', alert: next.alert, stage: next.stage, sure: next.sure, text: next.worry || next.signals, model: next.model });
     }
     if (body.open) {
-      learn(ref, { event: 'open', at: now(), kind: 'close', type: null, text: next.nextStep || next.text, source, ms: now() - started });
+      learn(ref, { event: 'open', at: now(), kind: 'close', type: null, text: next.nextStep || next.text, source, ms: now() - startedAt });
       // The interaction history (F22): each line the user opened, once.
       if (next.logged !== next.at) {
         next = { ...next, logged: next.at };
@@ -740,7 +747,7 @@ export function createCardsRouter({
     while (closing.has(ref.id)) { waited = true; await closing.get(ref.id).catch(() => {}); }
     const job = runClose(req, body, ref, snap, waited);
     closing.set(ref.id, job);
-    try { res.json(await job); } finally { closing.delete(ref.id); }
+    try { res.json({ ...(await job), saver: body !== asked, creditLeft: await spend.lowLeft(req.user.uid) }); } finally { closing.delete(ref.id); }
   }));
 
   // ---- Learning Log (F27) ----

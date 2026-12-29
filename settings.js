@@ -62,17 +62,17 @@ async function initPreferences() {
   });
   $('cards-model').addEventListener('change', async (e) => {
     await F.setPrefs({ cardsModel: e.target.value });
-    flash(`Saved. Cards will use ${modelNames[e.target.value]}.`);
+    flash(`Saved. The background work will use ${modelNames[e.target.value]}.`);
   });
   $('cards-effort').addEventListener('change', async (e) => {
     await F.setPrefs({ cardsEffort: e.target.value });
-    flash(`Saved. Cards effort set to ${e.target.value}.`);
+    flash(`Saved. Background effort set to ${e.target.value}.`);
   });
-  // Cards (sync/cards-worker.js): on unless switched off here (only false turns them off), F25.
-  $('cards-enabled').checked = prefs.cardsEnabled !== false;
+  // Cards (sync/cards-worker.js): off unless switched on here (F38). The "!" on Close needs no switch.
+  $('cards-enabled').checked = prefs.cardsEnabled === true;
   $('cards-enabled').addEventListener('change', async (e) => {
     await F.setPrefs({ cardsEnabled: e.target.checked });
-    flash(e.target.checked ? 'Saved. Cards are on in every meeting.' : 'Saved. Cards are off in every meeting. The Claude tab keeps working.');
+    flash(e.target.checked ? 'Saved. Cards are on in every meeting.' : 'Saved. Cards are off in every meeting. The Claude tab and its “!” keep working.');
   });
   // Shared-screen reading (sync/screen-worker.js): off unless switched on here or in the Claude tab.
   $('screen-capture').checked = prefs.screenCapture === true;
@@ -157,6 +157,19 @@ async function loadCost(user) {
   }
 }
 
+// How often the cards are opened (F38), under their switch. No line on an older server or with no cards yet.
+async function loadCardsUse(user) {
+  const line = $('cards-use');
+  line.hidden = true;
+  if (!user) return;
+  try {
+    const u = await api.getCardsUse({ expectUid: user.uid });
+    if (costUser !== user || !u.made) return;
+    line.textContent = `You opened ${u.opened} of ${u.made} cards in your last ${u.calls === 1 ? 'call' : `${u.calls} calls`} with Cards on.`;
+    line.hidden = false;
+  } catch { /* the switch works without it */ }
+}
+
 // Every field is saved when it changes. An empty credit switches the warning off.
 async function saveCredit(changed) {
   const user = costUser;
@@ -233,6 +246,7 @@ $('api-url').textContent = settings.apiBaseUrl;
 
 auth.onAuthStateChanged((user) => {
   loadCost(user);
+  loadCardsUse(user);
   $('sign-in').hidden = !!user;
   $('sign-out').hidden = !user;
   $('nav-who').textContent = user ? (user.email || '') : '';

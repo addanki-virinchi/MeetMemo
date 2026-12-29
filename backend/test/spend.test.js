@@ -11,6 +11,7 @@ import { createMeetingsRouter } from '../src/routes/meetingsRouter.js';
 import { createAiRouter } from '../src/routes/aiRouter.js';
 import { createContextDocsRouter } from '../src/routes/contextDocsRouter.js';
 import { createSpendRouter } from '../src/routes/aiSpendRouter.js';
+import { createCardsUseRouter } from '../src/routes/aiCardsUseRouter.js';
 import { errorHandler } from '../src/middleware/error.js';
 import { createSpend, entriesOf, defaultWarnAt, nextMonth } from '../src/ai/spend.js';
 import { imageSize, imageTokens, FALLBACK, MAX_TOKENS } from '../src/ai/imageTokens.js';
@@ -67,6 +68,7 @@ before(async () => {
   app.use('/v1/meetings', createMeetingsRouter({ db, FieldValue, FieldPath }));
   app.use('/v1/context-docs', createContextDocsRouter({ db, FieldValue, anthropic, model: HAIKU, uploadsPerWindow: 1000, spend }));
   app.use('/v1/ai-spend', createSpendRouter({ spend }));
+  app.use('/v1/ai-cards-use', createCardsUseRouter({ db }));
   app.use(errorHandler);
   await new Promise((r) => { server = app.listen(0, '127.0.0.1', r); });
   base = `http://127.0.0.1:${server.address().port}`;
@@ -166,6 +168,22 @@ test('SPEND-07: changing only the warning or the renewal day keeps the count; th
   near(r.body.left, 120, 'a new amount starts again');
 });
 
+test('CARDS-USE-01: cards made and opened are counted over the newest 10 calls that had cards, for the signed-in user only', async () => {
+  const add = async (id, ownerId, createdAt, opened) => {
+    const ref = db.collection('meetings').doc(id);
+    await ref.set({ ownerId, createdAt });
+    for (let i = 0; i < opened.length; i += 1) await ref.collection('aiCards').doc(`k${i}`).set({ text: 'x', ...(opened[i] ? { opened: true } : {}) });
+  };
+  assert.deepEqual((await call('USE', 'GET', '/v1/ai-cards-use')).body, { calls: 0, made: 0, opened: 0 });
+  await add('use-a', 'USE', 1, [1, 0, 0]);
+  await add('use-b', 'USE', 2, []);
+  await add('use-c', 'USE', 3, [1, 1, 0, 0]);
+  await add('use-d', 'OTHER', 4, [1]);
+  assert.deepEqual((await call('USE', 'GET', '/v1/ai-cards-use')).body, { calls: 2, made: 7, opened: 3 });
+  for (let i = 0; i < 12; i += 1) await add(`use-n${i}`, 'USE', 10 + i, [0]);
+  assert.deepEqual((await call('USE', 'GET', '/v1/ai-cards-use')).body, { calls: 10, made: 10, opened: 0 });
+});
+
 test('SPEND-06: a monthly credit is full again on its renewal day, also after months without use; short months use their last day', async () => {
   const D = (m, d, y = 2026) => Date.UTC(y, m - 1, d, 14, 47);
   assert.equal(nextMonth(D(12, 31), 31), D(1, 31, 2027));
@@ -235,7 +253,7 @@ test('CACHE-01: the documents of a question stay cached for an hour on their own
   assert.deepEqual(a.system.at(-1).cache_control, { type: 'ephemeral', ttl: '1h' });
   assert.deepEqual(b.system, a.system, 'byte for byte the same, so the second question reads the cache');
   assert.notDeepEqual(b.messages[0].content[0], a.messages[0].content[0], 'only the transcript changed');
-  assert.deepEqual(b.messages[0].content[0].cache_control, { type: 'ephemeral' }, 'the 5-minute mark comes after the hour one');
+  assert.equal(b.messages[0].content[0].cache_control, undefined, 'the newest lines still change: not saved (CACHE-03)');
 
   calls.length = 0;
   script.button = () => ({ reply: 'Yes.', text: 'Yes.' });

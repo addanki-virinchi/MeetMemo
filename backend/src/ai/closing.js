@@ -24,7 +24,7 @@ Judge from what was said, never from how long the call has lasted. Read the whol
 
 Return, in this order:
 - signals: one short sentence naming what the client said that decides it.
-- open_worry: the client's worry, objection or important question that is still unanswered, in a few words, or an empty string.
+- open_worry: a worry, objection or question that the client voiced themselves, that has had no answer yet, and that keeps them from saying yes to this step; in a few words. Otherwise an empty string, and that is the usual case once they agree. It alone stops the alert, so do not fill it to be complete. These are not open worries: something nobody has brought up (such as a price or terms the client did not ask about); a doubt they had before they agreed to the step; a question that the step itself will answer (an audit finds the cause); practical details of doing the step (access, an email address, a date).
 - stage: "not_yet"; "getting_close" (most of it is in place, one thing is left: the close is written but the user is not alerted); "close_now" (the client is ready: the user is alerted); or "done" (they already agreed to the close in this call).
 - sure: 0 to 10, how sure you are of the stage. Use 7 or more only when the client's own words show it. When in doubt, choose the earlier stage: an alert that comes a minute late is fine, a false one in the middle of a call is not.
 - text and nextStep: the close itself, as described below. When the stage is "close_now", nextStep is what counts as a close for this call. Leave both empty when the stage is "not_yet" or "done".

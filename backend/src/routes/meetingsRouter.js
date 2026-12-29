@@ -3,13 +3,15 @@ import { z } from 'zod';
 import { asyncHandler, httpError } from '../middleware/error.js';
 import { SCHEMA_VERSION } from '../lib/schema.js';
 import { invalidateDocs, invalidateScreens } from '../ai/context.js';
+import { NO_BRIEFS } from '../ai/brief.js';
 import {
   isValidSegmentDocId, isStaleRevision, collapseBatch, encodeCursor, decodeCursor, parsePageLimit,
 } from '../lib/segments.js';
 
 // Router factory with injected Firestore pieces, so the routes can be tested against an
 // in-memory fake (backend/test/). routes/meetings.js wires in the real Firebase Admin SDK.
-export function createMeetingsRouter({ db, FieldValue, FieldPath }) {
+// briefs: ai/brief.js; a new meeting has the brief of its documents written in the background.
+export function createMeetingsRouter({ db, FieldValue, FieldPath, briefs = NO_BRIEFS }) {
   const router = Router();
   const meetings = db.collection('meetings');
 
@@ -59,6 +61,7 @@ export function createMeetingsRouter({ db, FieldValue, FieldPath }) {
       updatedAt: FieldValue.serverTimestamp(),
     });
     res.status(201).json({ id: ref.id });
+    briefs.prepare(req.user.uid, ref.id); // never awaited and never throws
   }));
 
   // Cursor pagination, newest first. Needs index ownerId ASC + createdAt DESC (firestore.indexes.json).
@@ -139,6 +142,7 @@ export function createMeetingsRouter({ db, FieldValue, FieldPath }) {
     // Context documents uploaded for this meeting only go with it.
     const own = await db.collection('users').doc(req.user.uid).collection('contextDocs').where('meetingId', '==', ref.id).get();
     await Promise.all(own.docs.map((d) => d.ref.delete()));
+    await briefs.forget(req.user.uid, own.docs.map((d) => d.id));
     invalidateDocs(db, req.user.uid);
     invalidateScreens(db, ref.id);
     res.status(204).end();

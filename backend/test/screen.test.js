@@ -269,7 +269,8 @@ test('ASK-IMG-01: Ask me anything takes pictures with the question and reads doc
   assert.deepEqual(content.filter((c) => c.type === 'image').map((c) => c.source.media_type), ['image/png', 'image/jpeg']);
   assert.equal(content.at(-1).text, 'What does this chart say about conversion?');
   assert.ok(content.some((c) => /<screen_observations>[\s\S]*Funnel/.test(c.text || '')), 'screen observations');
-  assert.deepEqual(content[0].cache_control, { type: 'ephemeral' }, 'transcript still cached first');
+  assert.match(content[0].text, /<transcript>/, 'the transcript comes first');
+  assert.equal(content[0].cache_control, undefined, 'a short call has no finished block to save yet (CACHE-03)');
   const system = req.system.map((s) => s.text).join('\n');
   assert.ok(system.includes(MEETING_ASK_NOTE.slice(0, 60)));
   assert.match(system, /Target CPA 25 dollars/, 'meeting documents');

@@ -125,11 +125,13 @@ async function waitFor(cond, ms = 5000) {
   return false;
 }
 
-async function setup() {
+// `prefs`: Cards are off unless Settings turned them on (F38), so most tests turn them on.
+async function setup(prefs = { cardsEnabled: true }) {
   const browser = createBrowser();
+  if (prefs) await browser.local.set({ meetmemo_prefs: prefs });
   const be = backend();
   const worker = runClassic(WORKER_FILES, { chrome: browser.chromeFor({ url: 'chrome-extension://ext/service-worker.js' }), fetch: be.fetchImpl, ...WEB });
-  worker.MEETMEMO_CONFIG.cardsIntervalMs = 1000; // the real 5 s interval is covered by CARDS-INTERVAL-01 with a fake clock
+  worker.MEETMEMO_CONFIG.cardsIntervalMs = 1000; // the real 7 s interval is covered by CARDS-INTERVAL-01 with a fake clock
   await signIn(worker, 'A');
   await new Promise((r) => setTimeout(r, 3100)); // past content.js's start-up replay window
   const tab = meetTab(browser);
@@ -726,14 +728,14 @@ test('CARDS-PICK-01: the Cards tab has its own model and effort picker: default 
   for (const e of ['low', 'medium', 'high']) assert.match(dock, new RegExp(`\\{ id: '${e}', name: `));
 });
 
-// ---------------------------------------------------------------- 5-second background cadence
+// ---------------------------------------------------------------- 7-second background cadence
 
-test('CARDS-INTERVAL-01: passes run about every 5 s while turns arrive, never overlap, coalesce, and use the Cards model (not the Claude tab one)', async () => {
+test('CARDS-INTERVAL-01: passes run about every 7 s while turns arrive, never overlap, coalesce, and use the Cards model (not the Claude tab one)', async () => {
   let t = 1_000_000;
   const timers = [];
   const ctx = runClassic(['meetmemo.config.js', 'sync/cards-worker.js'], { MEETMEMO_SYNC_NO_AUTOSTART: true });
-  assert.equal(ctx.MEETMEMO_CONFIG.cardsIntervalMs, 5000, 'the shipped interval is 5 s');
-  const local = new Map([['meetmemo_prefs', { aiModel: 'claude-opus-5-6', aiEffort: 'medium' }]]);
+  assert.equal(ctx.MEETMEMO_CONFIG.cardsIntervalMs, 7000, 'the shipped interval is 7 s');
+  const local = new Map([['meetmemo_prefs', { cardsEnabled: true, aiModel: 'claude-opus-5-6', aiEffort: 'medium' }]]);
   const store = (m) => ({ async get(k) { return m.has(k) ? { [k]: m.get(k) } : {}; }, async set(o) { for (const [k, v] of Object.entries(o)) m.set(k, v); } });
   const bodies = [];
   let release = null;
@@ -782,26 +784,28 @@ test('CARDS-INTERVAL-01: passes run about every 5 s while turns arrive, never ov
   release();
   await settle();
   await advance(0);
-  assert.equal(bodies.length, 1, 'the pass took 2.5 s: the next waits for the 5 s mark');
-  await advance(2500);
+  assert.equal(bodies.length, 1, 'the pass took 2.5 s: the next waits for the 7 s mark');
+  await advance(4499);
+  assert.equal(bodies.length, 1, 'not before 7 s');
+  await advance(1);
   assert.equal(bodies.length, 2, 'the turns that arrived meanwhile become one more pass');
-  assert.ok(bodies[1].at - bodies[0].at >= 5000, 'at least 5 s after the previous one started');
+  assert.ok(bodies[1].at - bodies[0].at >= 7000, 'at least 7 s after the previous one started');
   assert.equal(bodies[1].body.lines.at(-1).text, 'line 6', 'with the newest lines');
   release();
   await settle();
-  // A burst of turns right after: one pass, 5 s after the last start.
+  // A burst of turns right after: one pass, 7 s after the last start.
   await turn(7); await turn(8); await turn(9);
   await advance(1000);
   assert.equal(bodies.length, 2);
-  await advance(5000);
+  await advance(6000);
   assert.equal(bodies.length, 3);
   assert.equal(bodies[2].body.lines.at(-1).text, 'line 9');
   release();
   await settle();
 
   // The user's own Cards choice is used, independent of the Claude tab's.
-  local.set('meetmemo_prefs', { aiModel: 'claude-haiku-5-5', aiEffort: 'low', cardsModel: 'claude-sonnet-5-6', cardsEffort: 'medium' });
-  await advance(6000);
+  local.set('meetmemo_prefs', { cardsEnabled: true, aiModel: 'claude-haiku-5-5', aiEffort: 'low', cardsModel: 'claude-sonnet-5-6', cardsEffort: 'medium' });
+  await advance(8000);
   await turn(10);
   await advance(0);
   assert.equal(bodies.at(-1).body.model, 'claude-sonnet-5-6');
@@ -854,7 +858,7 @@ test('CARDS-SORT-EXT-01: after a pass that read new client words the worker sort
 
   // Older server: no sort route, then not asked again; Prepare answers off: no ready answers.
   s.be.st.no_sort = true;
-  await s.browser.local.set({ meetmemo_prefs: { cardsPrepare: false } });
+  await s.browser.local.set({ meetmemo_prefs: { cardsEnabled: true, cardsPrepare: false } });
   s.be.st.pass = () => ({ enabled: true, gateOpen: true, ran: { answer: true }, at: ++at, cards: [card('kc')] });
   const readies = calls('ready').length;
   s.tab.speak('cap/4', 'What happens to orders during the switch?', 1, 'Munirah');
@@ -1039,7 +1043,7 @@ test('CARDS-HIDE-EXT-01: hidden cards fold under one "N hidden" line, a tap show
   assert.equal(more(), null);
 });
 
-test('CARDS-OFF-01: Cards are on by default; Settings (cardsEnabled false) turns them off for every meeting, the meeting switch for one (F25)', async () => {
+test('CARDS-OFF-01: Settings turns Cards on and off for every meeting, the meeting switch for one (F25, F38)', async () => {
   const s = await setup();
   const port = s.browser.chromeFor({ url: 'https://meet.google.com/abc-defg-hij', tab: { id: 7 } }).runtime.connect({ name: 'meetmemo-cards' });
   const got = [];
@@ -1047,7 +1051,7 @@ test('CARDS-OFF-01: Cards are on by default; Settings (cardsEnabled false) turns
   const last = () => [...got].reverse().find((m) => m.type === 'state');
   port.postMessage({ type: 'watch', meeting: { sessionId: 'tab-1', platform: 'googlemeet', meetingCode: 'abc-defg-hij' } });
   s.tab.speak('cap/1', "We're kind of starting to get disheartened with the whole listing.", 1, 'Munirah');
-  assert.ok(await waitFor(() => s.be.passes().length === 1), 'on by default: a pass runs');
+  assert.ok(await waitFor(() => s.be.passes().length === 1), 'on in Settings: a pass runs');
   assert.ok(await waitFor(() => last()?.on === true && last()?.offBy === null));
 
   // Settings off: no more passes, and the tab is told it was Settings (it links there).
@@ -1071,7 +1075,123 @@ test('CARDS-OFF-01: Cards are on by default; Settings (cardsEnabled false) turns
   assert.match(dock, /self\.MEETMEMO_CLAUDE_DOCK\?\.mountToggle\(offToggle\)/);
   const html = read('settings.html');
   assert.match(html, /<input type="checkbox" id="cards-enabled">/);
-  assert.match(read('settings.js'), /\$\('cards-enabled'\)\.checked = prefs\.cardsEnabled !== false;/);
+  assert.match(read('settings.js'), /\$\('cards-enabled'\)\.checked = prefs\.cardsEnabled === true;/);
+});
+
+// ---------------------------------------------------------------- F38: Cards off by default
+
+test('CARDS-OFF-02: with nothing chosen Cards are off: no pass, sort or ready answer; the closing check still runs on client words and brings the "!" and the credit left; the meeting switch stops it too', async () => {
+  const s = await setup(null);
+  const port = s.browser.chromeFor({ url: 'https://meet.google.com/abc-defg-hij', tab: { id: 7 } }).runtime.connect({ name: 'meetmemo-cards' });
+  const got = [];
+  port.onMessage.addListener((m) => got.push(m));
+  const last = () => got.findLast((m) => m.type === 'state');
+  s.be.st.close = () => ({ close: { alert: true, text: 'Shall we start?', at: Date.now() }, ran: { source: 'live' }, saver: true, creditLeft: 24.4 });
+  port.postMessage({ type: 'watch', meeting: { sessionId: 'tab-1', platform: 'googlemeet', meetingCode: 'abc-defg-hij' } });
+  s.tab.speak('cap/1', 'When could you start with us?', 1, 'Dana');
+  assert.ok(await waitFor(() => last()?.close?.alert === true), 'the sign reaches the tab');
+  assert.deepEqual([last().on, last().offBy, last().creditLeft, last().saver], [false, 'settings', 24.4, true]);
+  await new Promise((r) => setTimeout(r, 1300));
+  const paths = s.be.st.requests.map((r) => r.path).filter((p) => /\/ai\/cards\/(pass|sort|ready)$/.test(p));
+  assert.deepEqual(paths, [], 'nothing else runs in the background');
+  assert.equal(s.be.st.requests.filter((r) => r.path.endsWith('/ai/cards/close')).length, 1);
+
+  const off = await setup(null);
+  off.be.st.close = s.be.st.close;
+  await off.browser.local.set({ [`meetmemo_autoanswer:A:${off.meetingId}`]: { on: false, at: Date.now() } });
+  off.tab.speak('cap/1', 'When could you start with us?', 1, 'Dana');
+  await new Promise((r) => setTimeout(r, 800));
+  assert.equal(off.be.st.requests.filter((r) => r.path.endsWith('/ai/cards/close')).length, 0, 'Claude off for this meeting');
+});
+
+test('CARDS-OFF-03: the closing check does not make the client wait for a check that cost nothing (the user spoke)', async () => {
+  let t = 1_000_000;
+  const timers = [];
+  const ctx = runClassic(['meetmemo.config.js', 'sync/cards-worker.js'], { MEETMEMO_SYNC_NO_AUTOSTART: true });
+  const store = () => ({ async get() { return {}; }, async set() {} });
+  const user = { uid: 'A' };
+  const at = [];
+  const ran = [{ skipped: 'waiting' }, { source: 'live' }, { source: 'live' }];
+  const engine = ctx.MeetMemoCards.createCardsEngine({
+    storage: store(), sessionStorage: store(), authority: { getUser: async () => user, getAuth: async () => ({ idToken: 'tok', user }) },
+    sync: { ensureMeeting: async () => ({ meetingId: 'M1', scheme: 2 }) }, baseUrl: 'http://api.test', segmentDocId: async (id) => id,
+    fetchImpl: async () => { at.push(t); return new Response(JSON.stringify({ close: null, ran: ran.shift() }), { status: 200 }); },
+    now: () => t, setTimer: (f, ms) => { timers.push(ms); f(); return 0; }, log: { warn() {} },
+  });
+  const turn = async () => { await engine.onTurn({ tab: 'x', meeting: { sessionId: 'x' }, lines: [{ sourceId: 'c', speaker: 'Dana', text: 'hi', ts: t }] }); await new Promise((r) => setTimeout(r, 5)); };
+  await turn(); t += 1000; await turn(); t += 1000; await turn();
+  assert.deepEqual(timers, [0, 6000, 29000], 'after a free check 7 s; after a real one 30 s');
+});
+
+test('CARDS-OFF-04: while Cards are off their tab is hidden and the "!" sits on the Claude tab; the collapsed bar opens the Claude tab; the low-credit line moves there', async () => {
+  const browser = createBrowser();
+  const dom = fakeDom();
+  let workerPort = null;
+  browser.connectListeners.add((p) => { if (p.name === 'meetmemo-cards') workerPort = p; });
+  const row = dom.document.createElement('div');
+  const brand = dom.document.createElement('span');
+  row.append(brand);
+  dom.document.documentElement.append(row);
+  Object.defineProperty(brand, 'nextSibling', { get: () => null });
+  Object.defineProperty(brand, 'parentNode', { get: () => row });
+  const clicks = [];
+  const flags = new Set();
+  const tabs = { toggleAttribute: (n, on) => (on ? flags.add(n) : flags.delete(n)) };
+  const count = dom.addHost('[data-meetmemo-cards-count]');
+  count.closest = () => ({ click: () => clicks.push('cards'), parentNode: tabs, previousElementSibling: { querySelector: () => ({ click: () => clicks.push('claude') }) } });
+  dom.document.querySelector = (sel) => (sel === '.mm-widget .mm-brand' ? brand : sel === '[data-meetmemo-cards-count]' ? count : sel.endsWith('.mm-collapse-btn') ? { click: () => clicks.push('expand') } : null);
+  const told = [];
+  const ctx = runClassic(['sync/cards-dock.js'], {
+    Event: class { constructor(type) { this.type = type; } },
+    window: { dispatchEvent: () => told.push([ctx.MEETMEMO_CARDS.closeAlert(), ctx.MEETMEMO_CARDS.creditLine()]) },
+    chrome: browser.chromeFor({ url: 'https://meet.google.com/abc-defg-hij' }),
+    document: dom.document, MutationObserver: dom.MutationObserver, navigator: { clipboard: { writeText: async () => {} } },
+    MEETMEMO_SYNC: { currentMeeting: () => ({ sessionId: 'tab-1' }), recentLines: () => [], userName: () => null },
+  });
+  const wait = (ms = 200) => new Promise((r) => setTimeout(r, ms));
+  await wait();
+  const push = async (m) => { workerPort.postMessage({ type: 'state', meetingId: 'M1', signedIn: true, on: false, offBy: 'settings', cards: [], ...m }); await wait(50); };
+  const bar = () => row.children.find((c) => c.className === 'mm-close-bang');
+  await push({ close: { alert: false, at: 1 } });
+  assert.deepEqual([...flags], [], 'no Cards tab, no sign');
+  await push({ close: { alert: true, text: 'Shall we start?', at: 2 }, creditLeft: 24.4, saver: true });
+  assert.deepEqual([...flags], ['data-mm-bang']);
+  assert.equal(bar().hidden, false);
+  bar().onclick();
+  assert.deepEqual(clicks, ['expand', 'claude']);
+  assert.deepEqual(told.at(-1), [true, '$24 left.']);
+  ctx.MEETMEMO_CARDS.closeSeen();
+  assert.deepEqual([...flags], [], 'Close pressed: the sign goes');
+  await push({ offBy: 'meeting', close: { alert: true, text: 'x', at: 3 } });
+  assert.deepEqual([...flags], [], 'Claude off for this meeting: no sign');
+
+  await browser.local.set({ meetmemo_prefs: { cardsEnabled: true } });
+  await push({ on: true, offBy: null, close: { alert: true, text: 'x', at: 4 }, creditLeft: 24.4 });
+  assert.deepEqual([...flags], ['data-mm-cards'], 'on: the Cards tab is back and carries the sign itself');
+  assert.equal(count.shadowRoot.querySelector('.bang').hidden, false);
+  assert.deepEqual(told.at(-1), [true, ''], 'the Cards tab shows the credit');
+  const css = read('ui/widget-theme.css');
+  assert.match(css, /\.mm-tabs:not\(\[data-mm-cards\]\) > \.mm-tab:last-child \{ display: none/);
+  assert.match(css, /\.mm-tabs\[data-mm-bang\] > :nth-last-child\(2\)::after \{\s*content: "!"/);
+});
+
+test('CARDS-USE-01: Settings says how many cards were opened, and stays quiet with no cards or on an older server', async () => {
+  const js = read('settings.js');
+  const src = js.slice(js.indexOf('async function loadCardsUse'), js.indexOf('// Every field is saved when it changes.'));
+  const line = { hidden: false, textContent: '' };
+  const user = { uid: 'A' };
+  const run = async (reply) => {
+    line.textContent = '';
+    const load = new Function('$', 'api', 'costUser', `${src}; return loadCardsUse;`)(() => line, { getCardsUse: async () => { if (reply instanceof Error) throw reply; return reply; } }, user);
+    await load(user);
+    return line.hidden ? null : line.textContent;
+  };
+  assert.equal(await run({ calls: 3, made: 42, opened: 5 }), 'You opened 5 of 42 cards in your last 3 calls with Cards on.');
+  assert.equal(await run({ calls: 1, made: 8, opened: 0 }), 'You opened 0 of 8 cards in your last call with Cards on.');
+  assert.equal(await run({ calls: 0, made: 0, opened: 0 }), null);
+  assert.equal(await run(new Error('route_not_found')), null);
+  assert.match(read('settings.html'), /id="cards-enabled"/);
+  assert.match(read('settings.html'), /id="cards-use" hidden/);
 });
 
 // ---------------------------------------------------------------- F31: time to close
@@ -1081,9 +1201,9 @@ test('CLOSE-EXT-01: the worker checks for the closing moment on its own lane wit
   let at = 1000;
   s.be.st.pass = () => ({ enabled: true, gateOpen: true, ran: { answer: true }, at: ++at, cards: [] });
   s.be.st.close = () => ({ close: { alert: true, text: 'Shall we start?', nextStep: 'Start the contract', at: ++at }, ran: { source: 'live' } });
-  await s.browser.local.set({ meetmemo_prefs: { cardsModel: 'claude-sonnet-5-6', cardsEffort: 'low', aiModel: 'claude-opus-5-6' } });
+  await s.browser.local.set({ meetmemo_prefs: { cardsEnabled: true, cardsModel: 'claude-sonnet-5-6', cardsEffort: 'low', aiModel: 'claude-opus-5-6' } });
   const checks = () => s.be.st.requests.filter((r) => r.path.endsWith('/ai/cards/close'));
-  s.tab.speak('cap/1', 'When could you start with us?', 1, 'Munirah');
+  s.tab.speak('cap/1', 'When could you start with us?', 1, 'Dana');
   assert.ok(await waitFor(() => s.state()?.close?.alert === true), 'the alert reaches the stored state');
   assert.deepEqual([checks()[0].body.model, checks()[0].body.effort, checks()[0].body.open], ['claude-sonnet-5-6', 'low', undefined]);
   const passes = s.be.passes().length;
@@ -1094,7 +1214,7 @@ test('CLOSE-EXT-01: the worker checks for the closing moment on its own lane wit
 
   const old = await setup(); // no close route
   old.be.st.pass = () => ({ enabled: true, gateOpen: true, ran: { answer: true }, at: ++at, cards: [] });
-  old.tab.speak('cap/1', 'When could you start with us?', 1, 'Munirah');
+  old.tab.speak('cap/1', 'When could you start with us?', 1, 'Dana');
   assert.ok(await waitFor(() => old.be.st.requests.some((r) => r.path.endsWith('/ai/cards/close'))));
   await new Promise((r) => setTimeout(r, 100));
   const lane = [...old.worker.MeetMemoSync.cards._closers.values()][0];
@@ -1117,12 +1237,15 @@ test('CLOSE-EXT-02: when it is time to close an orange "!" shows on the Cards ta
   row.append(brand);
   dom.document.documentElement.append(row);
   const clicks = [];
+  const told = [];
   Object.defineProperty(brand, 'nextSibling', { get: () => null });
   Object.defineProperty(brand, 'parentNode', { get: () => row });
   const count = dom.addHost('[data-meetmemo-cards-count]');
   count.closest = () => ({ click: () => clicks.push('cards') });
   dom.document.querySelector = (sel) => (sel === '.mm-widget .mm-brand' ? brand : sel === '[data-meetmemo-cards-count]' ? count : sel.endsWith('.mm-collapse-btn') ? { click: () => clicks.push('expand') } : null);
-  runClassic(['sync/cards-dock.js'], {
+  const ctx = runClassic(['sync/cards-dock.js'], {
+    Event: class { constructor(type) { this.type = type; } },
+    window: { dispatchEvent: (e) => { if (e.type === 'meetmemo-close-alert') told.push(ctx.MEETMEMO_CARDS.closeAlert()); } },
     chrome: browser.chromeFor({ url: 'https://meet.google.com/abc-defg-hij' }),
     document: dom.document,
     MutationObserver: dom.MutationObserver,
@@ -1166,4 +1289,8 @@ test('CLOSE-EXT-02: when it is time to close an orange "!" shows on the Cards ta
   assert.deepEqual(keys(), ['Still optimistic?', 'Close the Conversation'], 'back to second place');
   await push({ alert: true, text: 'Ready again.', nextStep: '', at: 20 });
   assert.equal(bang().hidden, false, 'a later alert shows again');
+  assert.equal(ctx.MEETMEMO_CARDS.closeAlert(), true);
+  ctx.MEETMEMO_CARDS.closeSeen(); // Close pressed in the Claude tab
+  assert.deepEqual([bang().hidden, bar().hidden, ctx.MEETMEMO_CARDS.closeAlert()], [true, true, false], 'pressing it there clears it here too');
+  assert.deepEqual(told, [true, false, true, false], 'the Claude tab is told only when the sign comes or goes');
 });

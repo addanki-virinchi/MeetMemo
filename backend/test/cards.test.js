@@ -973,12 +973,13 @@ test('CLOSE-02: the check runs on the Cards model once per new client line, neve
   const url = `/v1/meetings/${id}/ai/cards/close`;
   await db.collection('users').doc('U1').collection('aiBehaviour').doc('current').set({ name: 'me.txt', text: 'Always speak slowly.', enabled: true });
   const body = { lines: SUBSTANCE, accountName: R, model: 'claude-sonnet-5-6', effort: 'low' };
-  const early = await call('U1', 'POST', url, body);
+  const hello = [L('g1', M, 'Hi Radu, how are you doing today?', at(0, 5)), L('g2', R, 'Good, thanks. How was your weekend?', at(0, 12))];
+  const early = await call('U1', 'POST', url, { ...body, lines: hello });
   assert.equal(early.status, 200, JSON.stringify(early.body));
   assert.equal(early.body.ran.skipped, 'waiting');
-  assert.equal(calls.length, 0, 'no call before the gate opens');
+  assert.equal(calls.length, 0, 'greetings only: no call');
 
-  await db.collection('meetings').doc(id).collection('aiCardsMeta').doc('state').set({ gateOpen: true });
+  // No pass has run (Cards are off by default, F38): the client's first line of substance is enough.
   script.close = () => verdict();
   const r = await call('U1', 'POST', url, body);
   assert.deepEqual([r.body.close.alert, r.body.close.text, r.body.close.nextStep], [true, 'Shall we start with the audit this week?', 'Agree to the audit']);

@@ -6,6 +6,7 @@ import { asyncHandler, httpError } from '../middleware/error.js';
 import { EXTRACTABLE } from '../ai/assist.js';
 import { extractText } from '../ai/extract.js';
 import { NO_SPEND } from '../ai/spend.js';
+import { NO_BRIEFS } from '../ai/brief.js';
 import { invalidateDocs } from '../ai/context.js';
 import { hit, miss } from '../ai/cacheStats.js';
 
@@ -97,6 +98,7 @@ export function createContextDocsRouter({
   db, FieldValue, anthropic, model = 'claude-haiku-5-5',
   uploadsPerWindow = 20, windowMs = 10 * 60_000, extractTimeoutMs = EXTRACT_TIMEOUT_MS,
   spend = NO_SPEND, // the cost counter (ai/spend.js)
+  briefs = NO_BRIEFS, // the briefs written from these documents (ai/brief.js)
 }) {
   const router = Router();
   const docsOf = (uid) => db.collection('users').doc(uid).collection('contextDocs');
@@ -225,6 +227,7 @@ export function createContextDocsRouter({
     const { ref } = await ownedDoc(req);
     await ref.delete();
     invalidateDocs(db, req.user.uid);
+    await briefs.forget(req.user.uid, [ref.id]);
     res.status(204).end();
   }));
 

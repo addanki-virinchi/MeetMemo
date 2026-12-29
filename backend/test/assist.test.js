@@ -462,6 +462,21 @@ test('ASSIST-VOICE: replies are the words the user speaks, in the first person, 
   assert.match(text, /exact words the user says now to answer it, in the first person/);
 });
 
+test('ASSIST-DIRECT: A starts with the answer and says when there is no result of the user\'s own; Q first goes back to a question that was passed over', async () => {
+  script = { parsed: { found: true, question: 'Do you have a case like ours?', text: 'I don\'t have one of my own to quote.' } };
+  const id = await meeting('V2', [{ id: 'm2_v2', speaker: 'Jane (Acme)', text: 'do you have a case like ours', ts: T0 }]);
+  assert.equal((await call('V2', 'POST', `/v1/meetings/${id}/ai/assist`, { action: 'answer' })).status, 200);
+  assert.match(userText(calls[0]), /The first sentence is the answer itself/);
+  assert.match(userText(calls[0]), /If they asked several things at once, answer the main one first/);
+  assert.match(ASSIST_SYSTEM, /The one exception: when the other side asks directly for a result, a number, a client or an example of the user's own and no source states one, say so/);
+  assert.match(ASSIST_SYSTEM, /never that the user has not done it/, 'only that there is nothing to quote');
+  calls.length = 0;
+  script = { parsed: { text: 'I want to come back to your question about the start date. When do you need this live?', why: 'Passed over', covered: [] } };
+  assert.equal((await call('V2', 'POST', `/v1/meetings/${id}/ai/assist`, { action: 'next' })).status, 200);
+  const next = userText(calls[0]);
+  assert.ok(next.indexOf('passed over') > 0 && next.indexOf('passed over') < next.indexOf('the documents contain'), 'before the prepared questions');
+});
+
 test('ASSIST-ROLES: the user is found under the names captions really use; roles are stated, never guessed wrong', async () => {
   // Tolerant name matching.
   assert.deepEqual(nameTokens('Morgan, Álex (Host)'), ['alex', 'morgan']);
@@ -707,7 +722,8 @@ test('ROUTING-02: every click states which sources exist, and never offers one t
   const src = (r) => r.messages[0].content.find((b) => b.text.startsWith('<sources>')).text;
   const withDocs = req({ docsBlock: buildDocsBlock(docs), docs, behaviour: { text: 'Only use my documents.' } });
   assert.equal(withDocs.messages[0].content[0].cache_control.type, 'ephemeral', 'documents stay first and cached');
-  assert.equal(withDocs.messages[0].content[1].text, src(withDocs), 'sources come right after the cached documents');
+  assert.match(withDocs.messages[0].content[1].text, /^<transcript>/, 'then the transcript, whose older part is cached too');
+  assert.equal(withDocs.messages[0].content[2].text, src(withDocs), 'what differs per click comes after both');
   assert.match(src(withDocs), /Transcript: 1 caption line\./);
   assert.match(src(withDocs), /Context documents: 1 active \(Prep KYZD\.txt\)/);
   assert.match(src(withDocs), /Relevant excerpts: 1 passage/);

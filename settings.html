@@ -111,7 +111,7 @@
       <div class="setting-row">
         <div>
           <label class="label" for="ai-effort">Claude tab effort</label>
-          <div class="hint">How long Claude thinks before answering. Default: Medium. Higher (up to Xhigh) is slower and often more accurate.</div>
+          <div class="hint">How long Claude thinks before answering. Default: Low. Higher (up to Xhigh) is slower and often more accurate.</div>
         </div>
         <select class="input" id="ai-effort">
           <option value="low">Low</option>
@@ -123,14 +123,15 @@
       <div class="setting-row">
         <div>
           <label class="label" for="cards-enabled">Cards</label>
-          <div class="hint">The Cards tab in a meeting: Claude keeps track of what the client asks and what is still open, and suggests what to say and what to ask. On by default. Switching it off here stops the background analysis in every meeting; the Claude tab's buttons and Ask me anything keep working.</div>
+          <div class="hint">The Cards tab in a meeting: Claude keeps track of what the client asks and what is still open, and suggests what to say and what to ask, about every 7 seconds while people talk. Off by default, because it costs the most and the four buttons in the Claude tab give the better line. The “!” on Close works either way.</div>
+          <div class="hint" id="cards-use" hidden></div>
         </div>
         <input type="checkbox" id="cards-enabled">
       </div>
       <div class="setting-row">
         <div>
-          <label class="label" for="cards-model">Cards model</label>
-          <div class="hint">The background analysis that keeps the Cards tab up to date during a call (about every 5 seconds while people talk). Default: Haiku 5.5, fast and low-cost for frequent runs. Separate from the Claude tab: changing one never changes the other.</div>
+          <label class="label" for="cards-model">Background model</label>
+          <div class="hint">The model that works in the background during a call: it watches for the moment to close (the “!” on Close, at most every 30 seconds) and keeps the Cards tab up to date when Cards are on. Default: Haiku 5.5, fast and low-cost for frequent runs. Separate from the Claude tab: changing one never changes the other.</div>
         </div>
         <select class="input" id="cards-model">
           <option value="claude-haiku-5-5">Haiku 5.5</option>
@@ -140,8 +141,8 @@
       </div>
       <div class="setting-row">
         <div>
-          <label class="label" for="cards-effort">Cards effort</label>
-          <div class="hint">How much Claude thinks on each background pass. Default: Medium. Lower is quicker and cheaper.</div>
+          <label class="label" for="cards-effort">Background effort</label>
+          <div class="hint">How much Claude thinks each time it works in the background. Default: Medium. Lower is quicker and cheaper.</div>
         </div>
         <select class="input" id="cards-effort">
           <option value="low">Low</option>

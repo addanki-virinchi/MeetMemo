@@ -4,7 +4,7 @@
 // "meetmemo-sync" port: { type: 'turn', meeting, turn, lines, userName }. For each meeting this
 // engine runs one background pass at a time on the backend (POST /v1/meetings/:id/ai/cards/pass:
 // the answer pass, plus the ask pass when it is due), at most once per MEETMEMO_CONFIG
-// cardsIntervalMs (5 s): while people talk, a pass about every 5 seconds rather than one per line.
+// cardsIntervalMs (7 s): while people talk, a pass about every 7 seconds rather than one per line.
 // A turn that arrives while a pass is running or waiting is not lost: one more pass runs after,
 // with the newest lines. The server skips the model call when the client said nothing new.
 //
@@ -13,10 +13,11 @@
 // chrome.storage.session, which the Cards tab (sync/cards-dock.js) watches over the
 // "meetmemo-cards" port; the tab also asks this worker to open, dismiss or mark cards seen.
 //
-// On/off: Cards are on by default. Settings "Cards" (meetmemo_prefs.cardsEnabled === false) turns
-// them off for every meeting (F25); the per-meeting Claude switch (local
-// meetmemo_autoanswer:<uid>:<meetingId>, written by sync/claude-dock.js, no entry = on) turns them
-// off for one meeting. Both must be on. The Cards tab shows that switch only while Cards are off.
+// On/off: Cards are off unless Settings "Cards" turns them on (meetmemo_prefs.cardsEnabled === true,
+// F38). Off means no passes, sorts or ready answers; the closing check still runs, for the "!" on
+// the Claude tab's Close button. The per-meeting Claude switch (local
+// meetmemo_autoanswer:<uid>:<meetingId>, written by sync/claude-dock.js, no entry = on) stops
+// everything for one meeting, the closing check too.
 //
 // Storage:
 //   session meetmemo_cards:<uid>:<meetingId>  { uid, meetingId, cards: [ranked], gateOpen, needed,
@@ -38,7 +39,7 @@
   const AA_PREFIX = 'meetmemo_autoanswer:';
   const MAP_PREFIX = 'meetmemo_map:';
   const PREFS_KEY = 'meetmemo_prefs';
-  const MIN_GAP_MS = 5000; // between two passes of one meeting, unless MEETMEMO_CONFIG.cardsIntervalMs says otherwise
+  const MIN_GAP_MS = 7000; // between two passes of one meeting, unless MEETMEMO_CONFIG.cardsIntervalMs says otherwise
   // Read when each pass is scheduled, so a changed config value applies without a restart.
   const configuredGap = () => {
     const v = Number(self.MEETMEMO_CONFIG?.cardsIntervalMs);
@@ -114,10 +115,10 @@
       return true;
     }
 
-    // Settings "Cards" (meetmemo_prefs.cardsEnabled, F25): only false turns Cards off for every meeting.
+    // Settings "Cards" (meetmemo_prefs.cardsEnabled): only true turns Cards on (F38).
     async function cardsAllowed() {
       const prefs = (await storage.get(PREFS_KEY))[PREFS_KEY];
-      return prefs?.cardsEnabled !== false;
+      return prefs?.cardsEnabled === true;
     }
     async function meetingOn(uid, meetingId) {
       const k = aaKey(uid, meetingId);
@@ -165,11 +166,13 @@
       if (!user || !tab) return null;
       let mapping;
       try { mapping = await sync.ensureMeeting(user.uid, tab, meeting); } catch { return null; }
-      if (!(await isOn(user.uid, mapping.meetingId))) return null;
+      if (!(await meetingOn(user.uid, mapping.meetingId))) return null;
       const key = cardsKey(user.uid, mapping.meetingId);
+      const job = { uid: user.uid, user, meetingId: mapping.meetingId, scheme: mapping.scheme, lines, userName, platform: meeting?.platform || null };
+      if (!(await cardsAllowed())) { watchClose(key, job); return { key }; } // the "!" only
       let lane = lanes.get(key);
       if (!lane) { lane = { running: false, again: false, timer: null, lastRunAt: 0, job: null }; lanes.set(key, lane); }
-      lane.job = { uid: user.uid, user, meetingId: mapping.meetingId, scheme: mapping.scheme, lines, userName, platform: meeting?.platform || null };
+      lane.job = job;
       if (lane.running) { lane.again = true; return { key }; }
       schedule(key, lane);
       return { key };
@@ -274,10 +277,13 @@
 
     // ---- the closing check (F31): its own lane, newest job wins; a failed check changes nothing ----
     const closePath = (meetingId) => `/v1/meetings/${encodeURIComponent(meetingId)}/ai/cards/close`;
-    async function keepClose(uid, meetingId, close) {
+    async function keepClose(uid, meetingId, { close, ...data }) {
       const st = await getState(uid, meetingId);
-      if (!close || (st?.close?.at || 0) > (close.at || 0)) return;
-      await patchState(uid, meetingId, { close });
+      const patch = {
+        ...(close && (st?.close?.at || 0) <= (close.at || 0) ? { close } : {}),
+        ...('creditLeft' in data ? { creditLeft: data.creditLeft, saver: data.saver === true } : {}), // low credit (F34)
+      };
+      if (Object.keys(patch).length) await patchState(uid, meetingId, patch);
     }
     function watchClose(key, job) {
       let c = closers.get(key);
@@ -294,10 +300,12 @@
       c.again = false;
       c.lastRunAt = now();
       try {
-        if ((await authority.getUser())?.uid !== job.uid || !(await isOn(job.uid, job.meetingId))) return;
+        if ((await authority.getUser())?.uid !== job.uid || !(await meetingOn(job.uid, job.meetingId))) return;
         const data = await call(job.uid, closePath(job.meetingId), { lines: await toLines(job.lines, job.scheme), ...(await commonBody(job.user, job)), ...(await cardsChoice()) });
         if ((await authority.getUser())?.uid !== job.uid) return;
-        if (!data.busy) await keepClose(job.uid, job.meetingId, data.close);
+        // No model call was made (the user spoke, or nothing new): the client's next words need not wait the full gap.
+        if (data.ran?.unchanged || data.ran?.skipped) c.lastRunAt = now() - closeGapMs + Math.min(closeGapMs, MIN_GAP_MS);
+        if (!data.busy) await keepClose(job.uid, job.meetingId, data);
       } catch (err) {
         if (err?.code === 'route_not_found') c.off = true; // an older server: not asked again for this meeting
         else if (err?.code !== 'signed_out' && err?.code !== 'account_changed') log.warn?.('[MeetMemo cards] closing check failed:', err?.code || err?.name);
@@ -316,7 +324,7 @@
         lines: await toLines(lines, mapping.scheme), ...(await commonBody(user, { userName })), ...(await cardsChoice()), open: true, ...(refresh ? { refresh: true } : {}),
       });
       if ((await authority.getUser())?.uid !== user.uid) throw fail('account_changed');
-      await keepClose(user.uid, mapping.meetingId, data.close);
+      await keepClose(user.uid, mapping.meetingId, data);
       return data.close;
     }
 
@@ -335,8 +343,8 @@
       if (!user) return { signedIn: false };
       const k = `${MAP_PREFIX}${user.uid}:${tab}`;
       const mapping = (await storage.get(k))[k];
-      if (!mapping?.meetingId) return { signedIn: true, on: true, cards: [], meetingId: null };
       const allowed = await cardsAllowed();
+      if (!mapping?.meetingId) return { signedIn: true, on: allowed, offBy: allowed ? null : 'settings', cards: [], meetingId: null };
       const on = allowed && await meetingOn(user.uid, mapping.meetingId);
       // Which switch turned Cards off: Settings (every meeting) or this meeting's own switch.
       const offBy = on ? null : allowed ? 'meeting' : 'settings';

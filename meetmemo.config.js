@@ -15,7 +15,7 @@ self.MEETMEMO_CONFIG = {
   // active, in milliseconds. Passes never overlap; turns that arrive during a pass are coalesced
   // into one more run (sync/cards-worker.js), and the server skips a pass when the client has said
   // nothing new.
-  cardsIntervalMs: 5000,
+  cardsIntervalMs: 7000,
   // Shared-screen reading (sync/screen-worker.js), only while the user has switched it on (Settings
   // or the panel's ⋯ menu; off by default) and the meeting tab is on screen: how
   // often the tab is checked, in milliseconds, and how many of 256 picture bits must change before

@@ -174,7 +174,7 @@ async function userDocs(db, uid, now = Date.now()) {
   }
   miss('docsList');
   const snap = await db.collection('users').doc(uid).collection('contextDocs').get();
-  const docs = snap.docs.map((d) => d.data());
+  const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
   byUser.set(uid, { at: now, docs });
   if (byUser.size > 500) byUser.delete(byUser.keys().next().value);
   return docs;
