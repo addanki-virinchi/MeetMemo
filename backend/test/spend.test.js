@@ -87,7 +87,7 @@ async function call(uid, method, path, body) {
 const meeting = async (uid) => (await call(uid, 'POST', '/v1/meetings', { title: 'Call', platform: 'googlemeet', segmentIdScheme: 2 })).body.id;
 const line = (id, speaker, text) => ({ id, speaker, text, ts: clock });
 const CLIENT = () => [
-  line('s1', 'Dana', 'We are getting disheartened with the whole listing because nothing is working'),
+  line('s1', 'Dana', 'We are getting worried about the new listing because nothing is working'),
   line('s2', 'Dana', 'How much would the audit cost us and how long does it take?'),
 ];
 const NO_CARDS = { business_intent: true, substantive_client_lines: 2, price_question: false, cards: [] };

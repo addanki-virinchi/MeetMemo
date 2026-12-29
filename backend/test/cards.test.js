@@ -74,7 +74,7 @@ async function meeting(uid) {
   return r.body.id;
 }
 const R = 'Radu Pop';
-const M = 'Munirah';
+const M = 'Dana';
 // Lines sent as "client lines" (the tab's newest captions); ids are segment ids.
 const L = (id, speaker, text, ts) => ({ id, speaker, text, ts });
 const SMALL = [
@@ -84,9 +84,9 @@ const SMALL = [
 ];
 const SUBSTANCE = [
   ...SMALL,
-  L('s4', M, "We're kind of starting to get disheartened with the whole listing because we don't know what's going wrong", at(1, 0)),
-  L('s5', M, "The requester review campaign has been on for a couple weeks and we've had no luck whatsoever", at(1, 20)),
-  L('s6', M, "It says 354 impressions but that's from November 27th to December 3rd", at(3, 0)),
+  L('s4', M, "We're getting worried about the new listing because we can't tell what is holding it back", at(1, 0)),
+  L('s5', M, "The review request campaign has run for a while and it has brought us nothing so far", at(1, 20)),
+  L('s6', M, "It shows 812 impressions, and that is for the whole of last week", at(3, 0)),
 ];
 const labelOf = (params, id) => {
   const t = params.messages[0].content.map((b) => b.text).join('\n');
@@ -95,7 +95,7 @@ const labelOf = (params, id) => {
 };
 const MORE = [
   L('s7', R, 'Roughly how many orders are you getting each week right now?', at(4, 0)),
-  L('s8', M, "We're really on the low end, we're not even at $4,000 a month. So I don't know if you're still optimistic.", at(4, 20)),
+  L('s8', M, "Orders are slow for us right now, below $2,000 a month. So I wonder if you are still optimistic.", at(4, 20)),
 ];
 const pass = (uid, id, lines, extra = {}) => call(uid, 'POST', `/v1/meetings/${id}/ai/cards/pass`, { lines, accountName: R, ...extra });
 
@@ -185,7 +185,7 @@ test('CARDS-15: cards start with the first business line, with or without greeti
 
   // 1. Straight to business, no greetings: the very first client line makes a card.
   const direct = await meeting('U1');
-  const first = L('s4', M, "We're kind of starting to get disheartened with the whole listing because we don't know what's going wrong", at(0, 2));
+  const first = L('s4', M, "We're getting worried about the new listing because we can't tell what is holding it back", at(0, 2));
   script.answer = (p) => cardFor(p, 's4', 'What is going wrong with the listing?');
   const d1 = await pass('U1', direct, [first]);
   assert.equal(d1.status, 200, JSON.stringify(d1.body));
@@ -197,7 +197,7 @@ test('CARDS-15: cards start with the first business line, with or without greeti
   clock += 5000;
   script.answer = (p) => ({ business_intent: true, substantive_client_lines: 2, price_question: false, cards: [
     { ref: 'C1', type: 'client_question', key: 'What is going wrong with the listing?', mentions: 1, source_ids: [labelOf(p, 's4')], addressed: false },
-    { ref: null, type: 'number', key: '354 impressions in a week', mentions: 1, source_ids: [labelOf(p, 's6')], addressed: false },
+    { ref: null, type: 'number', key: '812 impressions in a week', mentions: 1, source_ids: [labelOf(p, 's6')], addressed: false },
   ] });
   const d2 = await pass('U1', direct, [first, SUBSTANCE[5]]);
   assert.equal(d2.body.cards.length, 2, 'later turns still add cards');
@@ -222,14 +222,14 @@ test('CARDS-04: answer + ask passes make ranked cards; high effort; whole transc
   script.answer = (p) => ({
     substantive_client_lines: 3, price_question: false,
     cards: [
-      { ref: null, type: 'worry', key: "Disheartened, can't see what's wrong.", mentions: 1, source_ids: [labelOf(p, 's4')], addressed: false },
-      { ref: null, type: 'number', key: '354 impressions in a week', mentions: 1, source_ids: [labelOf(p, 's6')], addressed: false },
+      { ref: null, type: 'worry', key: "Worried, can't see what's wrong.", mentions: 1, source_ids: [labelOf(p, 's4')], addressed: false },
+      { ref: null, type: 'number', key: '812 impressions in a week', mentions: 1, source_ids: [labelOf(p, 's6')], addressed: false },
       { ref: null, type: 'promise', key: 'Invented without a source', mentions: 1, source_ids: ['L99'], addressed: false },
     ],
   });
   script.ask = (p) => ({
     asks: [
-      { ref: null, question: 'How did the 36 ratings come in?', key: 'How did the 36 ratings come in?', source_ids: [labelOf(p, 's5')], ten_seconds: true, tests_theory: true, client_words: true, not_asked: true, best: true },
+      { ref: null, question: 'How did the 24 ratings come in?', key: 'How did the 24 ratings come in?', source_ids: [labelOf(p, 's5')], ten_seconds: true, tests_theory: true, client_words: true, not_asked: true, best: true },
       { ref: null, question: 'Where exactly do buyers drop off?', key: 'Where do they drop off?', source_ids: [labelOf(p, 's5')], ten_seconds: false, tests_theory: true, client_words: true, not_asked: true, best: false },
       { ref: null, question: 'How many units go out a month?', key: 'Units a month?', source_ids: [labelOf(p, 's6')], ten_seconds: true, tests_theory: true, client_words: false, not_asked: true, best: true },
     ],
@@ -247,7 +247,7 @@ test('CARDS-04: answer + ask passes make ranked cards; high effort; whole transc
     assert.match(text, /<context_documents>\n\(none uploaded\)/, 'works with no documents loaded');
   }
   const cards = r.body.cards;
-  assert.deepEqual(cards.map((c) => c.text), ['How did the 36 ratings come in?', "Disheartened, can't see what's wrong", '354 impressions in a week', 'Units a month?']);
+  assert.deepEqual(cards.map((c) => c.text), ['How did the 24 ratings come in?', "Worried, can't see what's wrong", '812 impressions in a week', 'Units a month?']);
   assert.deepEqual(cards.map((c) => c.points), [80, 70, 60, 30], 'every card is from the last two minutes (+10)');
   assert.ok(!cards.some((c) => /drop off/.test(c.text)), 'an ask that fails the ten-second test is hidden');
   assert.ok(!cards.some((c) => /Invented/.test(c.text)), 'a card with no real source line is dropped');
@@ -312,7 +312,7 @@ test('CARDS-06: tapping writes the spoken line once: bridge + substance, then th
       { ref: null, type: 'client_question', key: 'How much would an audit cost?', mentions: 1, source_ids: [labelOf(p, 's6')], addressed: false },
     ],
   });
-  script.ask = (p) => ({ asks: [{ ref: null, question: 'How did the 36 ratings come in?', key: '36 ratings: how?', source_ids: [labelOf(p, 's5')], ten_seconds: true, tests_theory: true, client_words: true, not_asked: true, best: true }] });
+  script.ask = (p) => ({ asks: [{ ref: null, question: 'How did the 24 ratings come in?', key: '24 ratings: how?', source_ids: [labelOf(p, 's5')], ten_seconds: true, tests_theory: true, client_words: true, not_asked: true, best: true }] });
   const r = await pass('U1', id, SUBSTANCE);
   const worry = r.body.cards.find((c) => c.type === 'worry');
   const price = r.body.cards.find((c) => c.type === 'client_question');
@@ -328,7 +328,7 @@ test('CARDS-06: tapping writes the spoken line once: bridge + substance, then th
   const o1 = await call('U1', 'POST', `/v1/meetings/${id}/ai/cards/${worry.id}/open`, { lines: SUBSTANCE, accountName: R });
   assert.equal(o1.status, 200, JSON.stringify(o1.body));
   assert.match(o1.body.card.spoken.say, /^That's frustrating/);
-  assert.equal(o1.body.card.spoken.ask, 'How did the 36 ratings come in?');
+  assert.equal(o1.body.card.spoken.ask, 'How did the 24 ratings come in?');
   assert.equal(o1.body.card.opened, true);
   assert.equal(o1.body.card.seen, true);
 
@@ -346,11 +346,11 @@ test('CARDS-06: tapping writes the spoken line once: bridge + substance, then th
     const t = p.messages[0].content.at(-1).text;
     assert.match(t, /question to ask the client/, 'the Ask-card instruction');
     assert.match(t, /listen_for/);
-    return { say: 'You mentioned the 36 ratings. How did they come in?', why: 'Organic or from a review program changes the whole diagnosis.', listen_for: 'Organic: the listing converts. A program: the 4.7 may not hold.' };
+    return { say: 'You mentioned the 24 ratings. How did they come in?', why: 'Organic or from a review program changes the whole diagnosis.', listen_for: 'Organic: the listing converts. A program: the 4.7 may not hold.' };
   };
   const o4 = await call('U1', 'POST', `/v1/meetings/${id}/ai/cards/${ask.id}/open`, { lines: SUBSTANCE, accountName: R });
   assert.equal(o4.status, 200, JSON.stringify(o4.body));
-  assert.equal(o4.body.card.spoken.say, 'You mentioned the 36 ratings. How did they come in?');
+  assert.equal(o4.body.card.spoken.say, 'You mentioned the 24 ratings. How did they come in?');
   assert.match(o4.body.card.spoken.why, /review program/);
   assert.match(o4.body.card.spoken.listenFor, /converts/);
   assert.equal(o4.body.card.spoken.ask, null, 'an Ask card is not followed by another question');
@@ -374,8 +374,8 @@ test('CARDS-06: tapping writes the spoken line once: bridge + substance, then th
 test('CARDS-07: dismiss and seen are saved; the export lists every card with its state; delete removes them', async () => {
   const id = await meeting('U1');
   script.answer = (p) => ({ substantive_client_lines: 3, price_question: false, cards: [
-    { ref: null, type: 'number', key: '354 impressions', mentions: 1, source_ids: [labelOf(p, 's6')], addressed: false },
-    { ref: null, type: 'worry', key: 'Disheartened', mentions: 1, source_ids: [labelOf(p, 's4')], addressed: false },
+    { ref: null, type: 'number', key: '812 impressions', mentions: 1, source_ids: [labelOf(p, 's6')], addressed: false },
+    { ref: null, type: 'worry', key: 'Worried', mentions: 1, source_ids: [labelOf(p, 's4')], addressed: false },
   ] });
   script.ask = () => ({ asks: [] });
   const r = await pass('U1', id, SUBSTANCE);
@@ -429,7 +429,7 @@ test('CARDS-08: a document prepared for X gives rollout context when Y joins; th
     const t = textOf(c.params);
     assert.match(t, /cutover on a Saturday to avoid downtime/, 'the rollout details reach both passes');
     assert.match(t, /Use them by topic, not by name/);
-    assert.match(t, /Munirah: What does the timeline/, 'who said what comes from the caption speaker');
+    assert.match(t, /Dana: What does the timeline/, 'who said what comes from the caption speaker');
   }
   assert.deepEqual(r.body.cards.map((c) => c.text).sort(), ['Downtime during the switch', 'Rollout timeline from here?', 'Saturday cutover workable?']);
   assert.equal(r.body.lastPass.outcome, 'complete');
@@ -460,7 +460,7 @@ test("CARDS-09: a commitment specific to X stays X's when Y joins: the rules say
   script.open = (p) => {
     const t = textOf(p);
     assert.match(t, /Sarah committed to send us the SKU list by February 20/, 'the document is context for the spoken line');
-    assert.match(t, /Munirah: And what do you still need/);
+    assert.match(t, /Dana: And what do you still need/);
     return { say };
   };
   const o = await call('U4', 'POST', `/v1/meetings/${id}/ai/cards/${q.id}/open`, { lines, accountName: R });
@@ -493,7 +493,7 @@ test('CARDS-10: with no active documents the passes run on the transcript alone 
 test('CARDS-11: an older meeting with a saved wrong-person warning opens without it; the next pass drops it from the state', async () => {
   const id = await meeting('U6');
   const stateRef = db.collection('meetings').doc(id).collection('aiCardsMeta').doc('state');
-  await stateRef.set({ gateOpen: false, person: 'Sarah Lee', personFor: 'prep.txt|120', warning: 'The documents are prepared for Sarah Lee, but Munirah is on this call.' });
+  await stateRef.set({ gateOpen: false, person: 'Sarah Lee', personFor: 'prep.txt|120', warning: 'The documents are prepared for Sarah Lee, but Dana is on this call.' });
   const g = await call('U6', 'GET', `/v1/meetings/${id}/ai/cards`);
   assert.equal(g.status, 200);
   assert.ok(!('warning' in g.body), 'never returned');
@@ -531,11 +531,11 @@ test('CARDS-12: a completed pass with nothing to act on, a failed pass, a skippe
   // A later pass that counts fewer substantive lines keeps the gate open and keeps its cards.
   clock += 5000;
   script.answer = (p) => ({ substantive_client_lines: 1, price_question: false, cards: [
-    { ref: null, type: 'number', key: '354 impressions', mentions: 1, source_ids: [labelOf(p, 's6')], addressed: false },
+    { ref: null, type: 'number', key: '812 impressions', mentions: 1, source_ids: [labelOf(p, 's6')], addressed: false },
   ] });
   const r2 = await pass('U7', id, [...SUBSTANCE, ...MORE]);
   assert.equal(r2.body.gateOpen, true);
-  assert.deepEqual(r2.body.cards.filter((c) => c.kind === 'answer').map((c) => c.text), ['354 impressions']);
+  assert.deepEqual(r2.body.cards.filter((c) => c.kind === 'answer').map((c) => c.text), ['812 impressions']);
 });
 
 test('CARDS-13: Ask questions go deeper: a generic question fails the specific test and is hidden; only a specific one can be best; no Claude falls back to the question', async () => {
@@ -770,16 +770,16 @@ async function threeCards(uid, extra = {}) {
   script.answer = (p) => ({
     business_intent: true, substantive_client_lines: 3, price_question: false,
     cards: [
-      { ref: null, type: 'worry', key: 'Disheartened with the listing', mentions: 1, source_ids: [labelOf(p, 's4')], addressed: false },
-      { ref: null, type: 'number', key: '354 impressions in a week', reply: 'I would compare those 354 impressions with clicks.', mentions: 1, source_ids: [labelOf(p, 's6')], addressed: false },
+      { ref: null, type: 'worry', key: 'Worried about the listing', mentions: 1, source_ids: [labelOf(p, 's4')], addressed: false },
+      { ref: null, type: 'number', key: '812 impressions in a week', reply: 'I would compare those 812 impressions with clicks.', mentions: 1, source_ids: [labelOf(p, 's6')], addressed: false },
     ],
   });
-  script.ask = (p) => ({ asks: [{ ref: null, question: 'How did the 36 ratings come in?', key: '36 ratings: how?', source_ids: [labelOf(p, 's5')], ten_seconds: true, tests_theory: true, client_words: true, not_asked: true, specific: true, best: true }] });
+  script.ask = (p) => ({ asks: [{ ref: null, question: 'How did the 24 ratings come in?', key: '24 ratings: how?', source_ids: [labelOf(p, 's5')], ten_seconds: true, tests_theory: true, client_words: true, not_asked: true, specific: true, best: true }] });
   const r = await pass(uid, id, SUBSTANCE, extra);
   assert.equal(r.status, 200, JSON.stringify(r.body));
   calls.length = 0;
   const by = (re) => r.body.cards.find((c) => re.test(c.text));
-  return { id, worry: by(/Disheartened/), number: by(/354/), ask: by(/36 ratings/) };
+  return { id, worry: by(/Worried/), number: by(/812/), ask: by(/24 ratings/) };
 }
 const refOf = (p, text) => p.messages[0].content.map((b) => b.text).join('\n').split("\n").find((l) => l.includes("<card ref") && l.includes(text))?.match(/ref="(C\d+)"/)?.[1];
 
@@ -796,9 +796,9 @@ test('CARDS-17: the sort route scores the open cards (server default model, low 
     return {
       latest_client_question: null,
       cards: [
-        { ref: refOf(p, '36 ratings'), score: 8, status: 'useful', duplicate_of: null },
-        { ref: refOf(p, '354 impressions'), score: 6, status: 'useful', duplicate_of: null },
-        { ref: refOf(p, 'Disheartened'), score: 2, status: 'covered', duplicate_of: null },
+        { ref: refOf(p, '24 ratings'), score: 8, status: 'useful', duplicate_of: null },
+        { ref: refOf(p, '812 impressions'), score: 6, status: 'useful', duplicate_of: null },
+        { ref: refOf(p, 'Worried'), score: 2, status: 'covered', duplicate_of: null },
       ],
     };
   };
@@ -853,13 +853,13 @@ test('CARDS-17: the sort route scores the open cards (server default model, low 
 test('CARDS-18: ready answers: the top cards are written in the background with the tap\'s model and effort; a tap uses them with no model call, waits for one in flight, and the Learning Log records taps, copies and dismissals', async () => {
   const { id, worry, number, ask } = await threeCards('U1');
   const base = `/v1/meetings/${id}/ai/cards`;
-  assert.equal(number.draft.say, 'I would compare those 354 impressions with clicks.');
+  assert.equal(number.draft.say, 'I would compare those 812 impressions with clicks.');
   assert.equal(ask.draft, undefined);
   let n = 0;
   script.open = (p) => {
     assert.equal(p.output_config.effort, 'medium', 'the same effort as a tap');
     n += 1;
-    return /36 ratings/.test(p.messages[0].content.at(-2).text)
+    return /24 ratings/.test(p.messages[0].content.at(-2).text)
       ? { say: `Ask it like this ${n}`, why: 'Organic or not', listen_for: 'Organic: fine' }
       : { say: `Ready answer ${n}` };
   };
@@ -884,7 +884,7 @@ test('CARDS-18: ready answers: the top cards are written in the background with 
   const o = await call('U1', 'POST', `${base}/${worry.id}/open`, { ...more, position: 2 });
   assert.equal(o.status, 200, JSON.stringify(o.body));
   assert.equal(o.body.card.spoken.say, wordsOf(worry.id));
-  assert.equal(o.body.card.spoken.ask, 'How did the 36 ratings come in?');
+  assert.equal(o.body.card.spoken.ask, 'How did the 24 ratings come in?');
   assert.equal(o.body.card.spoken.effort, 'medium');
   assert.equal(calls.length, 0, 'no model call on the tap');
   // Another model or language than the ready answer's: written fresh.
@@ -960,7 +960,7 @@ const verdict = (over = {}) => ({ signals: 'They asked when you can start.', ope
 test('CLOSE-01: the alert needs a ready client, enough certainty, no open worry and words to say', () => {
   assert.equal(closeVerdict(verdict()).alert, true);
   assert.equal(closeVerdict(verdict({ sure: CLOSE_SURE - 1 })).alert, false, 'not sure enough');
-  assert.equal(closeVerdict(verdict({ open_worry: 'Is 354 impressions normal?' })).alert, false, 'a worry is open');
+  assert.equal(closeVerdict(verdict({ open_worry: 'Is 812 impressions normal?' })).alert, false, 'a worry is open');
   assert.equal(closeVerdict(verdict({ stage: 'getting_close' })).alert, false, 'near: written, not alerted');
   assert.equal(closeVerdict(verdict({ stage: 'getting_close' })).text, 'Shall we start with the audit this week?');
   assert.equal(closeVerdict(verdict({ stage: 'done' })).alert, false);

@@ -63,6 +63,23 @@
     return out;
   }
 
+  // Concerns on a server from before that button (F36): the same request, sent as a typed question. That
+  // server reads the whole call and the documents for it. The first line of the answer names the concern.
+  const concernsQuestion = (name) => [
+    'Address their main open concern. Write what I say now, out loud, in this call.',
+    name ? `I am ${name}; everyone else is the other side.` : '',
+    'Read the whole conversation and work out the main concern the other side has that is not settled yet. Look below the surface: it is often not said outright, and it can come from something they said much earlier. Then write my words to address it: first person, spoken to them, two to four sentences. Show that I understood by using something specific they said, then answer the concern itself with what the conversation and my documents offer, then general professional knowledge. Be direct and calm, never defensive, and do not tell them what they feel. Never invent a result, number or client of mine, and never mention my documents, notes or the transcript.',
+    'If they have shown no concern, do not make one up: write "none" as the concern and give me one natural question that invites them to share any doubt.',
+    'Reply in exactly this form, with no citations, no bold, no quotation marks and nothing before or after it. Keep the words "Their concern:" in English.\nTheir concern: <the concern in at most ten plain words, or none>\n<my words>',
+  ].filter(Boolean).join('\n');
+  function concernsReply(raw) {
+    const said = String(raw || '').replace(/\s?\[\[cite:\d+\]\]/g, '').replace(/\*\*/g, '').trim();
+    const m = /^Their concern:[ \t]*(.*)\n+([\s\S]+)$/i.exec(said);
+    if (!m) return { concern: '', text: said.replace(/^Their concern:[ \t]*/i, '') };
+    const concern = m[1].trim().replace(/\.$/, '');
+    return { concern: /^<?none>?$/i.test(concern) ? '' : concern.slice(0, 200), text: m[2].trim() };
+  }
+
   function createAssistEngine({ storage, authority, sync, baseUrl, segmentDocId, fetchImpl = (...a) => fetch(...a) }) {
     async function call(uid, path, body, retried = false) {
       const auth = await authority.getAuth(retried ? { forceRefresh: true } : undefined);
@@ -128,8 +145,17 @@
         return await call(user.uid, path, body);
       } catch (err) {
         // A server from before accountName existed rejects unknown fields: ask it again without.
-        // One from before the Concerns button (F36) rejects that action.
-        if (err?.code === 'invalid_request' && msg.action === 'concerns') throw fail('concerns_unsupported');
+        // One from before the Concerns button (F36) rejects that action: ask it as a question.
+        if (err?.code === 'invalid_request' && msg.action === 'concerns') {
+          try {
+            const r = await ask({ meeting: msg.meeting, question: concernsQuestion(String(msg.userName || user.displayName || '').slice(0, 200)) });
+            const reply = concernsReply(r.text);
+            if (!reply.text) throw fail('empty_answer', 'No answer came back. Try again.');
+            return { action: 'concerns', ...reply, skipped: [], model: r.model, effort: r.effort };
+          } catch (e) {
+            throw ['invalid_request', 'route_not_found'].includes(e?.code) ? fail('concerns_unsupported') : e;
+          }
+        }
         if (err?.code !== 'invalid_request' || !body.accountName) throw err;
         const { accountName, ...older } = body;
         return call(user.uid, path, older);
@@ -285,7 +311,7 @@
     return { run, ask, docs };
   }
 
-  self.MeetMemoAssist = { createAssistEngine, moveRetired };
+  self.MeetMemoAssist = { createAssistEngine, moveRetired, concernsQuestion };
 
   // ---- wiring (skipped by tests that load this file with MEETMEMO_SYNC_NO_AUTOSTART) ----
   if (self.MEETMEMO_SYNC_NO_AUTOSTART || !self.chrome?.runtime?.onConnect || !self.MeetMemoSync) return;

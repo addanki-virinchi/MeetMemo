@@ -10,7 +10,7 @@
 //                                 [--model claude-sonnet-5-6] [--dec4]
 //
 // Transcript: one line per caption, "m:ss Speaker: text" or "[hh:mm:ss] Speaker: text", e.g.
-//   3:01 Munirah: We're kind of starting to get disheartened
+//   3:01 Dana: We are getting worried about the new listing
 // --user names the MeetMemo user's speaker label (everyone else is the client).
 // --dec4 checks the December 4 call's expected results at the end (exit code 1 if one fails):
 //   no cards before about 3:01; the "still optimistic" worry is a card by 3:05 and is on top with a

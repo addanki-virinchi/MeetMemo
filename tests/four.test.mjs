@@ -83,7 +83,7 @@ test('FOUR-01: Q, A, Concerns and Close: one press, one request, one line to say
   assert.deepEqual(p.sent[3].previous.at(-1), { action: 'concerns', text: 'concerns line' });
 });
 
-test('FOUR-02: an older server without Concerns says so; the row sits in the panel right above the Ask box', async () => {
+test('FOUR-02: a server that can answer neither Concerns nor questions says so; the row sits in the panel right above the Ask box', async () => {
   const p = await open(() => ({ ok: false, error: { code: 'concerns_unsupported' } }));
   await p.tap(p.buttons[2]);
   assert.match(p.ui.find('error').textContent, /does not have Concerns yet/);
@@ -104,6 +104,45 @@ test('FOUR-02: an older server without Concerns says so; the row sits in the pan
   const at = 'className:"mm-composer mt-auto shrink-0"},ie.default.createElement("div",{"data-meetmemo-quick":"",className:"mm-quick-host"}),';
   assert.equal(read('content.js').split(at).length - 1, 1);
   assert.match(read('ui/widget-theme.css'), /\.mm-quick-host\[data-tray\]/, 'room for attached pictures');
+});
+
+test('FOUR-06: on a server from before the Concerns button, one press still gives a line: it is asked as a question', async () => {
+  const ctx = runClassic(['sync/assist-worker.js'], { MEETMEMO_SYNC_NO_AUTOSTART: true, TextDecoder, Intl });
+  const sent = [];
+  let said = '';
+  const sse = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  const engine = ctx.MeetMemoAssist.createAssistEngine({
+    storage: { get: async () => ({}) },
+    authority: { getUser: async () => ({ uid: 'A', displayName: 'Sam Lee' }), getAuth: async () => ({ idToken: 't', user: { uid: 'A' } }) },
+    sync: { ensureMeeting: async () => ({ meetingId: 'm1', scheme: 2 }), drain: async () => { sent.push('drain'); } },
+    baseUrl: 'http://api.test', segmentDocId: async (id) => id,
+    fetchImpl: async (url, init) => {
+      const body = JSON.parse(init.body);
+      sent.push({ path: new URL(url).pathname, body });
+      if (url.endsWith('/ai/assist')) return Response.json({ error: 'invalid_request' }, { status: 400 });
+      return new Response(sse('meta', { threadId: 't1' }) + sse('delta', { text: said }) + sse('done', { status: 'complete' }), { headers: { 'Content-Type': 'text/event-stream' } });
+    },
+  });
+  const press = () => engine.run({ action: 'concerns', meeting: { sessionId: 's' }, lines: [], userName: 'Sam' });
+  said = 'Their concern: **Paying twice for the same work.**\n\nYou said the last team charged twice. [[cite:3]] I bill once a month.';
+  const r = await press();
+  assert.equal(r.concern, 'Paying twice for the same work');
+  assert.equal(r.text, 'You said the last team charged twice. I bill once a month.', 'no citation, no label');
+  assert.equal(sent.length, 3);
+  assert.equal(sent[1], 'drain', 'the newest lines are saved before it reads the call');
+  assert.equal(sent[2].path, '/v1/meetings/m1/ai/ask');
+  assert.equal(sent[2].body.context, 'meeting', 'with the documents');
+  assert.equal(sent[2].body.threadId, undefined, 'not part of the chat');
+  assert.match(sent[2].body.question, /I am Sam;/);
+  assert.ok(ctx.MeetMemoAssist.concernsQuestion('x'.repeat(200)).length < 2000, 'fits the question limit');
+  const { MeetMemoFormat } = runClassic(['ui/format.js'], { chrome: createBrowser().chromeFor() });
+  const saved = MeetMemoFormat.claudeText([{ kind: 'ask', source: 'meeting', at: 1, question: sent[2].body.question, text: 'Their concern: Cost\nI bill once.', status: 'complete' }]);
+  assert.match(saved, /Concerns\n {3}Claude: Their concern: Cost/, 'the download says Concerns, without the long instruction');
+  assert.doesNotMatch(saved, /You asked|Ask me anything/);
+  said = 'Their concern: none\nIs there anything about this that still bothers you?';
+  assert.deepEqual(JSON.parse(JSON.stringify(await press())), { action: 'concerns', concern: '', text: 'Is there anything about this that still bothers you?', skipped: [], model: 'claude-opus-5-6', effort: 'low' });
+  said = 'I bill once a month.';
+  assert.equal((await press()).text, 'I bill once a month.', 'an answer without the label is still shown');
 });
 
 test('FOUR-03: a saved Sonnet 5.5 or Opus 5.5 moves to 5.6 for the Claude tab and Cards; everything else is kept', async () => {

@@ -34,14 +34,14 @@ test('CARDS-DET-01: every settled turn is reported (statements too); history and
     }
     t = end;
   };
-  d.observe({ sourceId: 'h1', speaker: 'Munirah', text: 'an old line replayed on reconnect', ts: t, history: true });
-  d.observe({ sourceId: 'a', speaker: 'Munirah', text: "We're kind of starting to get disheartened with the listing.", ts: t });
+  d.observe({ sourceId: 'h1', speaker: 'Dana', text: 'an old line replayed on reconnect', ts: t, history: true });
+  d.observe({ sourceId: 'a', speaker: 'Dana', text: "We are getting worried about the new listing.", ts: t });
   advance(800);
   assert.equal(turns.length, 1, 'a statement is a turn');
   assert.equal(turns[0].sourceId, 'a');
-  assert.equal(turns[0].speaker, 'Munirah');
+  assert.equal(turns[0].speaker, 'Dana');
   d.observe({ sourceId: 'b', speaker: 'Radu', text: 'I hear you.', ts: t });
-  d.observe({ sourceId: 'c', speaker: 'Munirah', text: 'So are you still optimistic', ts: t }); // speaker change settles b
+  d.observe({ sourceId: 'c', speaker: 'Dana', text: 'So are you still optimistic', ts: t }); // speaker change settles b
   assert.equal(turns.length, 2);
   paused = true;
   advance(800);
@@ -82,7 +82,7 @@ function backend() {
     }
     if (/\/ai\/cards\/[^/]+\/used$/.test(tail)) return st.no_used ? json(404, { error: 'route_not_found' }) : json(200, { ok: true });
     const open = tail.match(/^\/ai\/cards\/([^/]+)\/open$/);
-    if (open) return json(200, { card: { id: open[1], kind: 'answer', type: 'worry', text: 'Still optimistic?', opened: true, spoken: { say: "Yes, I'm still optimistic.", ask: 'How did the 36 ratings come in?' } } });
+    if (open) return json(200, { card: { id: open[1], kind: 'answer', type: 'worry', text: 'Still optimistic?', opened: true, spoken: { say: "Yes, I'm still optimistic.", ask: 'How did the 24 ratings come in?' } } });
     if (/\/ai\/cards\/[^/]+\/dismiss$/.test(tail)) return json(200, { card: { dismissed: true } });
     if (tail === '/ai/cards/close') return st.close ? json(200, st.close(body)) : json(404, { error: 'not_found' });
     if (tail === '/ai/cards/seen') return json(200, { updated: body.ids.length });
@@ -114,7 +114,7 @@ function meetTab(browser, { code = 'abc-defg-hij', sessionId = 'tab-1' } = {}) {
   });
   return {
     ctx,
-    speak: (id, text, version = 1, deviceName = 'Munirah') => handlers['MeetMemo-message']({ detail: { type: 'speech', messages: [{ messageId: id, text, messageVersion: version, deviceName }] } }),
+    speak: (id, text, version = 1, deviceName = 'Dana') => handlers['MeetMemo-message']({ detail: { type: 'speech', messages: [{ messageId: id, text, messageVersion: version, deviceName }] } }),
     flush: () => interval(),
   };
 }
@@ -135,7 +135,7 @@ async function setup(prefs = { cardsEnabled: true }) {
   await signIn(worker, 'A');
   await new Promise((r) => setTimeout(r, 3100)); // past content.js's start-up replay window
   const tab = meetTab(browser);
-  tab.speak('cap/0', 'Can you hear me now?', 1, 'Munirah');
+  tab.speak('cap/0', 'Can you hear me now?', 1, 'Dana');
   tab.flush();
   await waitFor(() => be.meetings.size === 1);
   const meetingId = [...be.meetings.keys()][0];
@@ -145,19 +145,19 @@ async function setup(prefs = { cardsEnabled: true }) {
 
 test('CARDS-E2E-01: a finished turn runs a pass with segment ids and the account name; cards land in session storage', async () => {
   const s = await setup();
-  s.tab.speak('cap/1', "We're kind of starting to get disheartened with the whole listing.", 1, 'Munirah');
+  s.tab.speak('cap/1', "We are getting worried about the new listing.", 1, 'Dana');
   assert.ok(await waitFor(() => s.be.passes().length >= 1), 'a pass ran');
   const req = s.be.passes()[0];
   assert.equal(req.path, `/v1/meetings/${s.meetingId}/ai/cards/pass`);
   assert.equal(req.body.accountName, 'Radu Pop');
   assert.ok(req.body.lines.length >= 1);
   assert.ok(req.body.lines.every((l) => /^m2_[0-9a-f]{32}$/.test(l.id)), 'caption ids become segment ids');
-  assert.ok(req.body.lines.some((l) => /disheartened/.test(l.text)));
+  assert.ok(req.body.lines.some((l) => /worried/.test(l.text)));
   assert.ok(await waitFor(() => s.state()?.cards?.length === 1));
   assert.equal(s.state().cards[0].text, 'Still optimistic?');
   assert.equal(s.state().running, false);
   // Version 3 retired live auto-answer: the question never reaches the old route.
-  s.tab.speak('cap/2', 'So are you still optimistic about helping us?', 1, 'Munirah');
+  s.tab.speak('cap/2', 'So are you still optimistic about helping us?', 1, 'Dana');
   await waitFor(() => s.be.passes().length >= 2);
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(s.be.st.requests.filter((r) => r.path.endsWith('/ai/live/answer')).length, 0);
@@ -167,29 +167,29 @@ test('CARDS-E2E-02: turns during a running pass coalesce into exactly one more p
   const s = await setup();
   let release;
   s.be.st.passGate = new Promise((r) => { release = r; });
-  s.tab.speak('cap/1', "We're kind of starting to get disheartened with the whole listing.", 1, 'Munirah');
+  s.tab.speak('cap/1', "We are getting worried about the new listing.", 1, 'Dana');
   assert.ok(await waitFor(() => s.be.passes().length === 1));
   s.tab.speak('cap/2', 'I feel like we have done all the optimization.', 1, 'Radu Pop');
-  s.tab.speak('cap/3', 'The requester review campaign has brought in no reviews.', 1, 'Munirah');
+  s.tab.speak('cap/3', 'The review request campaign has brought in no reviews.', 1, 'Dana');
   s.tab.speak('cap/4', 'So I do not know if you are still optimistic.', 1, 'Radu Pop');
   await new Promise((r) => setTimeout(r, 1200));
   assert.equal(s.be.passes().length, 1, 'one pass at a time per meeting');
   s.be.st.passGate = null;
   release();
   assert.ok(await waitFor(() => s.be.passes().length === 2, 6000), 'one more pass with the newest lines');
-  assert.ok(s.be.passes()[1].body.lines.some((l) => /requester review/.test(l.text)));
+  assert.ok(s.be.passes()[1].body.lines.some((l) => /review request/.test(l.text)));
   await new Promise((r) => setTimeout(r, 3500));
   assert.equal(s.be.passes().length, 2, 'not one per queued turn');
 
   await s.browser.local.set({ [`meetmemo_autoanswer:A:${s.meetingId}`]: { on: false, at: Date.now() } });
-  s.tab.speak('cap/5', 'We are really on the low end of orders right now.', 1, 'Munirah');
+  s.tab.speak('cap/5', 'Orders are really slow for us right now.', 1, 'Dana');
   await new Promise((r) => setTimeout(r, 1500));
   assert.equal(s.be.passes().length, 2, 'Claude off for this meeting: no passes');
 });
 
 test('CARDS-E2E-03: the Cards tab port: watch, open (spoken line), dismiss, seen', async () => {
   const s = await setup();
-  s.tab.speak('cap/1', "We're kind of starting to get disheartened with the whole listing.", 1, 'Munirah');
+  s.tab.speak('cap/1', "We are getting worried about the new listing.", 1, 'Dana');
   assert.ok(await waitFor(() => s.state()?.cards?.length === 1));
   const port = s.browser.chromeFor({ url: 'https://meet.google.com/abc-defg-hij', tab: { id: 7 } }).runtime.connect({ name: 'meetmemo-cards' });
   const got = [];
@@ -219,7 +219,7 @@ test('CARDS-E2E-03: the Cards tab port: watch, open (spoken line), dismiss, seen
   port.postMessage({ type: 'prepare', reqId: 6, cardId: 'kw1' });
   await new Promise((r) => setTimeout(r, 100));
   assert.ok(!got.some((m) => m.reqId === 6), 'the old tab-side prepare message is gone');
-  assert.equal(opened.data.spoken.ask, 'How did the 36 ratings come in?');
+  assert.equal(opened.data.spoken.ask, 'How did the 24 ratings come in?');
   assert.ok(await waitFor(() => s.state().cards[0].spoken?.say === "Yes, I'm still optimistic."), 'the stored list keeps the spoken line');
 
   port.postMessage({ type: 'seen', reqId: 2, ids: ['kw1'] });
@@ -235,26 +235,26 @@ test('CARDS-E2E-03: the Cards tab port: watch, open (spoken line), dismiss, seen
 test('CARDS-E2E-04: the worker keeps the pass outcome, reports a failed pass as an error, and never passes on an old warning', async () => {
   const s = await setup();
   s.be.st.pass = () => ({ enabled: true, gateOpen: false, needed: 3, lastPass: { outcome: 'waiting', substance: 0, by: 'local', at: 1 }, cards: [] });
-  s.tab.speak('cap/1', 'Hello, can you hear me okay?', 1, 'Munirah');
+  s.tab.speak('cap/1', 'Hello, can you hear me okay?', 1, 'Dana');
   assert.ok(await waitFor(() => s.state()?.lastPass?.outcome === 'waiting'), 'greetings: waiting');
   assert.equal(s.state().needed, 3);
   assert.equal(s.state().error, null);
 
   s.be.st.pass = () => ({ enabled: true, gateOpen: true, needed: 3, lastPass: { outcome: 'complete', substance: 3, at: 2 }, cards: [] });
-  s.tab.speak('cap/2', 'We want to understand how the rollout to the second warehouse will work.', 1, 'Munirah');
+  s.tab.speak('cap/2', 'We want to understand how the rollout to the second warehouse will work.', 1, 'Dana');
   assert.ok(await waitFor(() => s.state()?.lastPass?.outcome === 'complete'), 'a completed pass with no cards');
   assert.deepEqual(s.state().cards, []);
 
   s.be.st.passFail = 'ai_failed';
-  s.tab.speak('cap/3', 'Our main worry is downtime during the switch over weekend.', 1, 'Munirah');
+  s.tab.speak('cap/3', 'Our main worry is downtime during the switch over weekend.', 1, 'Dana');
   assert.ok(await waitFor(() => s.state()?.error === 'ai_failed'), 'a failed pass is an error');
   assert.equal(s.state().running, false);
   assert.equal(s.state().lastPass.outcome, 'complete', 'the last good outcome is kept');
 
   // A session state saved by the older version, and an older server that still sends a warning.
   const key = `meetmemo_cards:A:${s.meetingId}`;
-  await s.browser.session.set({ [key]: { ...s.state(), warning: 'The documents are prepared for Sarah Lee, but Munirah is on this call.', restored: false } });
-  s.be.st.list = { enabled: true, gateOpen: true, warning: 'The documents are prepared for Sarah Lee, but Munirah is on this call.', cards: [], all: [] };
+  await s.browser.session.set({ [key]: { ...s.state(), warning: 'The documents are prepared for Sarah Lee, but Dana is on this call.', restored: false } });
+  s.be.st.list = { enabled: true, gateOpen: true, warning: 'The documents are prepared for Sarah Lee, but Dana is on this call.', cards: [], all: [] };
   const port = s.browser.chromeFor({ url: 'https://meet.google.com/abc-defg-hij', tab: { id: 7 } }).runtime.connect({ name: 'meetmemo-cards' });
   const got = [];
   port.onMessage.addListener((m) => got.push(m));
@@ -265,7 +265,7 @@ test('CARDS-E2E-04: the worker keeps the pass outcome, reports a failed pass as 
   assert.equal(got.at(-1).error, 'ai_failed');
   assert.equal(got.at(-1).lastPass.outcome, 'complete');
   s.be.st.passFail = null;
-  s.tab.speak('cap/4', 'So what does the timeline for the rollout look like from here?', 1, 'Munirah');
+  s.tab.speak('cap/4', 'So what does the timeline for the rollout look like from here?', 1, 'Dana');
   assert.ok(await waitFor(() => s.state()?.error === null && s.state()?.cards?.length === 0 && s.state()?.lastPass?.outcome === 'complete'));
   assert.ok(!('warning' in s.state()), 'the old warning is dropped from the session state');
 });
@@ -290,18 +290,18 @@ test('CARDS-UI-02: the export lists every card with its text, source lines, rank
   const F = runClassic(['ui/format.js'], { chrome: createBrowser().chromeFor() }).MeetMemoFormat;
   const items = [{ id: 's4', ts: Date.UTC(2026, 11, 4, 15, 1) }];
   const text = F.cardsText([
-    { id: 'k1', kind: 'answer', type: 'worry', text: 'Still optimistic?', mentions: 3, status: 'open', rank: 1, points: 110, sources: ['s4'], createdAt: 1, opened: true, openedAt: 2, spoken: { say: "Yes, I'm still optimistic.", ask: 'How did the 36 ratings come in?' } },
-    { id: 'k2', kind: 'ask', type: 'ask', best: true, text: '36 ratings: how?', question: 'How did the 36 ratings come in?', status: 'open', sources: [], seen: true, seenAt: 3 },
-    { id: 'k3', kind: 'answer', type: 'number', text: '354 impressions', status: 'closed', sources: [], dismissed: true, dismissedAt: 4 },
+    { id: 'k1', kind: 'answer', type: 'worry', text: 'Still optimistic?', mentions: 3, status: 'open', rank: 1, points: 110, sources: ['s4'], createdAt: 1, opened: true, openedAt: 2, spoken: { say: "Yes, I'm still optimistic.", ask: 'How did the 24 ratings come in?' } },
+    { id: 'k2', kind: 'ask', type: 'ask', best: true, text: '24 ratings: how?', question: 'How did the 24 ratings come in?', status: 'open', sources: [], seen: true, seenAt: 3 },
+    { id: 'k3', kind: 'answer', type: 'number', text: '812 impressions', status: 'closed', sources: [], dismissed: true, dismissedAt: 4 },
     { id: 'k4', kind: 'answer', type: 'promise', text: 'Send the audit offer', status: 'open', sources: [] },
   ], items);
   assert.match(text, /Cards \(4\)/);
   assert.match(text, /1\. \[Answer · worry ×3\] Still optimistic\?\n {3}opened \(tap 1\) · status open · last rank 1 \(110 points\)/);
   // The tap itself, with what Claude wrote, is in the "Card taps" part (F22).
-  assert.match(text, /Card taps \(1\): what you opened and what Claude wrote\n\n1\. \[[^\]]+\] Answer · worry card\n {3}Card: Still optimistic\?\n {3}Claude: Yes, I'm still optimistic\.\n {3}Then ask: How did the 36 ratings come in\?/);
+  assert.match(text, /Card taps \(1\): what you opened and what Claude wrote\n\n1\. \[[^\]]+\] Answer · worry card\n {3}Card: Still optimistic\?\n {3}Claude: Yes, I'm still optimistic\.\n {3}Then ask: How did the 24 ratings come in\?/);
   assert.match(text, /Source lines: \S/);
-  assert.match(text, /\[Ask \(best\)\] 36 ratings: how\?\n {3}seen, not opened/);
-  assert.match(text, /\[Answer · number\] 354 impressions\n {3}dismissed · status closed/);
+  assert.match(text, /\[Ask \(best\)\] 24 ratings: how\?\n {3}seen, not opened/);
+  assert.match(text, /\[Answer · number\] 812 impressions\n {3}dismissed · status closed/);
   assert.match(text, /\[Answer · promise\] Send the audit offer\n {3}never seen/);
   assert.equal(F.cardsText([], items), '');
 });
@@ -390,8 +390,8 @@ test('CARDS-UI-03: count while closed; new cards appear in the open list with no
     workerPort = p;
     p.onMessage.addListener((m) => {
       sent.push(m);
-      if (m.type === 'open' && m.cardId === 'k11') p.postMessage({ type: 'result', reqId: m.reqId, ok: true, data: { id: m.cardId, spoken: { say: 'You said 36 ratings. How did they come in?', ask: null, why: 'Organic or a review program changes the diagnosis.', listenFor: 'Organic: the listing converts.' } } });
-      else if (m.type === 'open') p.postMessage({ type: 'result', reqId: m.reqId, ok: true, data: { id: m.cardId, spoken: { say: "Yes, I'm still optimistic.", ask: 'How did the 36 ratings come in?' } } });
+      if (m.type === 'open' && m.cardId === 'k11') p.postMessage({ type: 'result', reqId: m.reqId, ok: true, data: { id: m.cardId, spoken: { say: 'You said 24 ratings. How did they come in?', ask: null, why: 'Organic or a review program changes the diagnosis.', listenFor: 'Organic: the listing converts.' } } });
+      else if (m.type === 'open') p.postMessage({ type: 'result', reqId: m.reqId, ok: true, data: { id: m.cardId, spoken: { say: "Yes, I'm still optimistic.", ask: 'How did the 24 ratings come in?' } } });
       else if (m.reqId) p.postMessage({ type: 'result', reqId: m.reqId, ok: true, data: true });
     });
   });
@@ -410,7 +410,7 @@ test('CARDS-UI-03: count while closed; new cards appear in the open list with no
   await wait();
   assert.ok(workerPort, 'connected to the worker');
   assert.equal(sent[0].type, 'watch');
-  await push([card('k1', 'Still optimistic?'), card('k2', '354 impressions', { type: 'number' })]);
+  await push([card('k1', 'Still optimistic?'), card('k2', '812 impressions', { type: 'number' })]);
   const badge = count.shadowRoot.querySelector('.badge');
   assert.equal(badge.hidden, false);
   assert.equal(badge.textContent, '2', 'tab closed: only a count');
@@ -420,19 +420,19 @@ test('CARDS-UI-03: count while closed; new cards appear in the open list with no
   const rows = () => list.shadowRoot.querySelectorAllByClass('row');
   const keys = () => rows().map((r) => r.querySelector('.key').textContent);
   // Close the Conversation (reused from the Claude tab) is always reserved as the second card.
-  assert.deepEqual(keys(), ['Still optimistic?', 'Close the Conversation', '354 impressions']);
+  assert.deepEqual(keys(), ['Still optimistic?', 'Close the Conversation', '812 impressions']);
   assert.equal(rows()[0].querySelector('.mark').textContent, 'Answer');
   assert.equal(badge.hidden, true, 'no count while the tab is open');
   assert.ok(sent.some((m) => m.type === 'seen' && m.ids.includes('k1') && m.ids.includes('k2')), 'shown cards are marked seen');
 
   // New and changed cards appear at once, in rank order: no "N new" marker to click.
   const byKey = (text) => list.shadowRoot.querySelectorAllByClass('card').find((c) => c.querySelector('.key')?.textContent === text);
-  const k2Node = byKey('354 impressions');
-  await push([card('k3', 'Is it price, or reviews?', { type: 'client_question' }), card('k1', 'Still optimistic?', { mentions: 2 }), card('k2', '354 impressions', { type: 'number' })]);
-  assert.deepEqual(keys(), ['Is it price, or reviews?', 'Close the Conversation', 'Still optimistic?', '354 impressions']);
+  const k2Node = byKey('812 impressions');
+  await push([card('k3', 'Is it price, or reviews?', { type: 'client_question' }), card('k1', 'Still optimistic?', { mentions: 2 }), card('k2', '812 impressions', { type: 'number' })]);
+  assert.deepEqual(keys(), ['Is it price, or reviews?', 'Close the Conversation', 'Still optimistic?', '812 impressions']);
   assert.equal(list.shadowRoot.querySelector('.marker'), null, 'no marker');
   assert.equal(rows()[2].querySelector('.count').textContent, '×2');
-  assert.equal(byKey('354 impressions'), k2Node, 'an unchanged card keeps its element, so the scroll position holds');
+  assert.equal(byKey('812 impressions'), k2Node, 'an unchanged card keeps its element, so the scroll position holds');
   assert.ok(sent.some((m) => m.type === 'seen' && m.ids.includes('k3')), 'the new card is seen');
 
   // Every card shows (the panel scrolls): no "N more" button.
@@ -445,7 +445,7 @@ test('CARDS-UI-03: count while closed; new cards appear in the open list with no
   rows()[0].click();
   await wait();
   const bodyOf = (i) => list.shadowRoot.querySelectorAllByClass('card')[i].querySelector('.body');
-  assert.match(bodyOf(0).textContent, /Yes, I'm still optimistic\.Then ask How did the 36 ratings come in\?/);
+  assert.match(bodyOf(0).textContent, /Yes, I'm still optimistic\.Then ask How did the 24 ratings come in\?/);
   rows()[0].click(); // collapse
   rows()[0].click(); // open again: no second request
   await wait();
@@ -462,7 +462,7 @@ test('CARDS-UI-03: count while closed; new cards appear in the open list with no
   await wait();
   assert.equal(keys()[0], 'Card 2', 'opening another card lets the closed one go');
   const ask = bodyOf(0).textContent;
-  assert.match(ask, /You said 36 ratings\. How did they come in\?/);
+  assert.match(ask, /You said 24 ratings\. How did they come in\?/);
   assert.match(ask, /Why ask Organic or a review program changes the diagnosis\./);
   assert.match(ask, /Listen for Organic: the listing converts\./);
 
@@ -622,7 +622,7 @@ test('CARDS-UI-04: an empty tab says why (waiting, reading, nothing to act on); 
   const text = () => list.shadowRoot.querySelector('.wrap').textContent;
 
   // Greetings and audio checks only (an older session also kept a warning: never shown).
-  await push({ gateOpen: false, lastPass: { outcome: 'waiting', substance: 0, by: 'local' }, warning: 'The documents are prepared for Sarah Lee, but Munirah is on this call.' });
+  await push({ gateOpen: false, lastPass: { outcome: 'waiting', substance: 0, by: 'local' }, warning: 'The documents are prepared for Sarah Lee, but Dana is on this call.' });
   assert.deepEqual(statuses(), ['waiting']);
   assert.match(text(), /Waiting for the conversation to get going\. Cards start as soon as the client raises a question, concern or need; greetings and small talk don't count\./);
   assert.doesNotMatch(text(), /So far|of 3/, 'no count to reach');
@@ -826,12 +826,12 @@ test('CARDS-SORT-EXT-01: after a pass that read new client words the worker sort
   s.be.st.ready = (b) => ({ enabled: true, gateOpen: true, at: ++at, model: b.model, cards: [card('kb', { score: 9, draft: { say: 'Ready words' } }), card('ka', { score: 2, flag: 'covered' })] });
   const calls = (name) => s.be.st.requests.filter((r) => r.path.endsWith(`/ai/cards/${name}`));
 
-  s.tab.speak('cap/1', 'What would the budget look like for the second warehouse?', 1, 'Munirah');
+  s.tab.speak('cap/1', 'What would the budget look like for the second warehouse?', 1, 'Dana');
   assert.ok(await waitFor(() => calls('sort').length === 1), 'a sort follows the pass');
   assert.equal(calls('pass')[0].body.prepare, true, 'Prepare answers is on by default: the pass may start the top answer');
   assert.deepEqual(s.state().cards.map((c) => c.id), ['ka', 'kb'], 'the pass list is shown while the sort runs');
   // A pass while the sort is still running is not held up by it.
-  s.tab.speak('cap/2', 'And how long does the switch over take?', 1, 'Munirah');
+  s.tab.speak('cap/2', 'And how long does the switch over take?', 1, 'Dana');
   assert.ok(await waitFor(() => calls('pass').length === 2), 'passes keep their own lane');
   releaseSort();
   assert.ok(await waitFor(() => calls('ready').length >= 1), 'then the ready answers');
@@ -851,7 +851,7 @@ test('CARDS-SORT-EXT-01: after a pass that read new client words the worker sort
   s.be.st.ready = () => ({ enabled: true, gateOpen: true, at: 6, cards: [card('kz')] });
   s.be.st.pass = () => ({ enabled: true, gateOpen: true, ran: { answer: true }, at: before.viewAt, cards: before.cards });
   const sorts = calls('sort').length;
-  s.tab.speak('cap/3', 'Could we start in March instead?', 1, 'Munirah');
+  s.tab.speak('cap/3', 'Could we start in March instead?', 1, 'Dana');
   assert.ok(await waitFor(() => calls('sort').length > sorts));
   await new Promise((r) => setTimeout(r, 300));
   assert.deepEqual(s.browser.session.data.get(key).cards.map((c) => c.id), ['kb', 'ka'], 'stale view ignored');
@@ -861,13 +861,13 @@ test('CARDS-SORT-EXT-01: after a pass that read new client words the worker sort
   await s.browser.local.set({ meetmemo_prefs: { cardsEnabled: true, cardsPrepare: false } });
   s.be.st.pass = () => ({ enabled: true, gateOpen: true, ran: { answer: true }, at: ++at, cards: [card('kc')] });
   const readies = calls('ready').length;
-  s.tab.speak('cap/4', 'What happens to orders during the switch?', 1, 'Munirah');
+  s.tab.speak('cap/4', 'What happens to orders during the switch?', 1, 'Dana');
   assert.ok(await waitFor(() => s.state().cards[0]?.id === 'kc'));
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(calls('pass').at(-1).body.prepare, undefined, 'opt-out: the pass does not prepare');
   assert.equal(calls('ready').length, readies, 'opt-out: no ready answers');
   const sortsNow = calls('sort').length;
-  s.tab.speak('cap/5', 'Do we keep the same SKUs?', 1, 'Munirah');
+  s.tab.speak('cap/5', 'Do we keep the same SKUs?', 1, 'Dana');
   await new Promise((r) => setTimeout(r, 1600));
   assert.equal(calls('sort').length, sortsNow, 'route_not_found: no sort again for this meeting');
 
@@ -875,7 +875,7 @@ test('CARDS-SORT-EXT-01: after a pass that read new client words the worker sort
   s.be.st.pass = () => ({ enabled: true, gateOpen: true, ran: { unchanged: true }, at: ++at, cards: [card('kc')] });
   const passes = calls('pass').length;
   const requests = s.be.st.requests.length;
-  s.tab.speak('cap/6', 'Okay.', 1, 'Munirah');
+  s.tab.speak('cap/6', 'Okay.', 1, 'Dana');
   assert.ok(await waitFor(() => calls('pass').length > passes));
   await new Promise((r) => setTimeout(r, 300));
   assert.ok(s.be.st.requests.slice(requests).every((r) => !/\/ai\/cards\/(sort|ready)$/.test(r.path)), 'unchanged: no sort, no ready answers');
@@ -1050,14 +1050,14 @@ test('CARDS-OFF-01: Settings turns Cards on and off for every meeting, the meeti
   port.onMessage.addListener((m) => got.push(m));
   const last = () => [...got].reverse().find((m) => m.type === 'state');
   port.postMessage({ type: 'watch', meeting: { sessionId: 'tab-1', platform: 'googlemeet', meetingCode: 'abc-defg-hij' } });
-  s.tab.speak('cap/1', "We're kind of starting to get disheartened with the whole listing.", 1, 'Munirah');
+  s.tab.speak('cap/1', "We are getting worried about the new listing.", 1, 'Dana');
   assert.ok(await waitFor(() => s.be.passes().length === 1), 'on in Settings: a pass runs');
   assert.ok(await waitFor(() => last()?.on === true && last()?.offBy === null));
 
   // Settings off: no more passes, and the tab is told it was Settings (it links there).
   await s.browser.local.set({ meetmemo_prefs: { cardsEnabled: false } });
   assert.ok(await waitFor(() => last()?.on === false && last()?.offBy === 'settings'), 'a Settings change reaches open tabs');
-  s.tab.speak('cap/2', 'We are really on the low end of orders right now.', 1, 'Munirah');
+  s.tab.speak('cap/2', 'Orders are really slow for us right now.', 1, 'Dana');
   await new Promise((r) => setTimeout(r, 1500));
   assert.equal(s.be.passes().length, 1, 'Cards off in Settings: no passes');
 
@@ -1066,7 +1066,7 @@ test('CARDS-OFF-01: Settings turns Cards on and off for every meeting, the meeti
   assert.ok(await waitFor(() => last()?.on === false && last()?.offBy === 'meeting'));
   await s.browser.local.set({ [`meetmemo_autoanswer:A:${s.meetingId}`]: { on: true, at: Date.now() } });
   assert.ok(await waitFor(() => last()?.on === true));
-  s.tab.speak('cap/3', 'The requester review campaign has brought in no reviews.', 1, 'Munirah');
+  s.tab.speak('cap/3', 'The review request campaign has brought in no reviews.', 1, 'Dana');
   assert.ok(await waitFor(() => s.be.passes().length === 2, 8000), 'passes resume');
 
   // The Cards tab: the Settings link, or the meeting switch (claude-dock) while off for one meeting.
@@ -1207,7 +1207,7 @@ test('CLOSE-EXT-01: the worker checks for the closing moment on its own lane wit
   assert.ok(await waitFor(() => s.state()?.close?.alert === true), 'the alert reaches the stored state');
   assert.deepEqual([checks()[0].body.model, checks()[0].body.effort, checks()[0].body.open], ['claude-sonnet-5-6', 'low', undefined]);
   const passes = s.be.passes().length;
-  s.tab.speak('cap/2', 'And what do you need from me to begin?', 1, 'Munirah');
+  s.tab.speak('cap/2', 'And what do you need from me to begin?', 1, 'Dana');
   assert.ok(await waitFor(() => s.be.passes().length > passes));
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(checks().length, 1, 'the next check waits; passes do not');
@@ -1220,6 +1220,39 @@ test('CLOSE-EXT-01: the worker checks for the closing moment on its own lane wit
   const lane = [...old.worker.MeetMemoSync.cards._closers.values()][0];
   assert.equal(lane.off, true);
   assert.equal(old.state().error ?? null, null, 'no error shown');
+});
+
+test('CLOSE-EXT-03: a sort and a closing check that end at the same moment both stay: the alert is never wiped out', async () => {
+  const ctx = runClassic(['sync/cards-worker.js'], { MEETMEMO_SYNC_NO_AUTOSTART: true, ...WEB });
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const session = new Map();
+  const slow = { async get(k) { await wait(4); return session.has(k) ? { [k]: session.get(k) } : {}; }, async set(o) { await wait(4); for (const [k, v] of Object.entries(o)) session.set(k, v); } };
+  const user = { uid: 'A' };
+  let release;
+  const together = new Promise((r) => { release = r; });
+  let waiting = 0;
+  const view = (at, id) => ({ enabled: true, gateOpen: true, at, cards: [{ id, kind: 'answer', type: 'worry', text: 'Cost', status: 'open' }] });
+  const engine = ctx.MeetMemoCards.createCardsEngine({
+    storage: { get: async (k) => (k === 'meetmemo_prefs' ? { [k]: { cardsEnabled: true, cardsPrepare: false } } : {}) },
+    sessionStorage: slow,
+    authority: { getUser: async () => user, getAuth: async () => ({ idToken: 'tok', user }) },
+    sync: { ensureMeeting: async () => ({ meetingId: 'M1', scheme: 2 }) },
+    baseUrl: 'http://api.test', segmentDocId: async (id) => id,
+    fetchImpl: async (url) => {
+      if (url.endsWith('/pass')) return json(200, { ...view(1, 'k1'), ran: { answer: true } });
+      waiting += 1;
+      if (waiting === 2) release();
+      await together;
+      return json(200, url.endsWith('/sort') ? view(2, 'k2') : { close: { alert: true, text: 'Shall we start?', at: 2 }, ran: { source: 'live' } });
+    },
+    log: { warn() {} },
+  });
+  await engine.onTurn({ tab: 'x', meeting: { sessionId: 'x' }, lines: [{ sourceId: 'c', speaker: 'Dana', text: 'When can we start?', ts: 1 }] });
+  await waitFor(() => waiting === 2);
+  await wait(120);
+  const saved = [...session.values()][0];
+  assert.equal(saved.close?.alert, true, 'the alert stays');
+  assert.equal(saved.cards[0].id, 'k2', 'and so does the sorted list');
 });
 
 test('CLOSE-EXT-02: when it is time to close an orange "!" shows on the Cards tab and on the collapsed bar, Close moves to first place, its words are there on the tap, and the "!" goes once opened', async () => {

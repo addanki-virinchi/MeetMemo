@@ -167,13 +167,15 @@
       return ts ? ` [${clockAt(ts)}]` : '';
     });
     const rows = entries.map((e, i) => {
-      const what = e.kind === 'ask'
+      // The Concerns button on an older server is saved as a question (sync/assist-worker.js).
+      const pressed = e.kind === 'ask' && /^Address their main open concern\. /.test(e.question || '');
+      const what = pressed ? ACTION_NAMES.concerns : e.kind === 'ask'
         ? (e.source === 'meeting' ? 'Ask me anything' : e.source === 'transcript' ? 'Ask Meet Memo (transcript page)' : 'Question about this meeting')
         : ACTION_NAMES[e.kind] || e.kind;
       const model = modelLabel(e.model, e.effort);
       const out = [`${i + 1}. [${clockAt(e.at) || 'time unknown'}] ${what}${model ? ` · ${model}` : ''}`];
       if (e.kind === 'ask') {
-        out.push(`   You asked: ${indent(e.question) || '(pictures only)'}${e.images ? ` (with ${plural(e.images, 'picture')})` : ''}`);
+        if (!pressed) out.push(`   You asked: ${indent(e.question) || '(pictures only)'}${e.images ? ` (with ${plural(e.images, 'picture')})` : ''}`);
         if (e.text) {
           out.push(`   Claude: ${indent(cites(e.text, e.citations))}`);
           if (e.status && e.status !== 'complete') out.push(`   Status: ${e.status.replace(/_/g, ' ')}`);

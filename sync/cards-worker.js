@@ -90,29 +90,34 @@
       const k = cardsKey(uid, meetingId);
       return (await sessionStorage.get(k))[k] || null;
     }
-    async function patchState(uid, meetingId, patch) {
-      const k = cardsKey(uid, meetingId);
-      const { warning, ...prev } = (await sessionStorage.get(k))[k] || { uid, meetingId, cards: [], gateOpen: false };
-      const next = { ...prev, ...patch, uid, meetingId, updatedAt: now() };
-      await sessionStorage.set({ [k]: next });
-      return next;
+    // Saves take turns: a pass, a sort and a closing check can end at the same moment, and each one reads
+    // the whole state and writes it back, so one would wipe out the other (a lost "!"). `patch` can be a
+    // function of the stored state; null = nothing to save.
+    let saving = Promise.resolve();
+    function patchState(uid, meetingId, patch) {
+      const save = async () => {
+        const k = cardsKey(uid, meetingId);
+        const { warning, ...prev } = (await sessionStorage.get(k))[k] || { uid, meetingId, cards: [], gateOpen: false };
+        const change = typeof patch === 'function' ? patch(prev) : patch;
+        if (!change) return prev;
+        const next = { ...prev, ...change, uid, meetingId, updatedAt: now() };
+        await sessionStorage.set({ [k]: next });
+        return next;
+      };
+      const mine = saving.then(save);
+      saving = mine.catch(() => {});
+      return mine;
     }
 
     // A reply with the cards in display order. Older than what is stored (a slow sort after a newer
     // pass): ignored. A server without `at` (older): taken as it is.
     async function applyView(uid, meetingId, data, extra = {}) {
-      const st = await getState(uid, meetingId);
-      if (data.at && st?.viewAt && data.at < st.viewAt) {
-        if (Object.keys(extra).length) await patchState(uid, meetingId, extra);
-        return false;
-      }
-      await patchState(uid, meetingId, {
+      await patchState(uid, meetingId, (st) => (data.at && st.viewAt && data.at < st.viewAt ? (Object.keys(extra).length ? extra : null) : {
         cards: data.cards || [], gateOpen: !!data.gateOpen, needed: data.needed || null, lastPass: data.lastPass || null,
         enabled: data.enabled !== false, ...(data.at ? { viewAt: data.at } : {}),
         // Low credit (F34): only a pass says so; other replies leave it as it was.
         ...('creditLeft' in data ? { creditLeft: data.creditLeft, saver: data.saver === true } : {}), ...extra,
-      });
-      return true;
+      }));
     }
 
     // Settings "Cards" (meetmemo_prefs.cardsEnabled): only true turns Cards on (F38).
@@ -278,12 +283,13 @@
     // ---- the closing check (F31): its own lane, newest job wins; a failed check changes nothing ----
     const closePath = (meetingId) => `/v1/meetings/${encodeURIComponent(meetingId)}/ai/cards/close`;
     async function keepClose(uid, meetingId, { close, ...data }) {
-      const st = await getState(uid, meetingId);
-      const patch = {
-        ...(close && (st?.close?.at || 0) <= (close.at || 0) ? { close } : {}),
-        ...('creditLeft' in data ? { creditLeft: data.creditLeft, saver: data.saver === true } : {}), // low credit (F34)
-      };
-      if (Object.keys(patch).length) await patchState(uid, meetingId, patch);
+      await patchState(uid, meetingId, (st) => {
+        const patch = {
+          ...(close && (st.close?.at || 0) <= (close.at || 0) ? { close } : {}),
+          ...('creditLeft' in data ? { creditLeft: data.creditLeft, saver: data.saver === true } : {}), // low credit (F34)
+        };
+        return Object.keys(patch).length ? patch : null;
+      });
     }
     function watchClose(key, job) {
       let c = closers.get(key);
@@ -352,12 +358,13 @@
       if (!st?.restored) {
         st = await patchState(user.uid, mapping.meetingId, { restored: true });
         call(user.uid, `/v1/meetings/${encodeURIComponent(mapping.meetingId)}/ai/cards`).then(async (data) => {
-          const cur = await getState(user.uid, mapping.meetingId);
-          const patch = {};
-          if (!cur?.cards?.length && data.cards?.length) Object.assign(patch, { cards: data.cards, gateOpen: !!data.gateOpen });
-          if (!cur?.lastPass && data.lastPass) Object.assign(patch, { lastPass: data.lastPass, gateOpen: !!(cur?.gateOpen || data.gateOpen), needed: data.needed || null });
-          if (data.enabled === false) patch.enabled = false;
-          if (Object.keys(patch).length) await patchState(user.uid, mapping.meetingId, patch);
+          await patchState(user.uid, mapping.meetingId, (cur) => {
+            const patch = {};
+            if (!cur.cards?.length && data.cards?.length) Object.assign(patch, { cards: data.cards, gateOpen: !!data.gateOpen });
+            if (!cur.lastPass && data.lastPass) Object.assign(patch, { lastPass: data.lastPass, gateOpen: !!(cur.gateOpen || data.gateOpen), needed: data.needed || null });
+            if (data.enabled === false) patch.enabled = false;
+            return Object.keys(patch).length ? patch : null;
+          });
         }).catch((err) => { if (err?.code === 'route_not_found') patchState(user.uid, mapping.meetingId, { error: 'route_not_found' }).catch(() => {}); });
       }
       return {
@@ -386,8 +393,7 @@
         const { model, position: p, ...older } = body;
         data = await call(user.uid, path, older);
       }
-      const st = await getState(user.uid, mapping.meetingId);
-      if (st?.cards) await patchState(user.uid, mapping.meetingId, { cards: st.cards.map((c) => (c.id === cardId ? { ...c, ...data.card, rank: c.rank, points: c.points } : c)) });
+      await patchState(user.uid, mapping.meetingId, (st) => (st.cards?.length ? { cards: st.cards.map((c) => (c.id === cardId ? { ...c, ...data.card, rank: c.rank, points: c.points } : c)) } : null));
       return data.card;
     }
 
@@ -396,8 +402,7 @@
       if (!user) throw fail('signed_out');
       const mapping = await mappingFor(user.uid, tab, meeting);
       if (!mapping?.meetingId) throw fail('no_meeting');
-      const st = await getState(user.uid, mapping.meetingId);
-      if (st?.cards) await patchState(user.uid, mapping.meetingId, { cards: st.cards.filter((c) => c.id !== cardId) });
+      await patchState(user.uid, mapping.meetingId, (st) => (st.cards?.length ? { cards: st.cards.filter((c) => c.id !== cardId) } : null));
       await call(user.uid, `/v1/meetings/${encodeURIComponent(mapping.meetingId)}/ai/cards/${encodeURIComponent(cardId)}/dismiss`, {});
       return true;
     }
@@ -422,8 +427,7 @@
       if (!user || !list.length) return false;
       const mapping = await mappingFor(user.uid, tab, meeting);
       if (!mapping?.meetingId) return false;
-      const st = await getState(user.uid, mapping.meetingId);
-      if (st?.cards) await patchState(user.uid, mapping.meetingId, { cards: st.cards.map((c) => (list.includes(c.id) ? { ...c, seen: true } : c)) });
+      await patchState(user.uid, mapping.meetingId, (st) => (st.cards?.length ? { cards: st.cards.map((c) => (list.includes(c.id) ? { ...c, seen: true } : c)) } : null));
       await call(user.uid, `/v1/meetings/${encodeURIComponent(mapping.meetingId)}/ai/cards/seen`, { ids: list });
       return true;
     }
