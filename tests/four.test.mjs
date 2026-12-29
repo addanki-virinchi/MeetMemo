@@ -67,6 +67,7 @@ test('FOUR-01: Q, A, Concerns and Close: one press, one request, one line to say
   const p = await open((m) => ({ ok: true, data: { text: `${m.action} line`, effort: 'low', ...(m.action === 'concerns' ? { concern: 'Paying twice' } : { why: 'Never asked', covered: ['Budget'] }) } }));
   assert.deepEqual(p.buttons.map((b) => b.textContent), ['Q', 'A', 'Concerns', 'Close']);
   assert.ok(p.buttons.every((b) => b.attrs['aria-label'].length > 10), 'each says what it does');
+  assert.match(read('sync/assist-dock.js'), /QUICK_CSS = `[\s\S]*?button \{[^}]*height: 29px;/, 'one slim line: the room goes to the answers');
   await p.tap(p.buttons[0]);
   assert.equal(p.text(), 'next line');
   assert.equal(p.ui.find('note').hidden, true, 'Q shows only the question, no Why or Covered');
