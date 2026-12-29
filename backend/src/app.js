@@ -5,7 +5,7 @@ import rateLimit from 'express-rate-limit';
 import { config } from './config.js';
 import { requireAuth } from './middleware/auth.js';
 import { cacheStats } from './ai/cacheStats.js';
-import { checkFirestore } from './firebase.js';
+import { checkFirestore, db } from './firebase.js';
 import { errorHandler, notFound } from './middleware/error.js';
 import authRouter from './routes/auth.js';
 import usersRouter from './routes/users.js';
