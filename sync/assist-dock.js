@@ -804,9 +804,10 @@
   const QUICK_CSS = `
     :host { all: initial; display: block; container-type: inline-size; font: 14px/1 var(--mm-font, 'Google Sans', 'Segoe UI', Roboto, system-ui, sans-serif); }
     ${COLOURS}
-    .row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-    button { position: relative; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
-      height: 58px; margin: 0; padding: 0; border: 1px solid var(--l); border-radius: 12px; background: var(--b); color: #fff;
+    /* One line each, icon beside the word: the room goes to the answers. Concerns is the longest word. */
+    .row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1fr); gap: 8px; }
+    button { position: relative; box-sizing: border-box; display: flex; align-items: center; justify-content: center; gap: 5px;
+      height: 29px; margin: 0; padding: 0; border: 1px solid var(--l); border-radius: 9px; background: var(--b); color: #fff;
       font: inherit; font-weight: 600; cursor: pointer; touch-action: manipulation; transition: transform .12s, background .18s, opacity .18s; }
     button:hover:not(:disabled) { background: var(--l); }
     button:active:not(:disabled) { transform: scale(.94); }
@@ -814,17 +815,17 @@
     button:disabled { cursor: default; opacity: .5; }
     button[aria-pressed="true"] { border-color: var(--c); background: var(--c); color: #17181b; opacity: 1; }
     button[aria-pressed="true"]:hover:not(:disabled) { background: var(--c); }
-    svg { display: block; width: 18px; height: 18px; color: var(--c); }
+    svg { display: block; width: 15px; height: 15px; color: var(--c); }
     [aria-pressed="true"] svg { color: #17181b; }
     /* Time to close (F31): the Cards model's sign, on the corner, takes no room. */
     .bang { position: absolute; top: -7px; right: -5px; width: 18px; height: 18px; border-radius: 50%; background: #ff6b35; color: #fff;
       font-weight: 800; font-size: 13px; line-height: 18px; text-align: center; box-shadow: 0 0 0 2px var(--mm-bg, #212226); }
     .bang::before { content: '!'; }
     .bang[hidden] { display: none; }
-    .spin { display: block; box-sizing: border-box; width: 18px; height: 18px; border: 2.5px solid rgba(23,24,27,.25); border-top-color: #17181b;
+    .spin { display: block; box-sizing: border-box; width: 15px; height: 15px; border: 2px solid rgba(23,24,27,.25); border-top-color: #17181b;
       border-radius: 50%; animation: spin .8s linear infinite; }
     @keyframes spin { to { transform: rotate(360deg); } }
-    @container (max-width: 310px) { .row { gap: 6px; } button { font-size: 13px; } }
+    @container (max-width: 310px) { .row { gap: 6px; } button { gap: 3px; font-size: 13px; } svg, .spin { width: 13px; height: 13px; } }
     @media (prefers-reduced-motion: reduce) { button { transition: none; } .spin { animation-duration: 2.4s; } }
   `;
   const quickMounts = new Set(); // { host, update }
