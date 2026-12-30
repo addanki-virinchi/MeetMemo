@@ -147,6 +147,12 @@ function renderMeta(meeting, items, complete) {
   const meta = $('meta');
   meta.replaceChildren();
   for (const p of parts) meta.append(el('span', '', p));
+  if (meeting.aiUsage) {
+    const cost = el('span', 'cost', `API cost ${F.usageLabel(meeting.aiUsage)}`);
+    const { rows, tokens } = F.usageDetail(meeting.aiUsage);
+    cost.title = [...rows.map((r) => r.join(': ')), tokens].join('\n');
+    meta.append(cost);
+  }
   meta.append(el('span', 'private', 'Private: visible only to your account'));
 }
 
@@ -246,14 +252,12 @@ $('copy').addEventListener('click', async () => {
 $('download')?.addEventListener('click', async () => {
   if (!shown?.complete || !currentUser) return;
   const user = currentUser;
-  const kind = await F.chooseExport(F.meetingHeading(shown.meeting).title);
-  if (!kind || !shown?.complete || currentUser !== user) return;
   const { meeting, items } = shown;
   const note = viewLang ? 'Translated to ' + F.languageName(viewLang) + ' on this device from the saved transcript.' : '';
   $('download').disabled = true;
   try {
-    const part = await F.exportParts(api, { ...meeting, id: meetingId }, items, user.uid, kind, { texts: currentTexts(), note });
-    if (currentUser === user && shown) F.downloadParts(F.meetingHeading(meeting).title, F.toDate(meeting.createdAt), [part], kind);
+    const part = await F.exportParts(api, { ...meeting, id: meetingId }, items, user.uid, { texts: currentTexts(), note });
+    if (currentUser === user && shown) F.downloadParts(F.meetingHeading(meeting).title, F.toDate(meeting.createdAt), [part]);
   } catch (e) {
     if (currentUser === user && e.code !== 'account_changed') setError(explain(e));
   } finally { $('download').disabled = false; }

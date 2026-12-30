@@ -16,6 +16,10 @@ import { priceFor, costOf, usageOf } from './models.js';
 //   days      { 'YYYY-MM-DD' (UTC): total shape }   the latest KEEP_DAYS
 //   meetings  { meetingId: total shape + at }       the latest KEEP_MEETINGS
 //
+// Each meeting also keeps its own count for as long as it exists, with tokens, for the Meetings and
+// transcript pages: meetings/{id}/aiUsage/total (deleted with the meeting). A separate document, so
+// counting never locks the meeting document that caption saves update.
+//
 // The guard: at `warnAt` or less left, the background Cards work runs on SAVER_MODEL. What the user
 // clicks in the Claude tab always keeps the model they picked.
 export const FEATURES = ['cards', 'questions', 'pictures', 'buttons', 'screen', 'recap', 'documents', 'live'];
@@ -75,6 +79,15 @@ export function applyEntries(doc, entries) {
 const leftOf = (d) => (d.credit ? round(d.credit.amount - d.since.usd) : null);
 const isLow = (d) => !!d.credit && leftOf(d) <= d.credit.warnAt;
 
+const noTokens = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+export function addUsage(doc, entries) {
+  return entries.reduce((d, e) => ({
+    ...add(d, e),
+    tokens: Object.fromEntries(Object.entries(d.tokens || noTokens()).map(([k, n]) => [k, n + (e.tokens?.[k] || 0)])),
+    at: e.at,
+  }), doc || { ...blank(), tokens: noTokens() });
+}
+
 // SDK usage -> the entries of one reply. `pictureTokens` are part of the uncached input.
 export function entriesOf({ feature, model, usage, pictureTokens = 0, calls = 1 }) {
   const u = usageOf(usage);
@@ -82,8 +95,9 @@ export function entriesOf({ feature, model, usage, pictureTokens = 0, calls = 1 
   if (total === null) return [];
   const pics = Math.min(pictureTokens, u.input);
   const pictures = (pics * priceFor(model, u.input + u.cacheWrite + u.cacheRead).input) / 1e6;
+  const tokens = { input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite };
   return [
-    { feature, usd: Math.max(0, total - pictures), calls },
+    { feature, usd: Math.max(0, total - pictures), calls, tokens }, // the reply's tokens, counted once
     ...(pics ? [{ feature: 'pictures', usd: pictures, calls }] : []),
   ];
 }
@@ -97,6 +111,14 @@ export function createSpend({ db, now = () => Date.now(), logger = null, cacheMs
     return u;
   };
 
+  const usageRef = (meetingId) => db.collection('meetings').doc(meetingId).collection('aiUsage').doc('total');
+  // The entries' meetings that still exist and are the user's: a deleted meeting gets nothing back.
+  async function ownMeetings(uid, entries) {
+    const ids = [...new Set(entries.map((e) => e.meetingId).filter(Boolean))];
+    const snaps = await Promise.all(ids.map((id) => db.collection('meetings').doc(id).get()));
+    return ids.filter((_, i) => snaps[i].exists && snaps[i].data().ownerId === uid);
+  }
+
   // Writes go one after another per user and take everything that is waiting, so several replies
   // arriving together cost one write. A failed write keeps its entries for the next one.
   function write(uid) {
@@ -106,10 +128,14 @@ export function createSpend({ db, now = () => Date.now(), logger = null, cacheMs
       while (u.pending.length) {
         const batch = u.pending;
         const n = batch.length;
+        const mine = batch.slice(0, n);
+        const meetingIds = await ownMeetings(uid, mine);
         const doc = await db.runTransaction(async (tx) => {
           const snap = await tx.get(refOf(uid));
-          const next = applyEntries(snap.exists ? snap.data() : {}, batch.slice(0, n));
+          const usages = await Promise.all(meetingIds.map((id) => tx.get(usageRef(id))));
+          const next = applyEntries(snap.exists ? snap.data() : {}, mine);
           tx.set(refOf(uid), next);
+          usages.forEach((s, i) => tx.set(usageRef(meetingIds[i]), addUsage(s.exists ? s.data() : null, mine.filter((e) => e.meetingId === meetingIds[i]))));
           return next;
         });
         u.pending = u.pending.slice(n);

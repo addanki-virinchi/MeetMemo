@@ -1,10 +1,10 @@
-// EXPORT-01 (saved transcripts as .txt, ui/format.js + history.js) and PANEL-PAUSE-01 (the
+// EXPORT-01 (the meeting ZIP, ui/format.js + history.js), COST-UI-01 (per-meeting cost, F39) and PANEL-PAUSE-01 (the
 // panel's pause button shows its state).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createBrowser, runClassic, runModulePage, loadApiClient, settle, json, read } from './harness.mjs';
 
-const loadFormat = (browser = createBrowser()) => runClassic(['ui/format.js'], { chrome: browser.chromeFor() }).MeetMemoFormat;
+const loadFormat = (browser = createBrowser()) => runClassic(['ui/format.js'], { chrome: browser.chromeFor(), Blob }).MeetMemoFormat;
 
 // ---------------------------------------------------------------- tiny DOM for history.js
 
@@ -47,6 +47,7 @@ function historyBackend(meetings, segments) {
     st.requests.push(u.pathname + u.search);
     if (opts.headers.Authorization !== 'Bearer tok-A') return json(404, { error: 'not_found' });
     if (u.pathname === '/v1/context-docs') return json(200, { items: [] });
+    if (u.pathname.endsWith('/ai/claude-log')) return json(200, { entries: [{ kind: 'ask', question: 'How?', text: `Claude reply ${u.pathname.split('/')[3]}` }] });
     if (u.pathname === '/v1/meetings') {
       const start = Number(u.searchParams.get('after') || 0);
       return json(200, { items: meetings.slice(start, start + 2), next: start + 2 < meetings.length ? String(start + 2) : null });
@@ -74,9 +75,8 @@ async function openHistory(backend) {
     async getAuth() { const s = browser.local.data.get('meetmemo_session'); return s ? { idToken: `tok-${s.uid}`, user: S.toUser(s) } : null; },
   };
   const F = loadFormat(browser);
-  F.chooseExport = async () => 'Transcript';
   const downloads = [];
-  F.downloadText = (name, text) => downloads.push({ name, text }); // the real one needs a browser
+  F.downloadBlob = (name, blob) => downloads.push({ name, blob }); // the real one needs a browser
   const { els, document } = fakeDom(HISTORY_IDS);
   const createApiClient = loadApiClient();
   const ctx = runModulePage('history.js', { chrome: chromeApi, MeetMemoFormat: F, document, confirm: () => true }, {
@@ -93,6 +93,20 @@ async function openHistory(backend) {
 
 const meeting = (id, title, platform = 'zoom') => ({ id, title, platform, meetingCode: id, createdAt: { _seconds: 1_790_000_000 } });
 const seg = (i, speaker = 'Ada') => ({ id: `s${i}`, ts: 1_790_000_000_000 + i * 1000, text: `line ${i}`, speaker });
+
+// The files inside a downloaded ZIP: { name: text }.
+async function unzip(blob) {
+  const zip = Buffer.from(await blob.arrayBuffer());
+  const files = {};
+  for (let pos = 0; zip.readUInt32LE(pos) === 0x04034b50;) {
+    const length = zip.readUInt32LE(pos + 18), n = zip.readUInt16LE(pos + 26);
+    const name = zip.toString('utf8', pos + 30, pos + 30 + n);
+    files[name] = zip.toString('utf8', pos + 30 + n, pos + 30 + n + length);
+    pos += 30 + n + length;
+  }
+  return files;
+}
+const DL = 'Download the transcript and Claude answers (ZIP)';
 
 // Finds the card button with the given title.
 function cardButton(els, title) {
@@ -123,19 +137,24 @@ test('EXPORT-01: a transcript exports as readable plain text with a header and o
 
 // ---------------------------------------------------------------- Meetings page
 
-test('EXPORT-01: each meeting card downloads its whole transcript as .txt', async () => {
+test('EXPORT-01: each meeting downloads one ZIP with its whole transcript and its Claude answers', async () => {
   const backend = historyBackend([meeting('m1', 'Standup')], { m1: Array.from({ length: 1201 }, (_, i) => seg(i)) });
   const h = await openHistory(backend);
-  const [btn] = cardButton(h.els, 'Download meeting files');
+  const [btn] = cardButton(h.els, DL);
   assert.ok(btn, 'card has a download button');
   await btn.listeners.click();
   await settle(40);
   assert.equal(h.downloads.length, 1);
-  assert.equal(h.downloads[0].name, `MeetMemo Standup ${new Date(1_790_000_000_000).toISOString().slice(0, 10)} Transcript.txt`);
-  const body = h.downloads[0].text.split('\n').filter((l) => /^\[/.test(l));
-  assert.equal(body.length, 1201, 'every page of segments is included');
-  assert.match(h.downloads[0].text, /^Standup\n/);
-  assert.match(h.downloads[0].text, /Exported from MeetMemo\n$/);
+  assert.equal(h.downloads[0].name, `MeetMemo Standup ${new Date(1_790_000_000_000).toISOString().slice(0, 10)}.zip`);
+  const files = await unzip(h.downloads[0].blob);
+  assert.deepEqual(Object.keys(files), ['Transcript.txt', 'Claude.txt'], 'no Cards or Learning log');
+  const transcript = files['Transcript.txt'];
+  assert.equal(transcript.split('\n').filter((l) => /^\[/.test(l)).length, 1201, 'every page of segments is included');
+  assert.match(transcript, /^Standup\n/);
+  assert.match(transcript, /Exported from MeetMemo\n$/);
+  assert.doesNotMatch(transcript, /Claude reply/);
+  assert.match(files['Claude.txt'], /How\?[\s\S]*Claude reply m1/);
+  assert.doesNotMatch(files['Claude.txt'], /line 1\b/);
   assert.equal(btn.disabled, false);
 });
 
@@ -169,12 +188,15 @@ test('EXPORT-01: Export all includes every meeting in the account, not only the 
   const segments = Object.fromEntries(meetings.map((m, k) => [m.id, [seg(k * 10), seg(k * 10 + 1, 'Bo')]]));
   const backend = historyBackend(meetings, segments);
   const h = await openHistory(backend);
-  assert.equal(cardButton(h.els, 'Download meeting files').length, 2, 'only the first page is loaded on screen');
+  assert.equal(cardButton(h.els, DL).length, 2, 'only the first page is loaded on screen');
   await h.els['export-all'].listeners.click();
   await settle(120);
   assert.equal(h.downloads.length, 1);
-  const { name, text } = h.downloads[0];
-  assert.match(name, /^MeetMemo 5 meetings \d{4}-\d{2}-\d{2} Transcript\.txt$/);
+  const { name, blob } = h.downloads[0];
+  assert.match(name, /^MeetMemo 5 meetings \d{4}-\d{2}-\d{2}\.zip$/);
+  const files = await unzip(blob);
+  assert.equal(files['Claude.txt'].match(/Claude reply/g).length, 5);
+  const text = files['Transcript.txt'];
   const titles = ['One', 'Two', 'Three', 'Four', 'Five'];
   const at = titles.map((t) => text.indexOf(`${t}\n`));
   assert.ok(at.every((i) => i >= 0), 'every meeting is in the file');
@@ -193,8 +215,9 @@ test('EXPORT-01: Export all names a meeting it could not load instead of droppin
   await h.els['export-all'].listeners.click();
   await settle(120);
   assert.equal(h.downloads.length, 1);
-  assert.match(h.downloads[0].text, /^One\n/);
-  assert.doesNotMatch(h.downloads[0].text, /Two\n/);
+  const text = (await unzip(h.downloads[0].blob))['Transcript.txt'];
+  assert.match(text, /^One\n/);
+  assert.doesNotMatch(text, /Two\n/);
   assert.equal(h.els['export-status'].className, 'notice warn');
   assert.match(h.els['export-status'].textContent, /Exported 1 meeting\..*couldn't load "Two"/);
 });
@@ -219,46 +242,25 @@ test('PANEL-PAUSE-01: paused shows a resume (play) icon; transcribing shows the 
   once('defaultMessage:"Transcript is paused; click again to resume"');
 });
 
-test('Separate TXT files and bulk ZIP contain only their own sections', async () => {
-  const F = runClassic(['ui/format.js'], { Blob }).MeetMemoFormat;
-  const m = meeting('m1', 'Café');
-  const api = {
-    listCards: async () => ({ all: [{ id: 'a', text: 'Price?', kind: 'answer', opened: true,
-      spoken: { say: 'Card reply' } }, { id: 'b', text: 'Untapped', kind: 'ask' }] }),
-    getClaudeLog: async () => ({ entries: [{ kind: 'ask', question: 'How?', text: 'Claude reply' }] }),
-    getCardsLog: async () => ({ entries: [
-      { event: 'sort', at: 1, model: 'claude-haiku-5-5', madeBy: { model: 'claude-haiku-5-5', effort: 'medium' }, ms: 900, top: { text: 'Price?' }, cards: [
-        { kind: 'answer', text: 'Price?', score: 9, from: 2, to: 1 }, { kind: 'ask', text: 'Untapped', score: 3, flag: 'covered', from: 1, to: 2 }] },
-      { event: 'open', at: 2, kind: 'answer', text: 'Price?', position: 1, source: 'ready', ms: 40 },
-      { event: 'copy', at: 3, kind: 'answer', text: 'Price?' }] }),
-  };
-  const p = await F.exportParts(api, m, [seg(1)], 'A', 'All', { texts: ['Transcript only'] });
-  assert.match(p.Transcript, /Transcript only/);
-  assert.doesNotMatch(p.Transcript, /Card reply|Claude reply/);
-  assert.match(p.Cards, /Price\?[\s\S]*Card reply[\s\S]*Suggestions without saved answers[\s\S]*Untapped/);
-  assert.doesNotMatch(p.Cards, /Claude reply|Transcript only/);
-  assert.match(p.Claude, /How\?[\s\S]*Claude reply/);
-  assert.doesNotMatch(p.Claude, /Card reply|Transcript only/);
-  // LEARN-01: the Learning Log file (F27): sorts with scores, flags and moves, then what was used.
-  assert.match(p['Learning log'], /Learning log \(3 entries\)/);
-  assert.match(p['Learning log'], /Sorted 2 cards · Haiku 5\.5[\s\S]*Cards made on Haiku 5\.5, medium effort[\s\S]*Top card: Price\?[\s\S]*2 → 1\. \[Answer · score 9\] Price\?[\s\S]*1 → 2\. \[Ask · score 3 · already covered\] Untapped/);
-  assert.match(p['Learning log'], /Opened \[Answer\] · shown at 1 · ready answer, 40 ms Price\?[\s\S]*Copied \[Answer\] Price\?/);
-  assert.doesNotMatch(p['Learning log'], /Card reply|Claude reply|Transcript only/);
-  const older = await F.exportParts({ getCardsLog: async () => { throw Object.assign(Error('x'), { code: 'route_not_found' }); } }, m, [], 'A', 'Learning log');
-  assert.match(older['Learning log'], /No card sorting or card use was logged/);
-  const archive = Buffer.from(await F.zipSections(p).arrayBuffer());
-  let pos = 0;
-  for (const name of ['Transcript', 'Cards', 'Claude', 'Learning log']) {
-    assert.equal(archive.readUInt32LE(pos), 0x04034b50);
-    const length = archive.readUInt32LE(pos + 18), n = archive.readUInt16LE(pos + 26);
-    pos += 30;
-    assert.equal(archive.toString('utf8', pos, pos + n), name + '.txt');
-    pos += n;
-    assert.equal(archive.toString('utf8', pos, pos + length), p[name]);
-    pos += length;
-  }
-  assert.equal(archive.readUInt32LE(pos), 0x02014b50);
-  assert.equal(archive.readUInt32LE(archive.length - 22), 0x06054b50);
-  assert.equal(archive.readUInt16LE(archive.length - 12), 4);
-  await assert.rejects(F.exportParts({ listCards: async () => { throw Error('unavailable'); } }, m, [], 'A', 'Cards'), /unavailable/);
+test('EXPORT-01: a server without a Claude history still gives the transcript; other failures fail the download', async () => {
+  const F = loadFormat();
+  const fails = (code) => ({ getClaudeLog: async () => { throw Object.assign(Error(code), { code }); } });
+  const older = await F.exportParts(fails('route_not_found'), meeting('m1', 'Café'), [seg(1)], 'A', { texts: ['Translated line'] });
+  assert.match(older.Transcript, /Translated line/);
+  assert.match(older.Claude, /No Claude interactions were saved/);
+  await assert.rejects(F.exportParts(fails('internal_error'), meeting('m1', 'Café'), [], 'A'), /internal_error/);
+});
+
+test('COST-UI-01: a meeting with a count shows its cost and tokens, with the breakdown under the row', async () => {
+  const counted = { ...meeting('m1', 'Standup'), aiUsage: { usd: 0.4231, tokens: { input: 200_000, output: 10_000, cacheRead: 1_000_000, cacheWrite: 40_000 }, by: { buttons: { usd: 0.4, calls: 3 }, cards: { usd: 0.02, calls: 9 }, live: { usd: 0.0031, calls: 1 } } } };
+  const h = await openHistory(historyBackend([counted, meeting('m2', 'Older')], {}));
+  const buttons = cardButton(h.els, 'API cost and tokens for this meeting');
+  assert.equal(buttons.length, 1, 'no button on a meeting with nothing counted');
+  assert.equal(buttons[0].textContent, '$0.42 · 1.3M tokens');
+  const row = h.els.groups.children[0].children[1].children[0];
+  const panel = row.children.at(-1);
+  assert.equal(panel.hidden, true);
+  buttons[0].listeners.click();
+  assert.equal(panel.hidden, false);
+  assert.match(panel.textContent, /Buttons\$0\.40Cards and closing check\$0\.02Total\$0\.421,250,000 tokens: 200,000 input, 10,000 output/);
 });

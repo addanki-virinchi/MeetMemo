@@ -107,52 +107,12 @@
     return `${head.join('\n')}\n\n${body}\n`;
   }
 
-  // Version 3 Cards saved with the meeting (GET /ai/cards → all), as a section after the
-  // transcript: each card's text, kind, source lines, rank, timestamps, and whether it was opened,
-  // dismissed or never seen. `items` (the transcript) gives the source lines their times.
-  const CARD_TYPES = { client_question: 'client question', worry: 'worry', number: 'number', unanswered: 'unanswered question', promise: 'promise', ask: 'question to ask' };
   const MODEL_NAMES = { 'claude-haiku-5-5': 'Haiku 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-sonnet-5-6': 'Sonnet 5.6', 'claude-opus-5-5': 'Opus 5.5', 'claude-opus-5-6': 'Opus 5.6' };
   const modelLabel = (model, effort) => [MODEL_NAMES[model] || model, effort ? `${effort} effort` : null].filter(Boolean).join(', ');
   const clockAt = (ms) => (ms ? new Date(ms).toLocaleTimeString() : '');
   // Multi-line model text stays inside its numbered entry.
   const indent = (t) => String(t || '').trim().replace(/\r?\n/g, '\n      ');
   const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-
-  function cardsText(cards, items = []) {
-    if (!Array.isArray(cards) || !cards.length) return '';
-    const at = clockAt;
-    const tsOf = new Map(items.map((s) => [s.id, s.ts]));
-    const kindOf = (c) => (c.kind === 'ask' ? `Ask${c.best ? ' (best)' : ''}` : `Answer · ${CARD_TYPES[c.type] || c.type}`);
-    // Tapped cards, in the order they were tapped: the card (what the client raised, or the question
-    // to ask) and what Claude wrote to say (F22).
-    const taps = cards.filter((c) => c.spoken?.say).sort((a, b) => (a.openedAt || a.spoken.at || 0) - (b.openedAt || b.spoken.at || 0));
-    const tapNo = new Map(taps.map((c, i) => [c.id, i + 1]));
-    const rows = cards.map((c, i) => {
-      const state = c.opened ? `opened${tapNo.has(c.id) ? ` (tap ${tapNo.get(c.id)})` : ''}` : c.dismissed ? 'dismissed' : c.seen ? 'seen, not opened' : 'never seen';
-      const head = `${i + 1}. [${kindOf(c)}${(c.mentions || 1) >= 2 ? ` ×${c.mentions}` : ''}] ${c.text}`;
-      const detail = [
-        `   ${state} · status ${c.status}${c.rank ? ` · last rank ${c.rank} (${c.points} points)` : ''}`,
-        c.question && c.question !== c.text ? `   Question: ${c.question}` : null,
-        c.sources?.length ? `   Source lines: ${c.sources.map((id) => at(tsOf.get(id)) || id).join(', ')}` : null,
-        `   Created ${at(c.createdAt)}${c.closedAt ? ` · closed ${at(c.closedAt)}` : ''}${c.reopenedAt ? ` · reopened ${at(c.reopenedAt)}` : ''}${c.openedAt ? ` · opened ${at(c.openedAt)}` : ''}${c.dismissedAt ? ` · dismissed ${at(c.dismissedAt)}` : ''}${c.seenAt ? ` · seen ${at(c.seenAt)}` : ''}`,
-      ].filter(Boolean);
-      return [head, ...detail].join('\n');
-    });
-    const tapRows = taps.map((c, i) => {
-      const model = modelLabel(c.spoken.model, c.spoken.effort);
-      return [
-        `${i + 1}. [${at(c.openedAt || c.spoken.at) || 'time unknown'}] ${kindOf(c)} card${model ? ` · ${model}` : ''}`,
-        `   Card: ${c.text}`,
-        c.question && c.question !== c.text ? `   Question: ${c.question}` : null,
-        `   Claude: ${indent(c.spoken.say)}`,
-        c.spoken.ask ? `   Then ask: ${c.spoken.ask}` : null,
-        c.spoken.why ? `   Why ask: ${indent(c.spoken.why)}` : null,
-        c.spoken.listenFor ? `   Listen for: ${indent(c.spoken.listenFor)}` : null,
-      ].filter(Boolean).join('\n');
-    });
-    const tapPart = taps.length ? `\nCard taps (${taps.length}): what you opened and what Claude wrote\n\n${tapRows.join('\n\n')}\n` : '';
-    return `\nCards (${cards.length})\n\n${rows.join('\n')}\n${tapPart}`;
-  }
 
   // The meeting's Claude interaction history (GET /ai/claude-log → entries, oldest first), as a
   // section after the transcript: every Q / A / Concerns / Close
@@ -192,36 +152,6 @@
     return `\nClaude (${plural(entries.length, 'interaction')})\n\n${rows.join('\n\n')}\n`;
   }
 
-  // The Cards Learning Log (GET /ai/cards/log → entries, oldest first, F27): every sort with each
-  // card's score (0-10), flag and move, and every tap, copy and dismiss with where the card was shown,
-  // so what was ranked first can be compared with what was used.
-  const FLAG_NAMES = { duplicate: 'duplicate', covered: 'already covered', stale: 'no longer relevant' };
-  const SOURCE_NAMES = { ready: 'ready answer', waited: 'answer that was being prepared', live: 'written on tap', saved: 'already written', question: 'the question itself' };
-  function learningText(entries) {
-    if (!Array.isArray(entries) || !entries.length) return '';
-    const secs = (ms) => (ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`);
-    const cardKind = (e) => (e.kind === 'ask' ? 'Ask' : e.kind === 'close' ? 'Close' : 'Answer');
-    const rows = entries.map((e, i) => {
-      const when = clockAt(e.at) || 'time unknown';
-      if (e.event === 'sort') {
-        const cards = (e.cards || []).map((c) => {
-          const move = c.from ? (c.from === c.to ? `stays ${c.to}` : `${c.from} → ${c.to}`) : `new → ${c.to}`;
-          const flag = FLAG_NAMES[c.flag] ? ` · ${FLAG_NAMES[c.flag]}` : '';
-          return `   ${move}. [${cardKind(c)} · score ${c.score ?? '–'}${flag}] ${c.text}`;
-        });
-        return [`${i + 1}. [${when}] Sorted ${plural((e.cards || []).length, 'card')}${e.model ? ` · ${MODEL_NAMES[e.model] || e.model}` : ''}${e.ms ? ` · ${secs(e.ms)}` : ''}`,
-          e.madeBy?.model ? `   Cards made on ${modelLabel(e.madeBy.model, e.madeBy.effort)}` : null,
-          e.top ? `   Top card: ${e.top.text}` : null, ...cards].filter(Boolean).join('\n');
-      }
-      if (e.event === 'close-alert') return `${i + 1}. [${when}] ${e.alert ? 'Time to close: alert shown' : 'Alert removed'}${e.sure != null ? ` · sure ${e.sure}/10` : ''}${e.text ? `\n   Why: ${e.text}` : ''}`;
-      const what = e.event === 'open' ? 'Opened' : e.event === 'copy' ? 'Copied' : e.event === 'dismiss' ? 'Dismissed' : e.event;
-      const where = e.position ? ` · shown at ${e.position}` : '';
-      const how = e.event === 'open' && SOURCE_NAMES[e.source] ? ` · ${SOURCE_NAMES[e.source]}${e.ms != null ? `, ${secs(e.ms)}` : ''}` : '';
-      return `${i + 1}. [${when}] ${what} [${cardKind(e)}]${where}${how} ${e.text || ''}`.trimEnd();
-    });
-    return `\nLearning log (${plural(entries.length, 'entry').replace(/entrys$/, 'entries')})\n\n${rows.join('\n\n')}\n`;
-  }
-
   // Several meetings' texts in one file, separated by a rule; footer once at the end.
   const exportFile = (parts) => `${parts.join(`\n${'='.repeat(60)}\n\n`)}\nExported from MeetMemo\n`;
 
@@ -231,55 +161,40 @@
     return `MeetMemo ${label} ${stamp}${suffix ? ` ${suffix}` : ''}.txt`.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '-').slice(0, 180);
   }
 
-  const sections = ['Transcript', 'Cards', 'Claude', 'Learning log'];
+  // A download is one ZIP with these two files. The transcript is never mixed into the Claude file.
+  const sections = ['Transcript', 'Claude'];
 
-  function chooseExport(label) {
-    return new Promise(resolve => {
-      const dialog = document.createElement('dialog');
-      dialog.className = 'export-picker';
-      dialog.setAttribute('aria-label', 'Download meeting files');
-      const title = document.createElement('h2');
-      title.textContent = label;
-      dialog.append(title);
-      for (const key of [...sections, 'All', 'Cancel']) {
-        const button = document.createElement('button');
-        button.className = key === 'All' ? 'btn primary' : 'btn ghost';
-        button.textContent = key === 'All' ? 'Download all (.zip)' : key === 'Cancel' ? key : key + ' (.txt)';
-        button.addEventListener('click', () => dialog.close(key === 'Cancel' ? '' : key));
-        dialog.append(button);
-      }
-      dialog.addEventListener('close', () => { dialog.remove(); resolve(dialog.returnValue || null); });
-      document.body.append(dialog);
-      dialog.showModal();
-    });
+  async function exportParts(api, meeting, items, uid, options = {}) {
+    const header = [meetingHeading(meeting).title, toDate(meeting.createdAt)?.toLocaleString()].filter(Boolean).join('\n');
+    // An older server has no Claude history: the transcript still downloads.
+    const { entries } = await api.getClaudeLog(meeting.id, { expectUid: uid })
+      .catch((err) => { if (err?.code === 'route_not_found') return { entries: [] }; throw err; });
+    return {
+      Transcript: transcriptText(meeting, items, options),
+      Claude: header + '\n' + (claudeText(entries, items) || '\nNo Claude interactions were saved.\n'),
+    };
   }
 
-  // Each section gets its own heading. Never mix the transcript into an AI download.
-  async function exportParts(api, meeting, items, uid, kind, options = {}) {
-    const heading = meetingHeading(meeting);
-    const header = [heading.title, toDate(meeting.createdAt)?.toLocaleString()].filter(Boolean).join('\n');
-    const opts = { expectUid: uid };
-    const parts = {};
-    await Promise.all((kind === 'All' ? sections : [kind]).map(async key => {
-      if (key === 'Transcript') {
-        parts[key] = transcriptText(meeting, items, options);
-      } else if (key === 'Cards') {
-        const { all } = await api.listCards(meeting.id, opts);
-        const answered = all.filter(c => c.spoken?.say);
-        const other = all.filter(c => !c.spoken?.say);
-        const qa = cardsText(answered, items);
-        const remaining = other.length ? '\nSuggestions without saved answers\n' + cardsText(other, items) : '';
-        parts[key] = header + '\n' + (qa + remaining || '\nNo cards were saved.\n');
-      } else if (key === 'Learning log') {
-        // An older server has no log: an empty section, never a failed download.
-        const entries = api.getCardsLog ? (await api.getCardsLog(meeting.id, opts).catch(() => ({ entries: [] }))).entries : [];
-        parts[key] = header + '\n' + (learningText(entries) || '\nNo card sorting or card use was logged.\n');
-      } else {
-        const { entries } = await api.getClaudeLog(meeting.id, opts);
-        parts[key] = header + '\n' + (claudeText(entries, items) || '\nNo Claude interactions were saved.\n');
-      }
-    }));
-    return parts;
+  // ---- What Claude cost for one meeting (meeting.aiUsage from the server, F39) ----
+  const USAGE_ROWS = [
+    ['Buttons', ['buttons']], ['Questions', ['questions']], ['Pictures', ['pictures']], ['Cards and closing check', ['cards', 'live']],
+    ['Screen reading', ['screen']], ['Recaps and documents', ['recap', 'documents']],
+  ];
+  const usd = (n) => (n > 0 && n < 0.005 ? '<$0.01' : `$${(n || 0).toFixed(2)}`);
+  const tokenCount = (u) => Object.values(u?.tokens || {}).reduce((sum, n) => sum + n, 0);
+  const shortCount = (n) => (n >= 999_500 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}K` : String(n));
+  const usageLabel = (u) => `${usd(u.usd)} · ${shortCount(tokenCount(u))} tokens`;
+  // { total, tokens, rows: [[feature, cost]] }: only the features that were used.
+  function usageDetail(u) {
+    const t = u.tokens || {};
+    const n = (x) => (x || 0).toLocaleString('en-US');
+    return {
+      total: usd(u.usd),
+      tokens: `${n(tokenCount(u))} tokens: ${n(t.input)} input, ${n(t.output)} output, ${n(t.cacheRead)} cache read, ${n(t.cacheWrite)} cache write`,
+      rows: USAGE_ROWS.map(([name, keys]) => [name, keys.filter((k) => u.by?.[k])])
+        .filter(([, keys]) => keys.length)
+        .map(([name, keys]) => [name, usd(keys.reduce((sum, k) => sum + u.by[k].usd, 0))]),
+    };
   }
 
   // ZIP32, stored UTF-8 files. No dependency, upload or extra browser permission.
@@ -324,15 +239,11 @@
     return new Blob([...chunks, ...directory, end], { type: 'application/zip' });
   }
 
-  function downloadParts(label, date, parts, kind) {
-    const file = key => exportFile(parts.map(p => p[key]));
-    const name = exportFileName(label.slice(0, 125), date, kind === 'All' ? '' : kind);
-    if (kind === 'All') {
-      const archive = zipSections(Object.fromEntries(sections.map(key => [key, file(key)])));
-      downloadBlob(name.replace(/\.txt$/, '.zip'), archive);
-    } else self.MeetMemoFormat.downloadText(name, file(kind));
+  // One meeting or many: one ZIP, each file holding every meeting's part.
+  function downloadParts(label, date, parts) {
+    const archive = zipSections(Object.fromEntries(sections.map((key) => [key, exportFile(parts.map((p) => p[key]))])));
+    self.MeetMemoFormat.downloadBlob(exportFileName(label.slice(0, 125), date, 'files').replace(/ files\.txt$/, '.zip'), archive);
   }
-
 
   // Hands a text file to the browser's download flow (extension pages only).
   function downloadText(name, text) {
@@ -349,6 +260,6 @@
 
   self.MeetMemoFormat = {
     PLATFORMS, LANGUAGES, languageName, PREFS_KEY, getPrefs, setPrefs, toDate, meetingHeading, dayLabel, longDate, time, clock, duration, initials, speakerSlot,
-    transcriptLine, transcriptText, cardsText, claudeText, learningText, exportFile, exportFileName, downloadText, chooseExport, exportParts, downloadParts, zipSections,
+    transcriptLine, transcriptText, claudeText, exportFile, exportFileName, downloadText, downloadBlob, exportParts, downloadParts, zipSections, usageLabel, usageDetail,
   };
 })();

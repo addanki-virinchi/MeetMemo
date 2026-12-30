@@ -48,6 +48,13 @@ export function createMeetingsRouter({ db, FieldValue, FieldPath, briefs = NO_BR
     return { ref, snap };
   }
 
+  // What Claude cost for this meeting (ai/spend.js). Absent when nothing was counted; a count that
+  // can't be read never fails the meeting itself.
+  async function withUsage(snap) {
+    const usage = await snap.ref.collection('aiUsage').doc('total').get().catch(() => null);
+    return { id: snap.id, ...snap.data(), ...(usage?.exists ? { aiUsage: usage.data() } : {}) };
+  }
+
   router.post('/', asyncHandler(async (req, res) => {
     const body = createSchema.parse(req.body);
     const ref = meetings.doc();
@@ -74,14 +81,14 @@ export function createMeetingsRouter({ db, FieldValue, FieldPath, briefs = NO_BR
     }
     const snap = await q.get();
     res.json({
-      items: snap.docs.map((d) => ({ id: d.id, ...d.data() })),
+      items: await Promise.all(snap.docs.map(withUsage)),
       next: snap.size === limit ? snap.docs[snap.size - 1].id : null,
     });
   }));
 
   router.get('/:id', asyncHandler(async (req, res) => {
     const { snap } = await ownedMeeting(req);
-    res.json({ id: snap.id, ...snap.data() });
+    res.json(await withUsage(snap));
   }));
 
   router.patch('/:id', asyncHandler(async (req, res) => {

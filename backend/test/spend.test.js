@@ -307,3 +307,25 @@ test('CUT-02: a cut-off Cards pass shows no error, is counted, keeps the cards, 
   await spend.settled(uid);
   assert.equal((await spend.read(uid, id)).meeting.by.cards.calls, firstCalls + calls.length, 'every reply is counted, the cut-off one too');
 });
+
+test('COST-01: each meeting keeps its own cost and tokens, shown with the meeting and deleted with it', async () => {
+  const id = await meeting('u-cost');
+  const other = await meeting('u-other');
+  const reply = { input_tokens: 1000, output_tokens: 100, cache_read_input_tokens: 5000, cache_creation_input_tokens: 200 };
+  assert.equal((await call('u-cost', 'GET', `/v1/meetings/${id}`)).body.aiUsage, undefined, 'nothing counted yet');
+  spend.record('u-cost', id, { feature: 'buttons', model: OPUS, usage: reply });
+  spend.record('u-cost', id, { feature: 'questions', model: OPUS, usage: reply, pictureTokens: 400 });
+  spend.record('u-cost', other, { feature: 'buttons', model: OPUS, usage: reply }); // not theirs: no meeting count
+  await spend.settled('u-cost');
+  const { aiUsage } = (await call('u-cost', 'GET', `/v1/meetings/${id}`)).body;
+  near(aiUsage.usd, 2 * costOf(OPUS, { input: 1000, output: 100, cacheRead: 5000, cacheWrite: 200 }));
+  assert.deepEqual(aiUsage.tokens, { input: 2000, output: 200, cacheRead: 10_000, cacheWrite: 400 }, 'pictures are not counted twice');
+  assert.deepEqual(Object.keys(aiUsage.by).sort(), ['buttons', 'pictures', 'questions']);
+  assert.equal((await call('u-cost', 'GET', '/v1/meetings')).body.items[0].aiUsage.usd, aiUsage.usd);
+  assert.equal((await call('u-other', 'GET', `/v1/meetings/${other}`)).body.aiUsage, undefined);
+  assert.equal((await call('u-cost', 'DELETE', `/v1/meetings/${id}`)).status, 204);
+  spend.record('u-cost', id, { feature: 'recap', model: OPUS, usage: reply });
+  await spend.settled('u-cost');
+  assert.ok(![...db.store.keys()].some((k) => k.startsWith(`meetings/${id}`)), 'a late reply brings nothing back');
+});
+

@@ -286,27 +286,7 @@ test('CARDS-UI-01: the panel bundle has the Cards tab and its body placeholder e
   assert.match(read('meetmemo.config.js'), /liveAutoAnswer: false/);
 });
 
-test('CARDS-UI-02: the export lists every card with its text, source lines, rank, times and state', () => {
-  const F = runClassic(['ui/format.js'], { chrome: createBrowser().chromeFor() }).MeetMemoFormat;
-  const items = [{ id: 's4', ts: Date.UTC(2026, 11, 4, 15, 1) }];
-  const text = F.cardsText([
-    { id: 'k1', kind: 'answer', type: 'worry', text: 'Still optimistic?', mentions: 3, status: 'open', rank: 1, points: 110, sources: ['s4'], createdAt: 1, opened: true, openedAt: 2, spoken: { say: "Yes, I'm still optimistic.", ask: 'How did the 24 ratings come in?' } },
-    { id: 'k2', kind: 'ask', type: 'ask', best: true, text: '24 ratings: how?', question: 'How did the 24 ratings come in?', status: 'open', sources: [], seen: true, seenAt: 3 },
-    { id: 'k3', kind: 'answer', type: 'number', text: '812 impressions', status: 'closed', sources: [], dismissed: true, dismissedAt: 4 },
-    { id: 'k4', kind: 'answer', type: 'promise', text: 'Send the audit offer', status: 'open', sources: [] },
-  ], items);
-  assert.match(text, /Cards \(4\)/);
-  assert.match(text, /1\. \[Answer · worry ×3\] Still optimistic\?\n {3}opened \(tap 1\) · status open · last rank 1 \(110 points\)/);
-  // The tap itself, with what Claude wrote, is in the "Card taps" part (F22).
-  assert.match(text, /Card taps \(1\): what you opened and what Claude wrote\n\n1\. \[[^\]]+\] Answer · worry card\n {3}Card: Still optimistic\?\n {3}Claude: Yes, I'm still optimistic\.\n {3}Then ask: How did the 24 ratings come in\?/);
-  assert.match(text, /Source lines: \S/);
-  assert.match(text, /\[Ask \(best\)\] 24 ratings: how\?\n {3}seen, not opened/);
-  assert.match(text, /\[Answer · number\] 812 impressions\n {3}dismissed · status closed/);
-  assert.match(text, /\[Answer · promise\] Send the audit offer\n {3}never seen/);
-  assert.equal(F.cardsText([], items), '');
-});
-
-test('AI-LOG-EXT-01: the meeting TXT has a Claude section (every button answer and Ask question with its answer) and a Cards taps part, each with its model; both export paths include them', () => {
+test('AI-LOG-EXT-01: the meeting TXT has a Claude section: every button answer and Ask question with its answer and its model', () => {
   const F = runClassic(['ui/format.js'], { chrome: createBrowser().chromeFor() }).MeetMemoFormat;
   const items = [{ id: 'm2_s1', ts: Date.UTC(2026, 11, 4, 15, 1) }];
   const t = (m) => Date.UTC(2026, 11, 4, 15, m);
