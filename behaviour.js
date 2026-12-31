@@ -8,6 +8,11 @@
 // set, and what it cannot follow (a conflict with a fixed rule, or a capability MeetMemo does not
 // have). A quick pattern check comes back with the save; Claude's full review follows (POST
 // /v1/ai-behaviour/check). The capability lists come from the server, the same ones the prompt uses.
+//
+// The upload box shows at once, also while a sleeping server wakes up (up to about 20 seconds). Until
+// the server answers, the page shows what this browser remembers from the last visit (MEMORY_KEY: the
+// file's name, size, date and on/off, never its text) and says so. Upload and Write work meanwhile; the
+// switch, Restore default and the text wait for the latest, so an old copy never replaces a newer one.
 import { settings, createAuthProvider, createClient } from './extension-auth/index.js';
 import { readDocument, mimeFor } from './ui/docText.js';
 
@@ -15,10 +20,16 @@ const F = self.MeetMemoFormat;
 const auth = createAuthProvider();
 const api = createClient(auth);
 const $ = (id) => document.getElementById(id);
+const MEMORY_KEY = 'meetmemo_behaviour'; // chrome.storage.local: { uid, file: {...} | null }; removed at sign-out (sessionAuthority.js)
+const PLACEHOLDER = $('text').placeholder;
 
 let currentUser = null;
 let gen = 0; // bumps on every identity change; stale async work compares against it
-let saved = null; // the instructions as the server has them, or null
+let saved = null; // the instructions as the server has them, or null; until `loaded`, what this browser remembers (no text)
+let loaded = false; // the server has answered for this account
+let loadFailed = false;
+let known = false; // this browser remembers the last visit
+let late = null; // the first load's answer when it came while a save was running
 let limit = 20_000;
 let busy = false;
 let editing = false; // the editor is open without saved instructions ("Write instructions")
@@ -47,19 +58,30 @@ const dirty = () => !$('editor').hidden && $('text').value.trim() !== (saved?.te
 const badgeFor = (name) => ((String(name).match(/\.([a-z0-9]{1,4})$/i) || [])[1] || 'txt').toUpperCase();
 const SOURCES = { editor: 'Written here', extracted: 'Read by Claude', text: 'Uploaded' };
 
+function lock() {
+  for (const id of ['replace', 'upload', 'write', 'discard']) $(id).disabled = busy;
+  for (const id of ['enabled', 'restore']) $(id).disabled = busy || !loaded; // they act on the latest version
+  $('recheck').disabled = busy || checking;
+}
 function setBusy(on) {
   busy = on;
-  for (const id of ['enabled', 'replace', 'restore', 'upload', 'write', 'save', 'discard']) $(id).disabled = on;
-  $('recheck').disabled = on || checking;
-  if (!on) updateEditor();
+  lock();
+  updateEditor();
+}
+
+// What the next visit shows until the server answers. Never the text of the instructions.
+function remember() {
+  const file = saved && { name: saved.name, source: saved.source, chars: saved.chars, enabled: saved.enabled, updatedAt: saved.updatedAt };
+  chrome.storage.local.set({ [MEMORY_KEY]: { uid: currentUser.uid, file } }).catch(() => {});
 }
 
 function render() {
   const has = !!saved;
   const on = has && saved.enabled;
-  $('state-badge').textContent = !has ? 'Default behaviour' : on ? 'On' : 'Off';
+  $('state-badge').textContent = !loaded && !known ? (loadFailed ? 'Not loaded' : 'Loading…') : !has ? 'Default behaviour' : on ? 'On' : 'Off';
   $('state-badge').className = `badge${on ? ' ok' : ' muted'}`;
-  $('state-text').textContent = !has ? 'Claude uses its built-in behaviour.'
+  $('state-text').textContent = !loaded ? `${known ? 'From your last visit. ' : ''}${loadFailed ? 'The latest could not be loaded.' : 'Loading the latest…'}`
+    : !has ? 'Claude uses its built-in behaviour.'
     : on ? 'Claude follows these instructions in Q, A, Concerns and Close.'
       : 'Switched off: Claude uses its built-in behaviour. Your instructions are kept for later.';
   $('toggle-wrap').hidden = !has;
@@ -76,8 +98,12 @@ function render() {
     $('file-row').classList.toggle('off', !on);
   }
   $('empty').hidden = has || editing;
+  $('empty-lead').textContent = loaded || known ? 'No instructions yet, so Claude uses its default behaviour. ' : '';
   $('editor').hidden = !has && !editing;
+  $('text').disabled = has && !loaded;
+  $('text').placeholder = !$('text').disabled ? PLACEHOLDER : loadFailed ? 'Your text could not be loaded. Reload the page to try again.' : 'Loading your text…';
   if (!dirty()) $('text').value = saved?.text || '';
+  lock();
   updateEditor();
   renderCheck();
   renderCapabilities();
@@ -109,8 +135,8 @@ function item(main, sub, quote) {
 
 function renderCheck() {
   const card = $('check-card');
-  card.hidden = !saved;
-  if (!saved) return;
+  card.hidden = !saved || !loaded;
+  if (card.hidden) return;
   const c = check;
   const problems = c ? c.conflicts.length + c.unsupported.length : 0;
   const badge = $('check-badge');
@@ -192,7 +218,7 @@ async function loadDocCount() {
 function updateEditor() {
   const n = $('text').value.trim().length;
   const over = n > limit;
-  $('counter').textContent = `${n.toLocaleString()} / ${limit.toLocaleString()} characters${over ? ' · too long' : ''}`;
+  $('counter').textContent = $('text').disabled ? '' : `${n.toLocaleString()} / ${limit.toLocaleString()} characters${over ? ' · too long' : ''}`;
   $('counter').classList.toggle('over', over);
   const changed = dirty();
   $('save').disabled = busy || !changed || !n || over;
@@ -201,21 +227,43 @@ function updateEditor() {
   $('discard').textContent = saved ? 'Discard changes' : 'Cancel';
 }
 
+// First what this browser remembers, then the server's answer.
+async function open() {
+  const myGen = gen;
+  const memory = await chrome.storage.local.get(MEMORY_KEY).then((r) => r[MEMORY_KEY], () => null);
+  if (myGen !== gen) return;
+  known = memory?.uid === currentUser.uid;
+  saved = known ? memory.file || null : null;
+  $('signed-in').hidden = false;
+  render();
+  load();
+  loadDocCount();
+}
+
+function applyLoaded(r) {
+  const typed = dirty(); // written before the answer came: kept, never replaced
+  saved = r.instructions;
+  limit = r.limit || limit;
+  capabilities = r.capabilities || null;
+  check = r.check || null;
+  loaded = true;
+  if (!typed) $('text').value = saved?.text || ''; // render() would see an empty editor as unsaved changes
+  remember();
+  render();
+  if (check?.status === 'quick') runCheck(); // never reviewed (or edited elsewhere): review now
+}
+
 async function load() {
   const myGen = gen;
   try {
     const r = await api.getAiBehaviour({ expectUid: currentUser.uid });
-    if (myGen !== gen) return;
-    saved = r.instructions;
-    limit = r.limit || limit;
-    capabilities = r.capabilities || null;
-    check = r.check || null;
-    $('text').value = saved?.text || ''; // render() would see an empty editor as unsaved changes
-    render();
-    if (check?.status === 'quick') runCheck(); // never reviewed (or edited elsewhere): review now
+    if (myGen !== gen || loaded) return; // a save finished first: its reply is newer
+    if (busy) late = r; else applyLoaded(r);
   } catch (e) {
-    if (myGen !== gen || e.code === 'account_changed') return;
-    status(`Couldn't load your instructions. ${friendly(e)}`, 'error');
+    if (myGen !== gen || loaded || e.code === 'account_changed') return;
+    loadFailed = true;
+    render();
+    if (!busy) status(`Couldn't load your instructions. ${friendly(e)}`, 'error');
   }
 }
 
@@ -230,8 +278,10 @@ async function save(body, done) {
     limit = r.limit || limit;
     capabilities = r.capabilities || capabilities;
     check = r.check || null;
+    loaded = true;
     editing = false;
     $('text').value = saved.text;
+    remember();
     status(done(saved), 'ok');
     reviewAfterSave = true;
   } catch (e) {
@@ -239,7 +289,11 @@ async function save(body, done) {
     self.MeetMemoBugs?.report({ feature: 'document', error: e instanceof Error ? e : String(e), description: `AI behaviour save failed (${e?.code || e?.status || 'error'})` });
     status(`Couldn't save your instructions. ${friendly(e)}`, 'error');
   } finally {
-    if (myGen === gen) { setBusy(false); render(); }
+    if (myGen === gen) {
+      setBusy(false);
+      if (late && !loaded) applyLoaded(late); else render();
+      late = null;
+    }
     if (myGen === gen && reviewAfterSave) { reviewAfterSave = false; runCheck(); }
   }
 }
@@ -257,7 +311,7 @@ async function uploadFile(file) {
     return;
   }
   if (doc.kind === 'data') status(`Claude is reading ${file.name}. This can take a minute…`);
-  else status(`Saving ${file.name}…`);
+  else status(`Saving ${file.name}…${loaded ? '' : ' The server is waking up, so this can take up to a minute.'}`);
   await save({
     name: file.name.slice(0, 200),
     mimeType: mimeFor(file),
@@ -281,6 +335,7 @@ async function setEnabled(on) {
     if (myGen !== gen) return;
     saved = r.instructions;
     if (r.check !== undefined) check = r.check;
+    remember();
     status(on ? 'On. Claude follows your instructions from the next click.' : 'Off. Claude is back to its built-in behaviour; your instructions are kept.', 'ok');
   } catch (e) {
     if (myGen !== gen || e.code === 'account_changed') return;
@@ -301,6 +356,7 @@ async function restoreDefault() {
     check = null;
     editing = false;
     $('text').value = '';
+    remember();
     status('Default behaviour restored.', 'ok');
   } catch (e) {
     if (myGen !== gen || e.code === 'account_changed') return;
@@ -340,12 +396,9 @@ auth.onAuthStateChanged((user) => {
   gen += 1;
   saved = null; editing = false; $('text').value = ''; status('');
   check = null; checking = false; checkError = ''; activeDocs = null;
+  loaded = false; loadFailed = false; known = false; late = null; busy = false;
   $('nav-who').textContent = user ? (user.email || user.displayName || '') : '';
   $('signed-out').hidden = !!user;
-  $('signed-in').hidden = !user;
-  if (!user) return;
-  render();
-  $('empty').hidden = true; // until the first load says whether there is anything
-  load();
-  loadDocCount();
+  $('signed-in').hidden = true; // open() shows it as soon as it has read this browser's memory
+  if (user) open();
 });

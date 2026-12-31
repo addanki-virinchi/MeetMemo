@@ -162,7 +162,10 @@ Each entry gives what the feature does, where it lives, what must keep working, 
 ### F11. AI behaviour instructions
 - What: one document per account, in the user's own words, that steers how Claude speaks in the four buttons. The prompts know the old and the new button names, because existing documents use the old ones. It can be switched on and off. An instruction check reports what can't be followed, using capability lists from `capabilities.js`.
 - Where: `behaviour.html/js`, `backend/src/routes/aiBehaviourRouter.js`, `backend/src/ai/behaviourCheck.js`, `npm run eval:behaviour`.
-- Tests: `BEHAVIOUR-*`, `BEHAVIOUR-EXT-*`.
+- **The upload box shows at once** (2026-12-31): the page used to hide it until the server answered, up to about 20 seconds when the server sleeps. Now it shows what this browser remembers from the last visit, says "From your last visit. Loading the latest…", and swaps in the server's answer. With no memory it shows the upload box and "Loading…", without claiming there are no instructions.
+- Must keep: `meetmemo_behaviour` (`chrome.storage.local`: uid, file name, source, size, on/off, date) never holds the text, counts for one account only and is removed at sign-out. Before the answer, Upload, Replace and Write work; the switch, Restore default and a saved text stay locked, so an old copy never replaces a newer one. An upload that finishes first wins over a late first load, and words typed meanwhile are kept. The buttons do not move when the answer arrives.
+- Known limit: a sleeping server still has to wake up before an upload is saved; only an always-on server plan removes that wait.
+- Tests: `BEHAVIOUR-*`, `BEHAVIOUR-EXT-*` (`-04` to `-07`: the box before the answer, early upload, typed words, failed load, other account, sign-out).
 
 ### F12. Live auto-answer (v2, **off by default since v3**)
 - What: detects client questions in live captions and answers them automatically.
@@ -574,7 +577,7 @@ npm run test:backend   # backend    (cd backend && npm test; run `npm install` t
 npm run test:all       # both
 ```
 
-Baseline: **extension 242 pass, backend 149 pass, 0 fail** (2026-12-31, the line sentence by sentence, F40). Run the extension suite one file at a time (`npm test -- --test-concurrency=1`, as CI does) when timing tests flake. `PLATFORM-04` and `SYNC-01` use real timers and can time out once under a heavily loaded machine (for example during `test:all`); they pass on re-run. A new feature adds tests with a new id prefix and updates the counts here.
+Baseline: **extension 246 pass, backend 149 pass, 0 fail** (2026-12-31, the AI behaviour page shows at once, F11). Run the extension suite one file at a time (`npm test -- --test-concurrency=1`, as CI does) when timing tests flake. `PLATFORM-04` and `SYNC-01` use real timers and can time out once under a heavily loaded machine (for example during `test:all`); they pass on re-run. A new feature adds tests with a new id prefix and updates the counts here.
 
 Test id prefixes: `SPEND`, `BRIEF`, `CACHE`, `CUT`, `SYNC`, `PLATFORM`, `UPWORK`, `ROUTING`, `ROUTE`, `AUTH`, `GOOGLE`, `SHARE`, `VIEW`, `VIEW-LIVE`, `VIEW-AI`, `PAGES`, `PRIVACY`, `UI`, `PANEL-PAUSE`, `PANEL-FOLLOW`, `PANEL-PERF`, `SYNC-PERF`, `BUNDLE`, `EXPORT`, `FORMAT`, `BUGS`, `V2-ASK`, `V2-CALC`, `V2-PROMPT`, `V2-EXT`, `V2-RECAP`, `V2-MOD`, `MOD`, `AI-CLIENT`, `AI-ROUTE`, `ASSIST*`, `CTX`, `BEHAVIOUR*`, `LIVE*`, `CARDS*` (incl. `CARDS-INTERVAL`), `CONTEXT`, `DUAL`, `SCREEN`, `SCREEN-EXT`, `ASK-IMG`, `ASK-IMG-EXT`, `CACHE`, `SCREENSHOT`, `AI-LOG`, `AI-LOG-EXT`, `CARDS-PICK`, `CARDS-OFF`, `CARDS-USE`, `COST`, `COST-UI`, `START`, `DRIVE`, `MEET-CAPTURE`, `MEET-SYNC`, `CARDS-SORT-EXT`, `CARDS-READY-UI`, `LEARN`, `RESIZE`, `CARDS-CLOSE`, `REPORT`, `STRIP`, `CLOSE`, `CARDS-HIDE`, `CLOSE-EXT`, `HALT`, `SPACE`, `FOUR`.
 

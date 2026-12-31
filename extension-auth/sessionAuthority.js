@@ -12,6 +12,7 @@
   const MSG = 'meetmemo-auth';
   const REFRESH_MARGIN_MS = 60_000;
   const REQUEST_TIMEOUT_MS = 60_000; // a sleeping free-tier host can take ~50 s to wake up
+  const BEHAVIOUR_KEY = 'meetmemo_behaviour'; // behaviour.js: file name and on/off from the last visit
   const GOOGLE_CLIENT_KEY = 'meetmemo_google_client_id'; // public OAuth client id, cached
 
   const fail = (code, message, status) => Object.assign(new Error(message), { code, status });
@@ -151,7 +152,7 @@
         const cur = await read();
         if (!cur) return false;
         if (expectedSid && sidOf(cur) !== expectedSid) return false;
-        await storage.remove([KEY, STATUS_KEY]);
+        await storage.remove([KEY, STATUS_KEY, BEHAVIOUR_KEY]);
         changed(null);
         return true;
       });

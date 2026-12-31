@@ -512,6 +512,7 @@ details.faq .answer p:last-child { margin-bottom: 0; }
 .behaviour-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
 .behaviour-head h2 { margin-bottom: 2px; }
 .behaviour-head .doc-toggle { flex: none; margin-top: 2px; }
+.behaviour-head .doc-toggle input:disabled { opacity: .5; cursor: default; }
 .behaviour-file { margin: 0 0 16px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2); }
 .behaviour-empty { padding: 18px; margin-bottom: 4px; border: 1px dashed var(--line-strong); border-radius: var(--radius-sm); text-align: center; }
 .behaviour-empty p { margin: 0 0 12px; color: var(--ink-2); }
