@@ -44,7 +44,9 @@ async function open(reply, extra = {}) {
     p.onMessage.addListener((m) => {
       if (m.type === 'docs') { p.postMessage({ reqId: m.reqId, ok: true, data: { active: 0, total: 0 } }); return; }
       sent.push(JSON.parse(JSON.stringify(m)));
-      p.postMessage({ reqId: m.reqId, ...reply(m) });
+      const post = (x) => p.postMessage({ reqId: m.reqId, ...x });
+      const r = reply(m, post);
+      if (r) post(r); // none: the test answers later, through `post`
     });
   });
   const main = dom.add('[data-meetmemo-assist]');
@@ -239,4 +241,27 @@ test('FOUR-04: the Close button shows the "!" the Cards model raises; one press 
   await p.tap(close);
   assert.deepEqual([seen, bang.hidden, p.sent.at(-1).action, p.text()], [1, true, 'close', 'close line']);
   assert.doesNotMatch(close.attrs['aria-label'], /Time to close/);
+});
+
+test('LINE-05: each finished sentence is on the screen while Claude still writes; the client\'s question stands above it from the start', async () => {
+  let post;
+  const p = await open((m, send) => { post = send; });
+  const show = async (x) => { post(x); await settle(); };
+  await p.tap(p.buttons[1]);
+  assert.equal(p.ui.find('skeleton').hidden, false);
+  await show({ type: 'progress', text: 'The audit is 400 dollars.', question: 'What would it cost?' });
+  assert.equal(p.text(), 'The audit is 400 dollars.');
+  assert.equal(p.ui.find('skeleton').hidden, true);
+  assert.equal(p.ui.find('q').textContent, '“What would it cost?”', 'the line does not move down later');
+  assert.equal(p.ui.find('foot').hidden, true, 'Copy waits for the whole line');
+  await show({ ok: true, data: { found: true, question: 'What would it cost?', text: 'The audit is 400 dollars. Shall we start Monday?' } });
+  assert.equal(p.text(), 'The audit is 400 dollars. Shall we start Monday?');
+  assert.equal(p.ui.find('q').textContent, '“What would it cost?”');
+  assert.equal(p.ui.find('foot').hidden, false);
+  await p.tap(p.buttons[0]);
+  assert.deepEqual(p.sent[1].previous, [{ action: 'answer', text: 'The audit is 400 dollars. Shall we start Monday?' }]);
+  await show({ type: 'progress', text: 'Who signs off?' });
+  assert.equal(p.ui.find('q').hidden, true);
+  await show({ ok: false, error: { code: 'network' } });
+  assert.equal(p.ui.find('error').hidden, false);
 });

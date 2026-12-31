@@ -15,6 +15,7 @@ import {
   ACTIONS, BUTTON_OUTPUT, MAX_CLIENT_LINES, buttonReply, docsNow, identifyUser, mergeTranscript, buildAssistRequest, isRepeatSuggestion,
 } from '../ai/assist.js';
 import { createSegmentCache, meetingDocs, meetingScreens, screenBlock } from '../ai/context.js';
+import { fieldsSoFar, wholeSentences } from '../ai/lineSoFar.js';
 import { activeBehaviour } from './aiBehaviourRouter.js';
 
 // In-meeting assistant actions (the Claude tab in the Meet panel): the buttons Q (`next`),
@@ -24,6 +25,11 @@ import { activeBehaviour } from './aiBehaviourRouter.js';
 // documents for this meeting. Each answer is saved in meetings/{id}/aiAssist (ASSIST_LOG) for the
 // meeting's interaction history (read by GET /ai/claude-log). The client sends its newest caption lines, which may not be
 // saved yet, and the suggestions it already showed (so Q does not repeat itself).
+//
+// A client that accepts text/event-stream gets the line sentence by sentence while Claude writes it
+// (F40): `line` { text so far, question? } after each finished sentence, then `done` with the same
+// object the JSON reply has, or `error` { code, message }. Every other client gets the JSON reply. A
+// request that fails before its first sentence is answered with the usual status and JSON error.
 
 const TIMEOUT_MS = 45_000;
 // meetings/{id}/aiAssist/{autoId}: { action, at, model, effort, text, question?, found?, why?, concern?, nextStep? }
@@ -47,6 +53,24 @@ const assistSchema = z.object({
   model: modelField,
   effort: effortField,
 }).strict();
+
+// The event stream of one press. Nothing is sent, not even the headers, before the first event.
+function eventStream(res) {
+  let open = true;
+  res.on('close', () => { open = false; });
+  return {
+    get started() { return res.headersSent; },
+    send(event, data) {
+      if (!open) return;
+      if (!res.headersSent) {
+        res.status(200).set({ 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no' });
+        res.flushHeaders();
+      }
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    },
+    end() { if (open) res.end(); },
+  };
+}
 
 export function createAssistRouter({
   db, FieldPath, anthropic, model = 'claude-haiku-5-5',
@@ -76,6 +100,22 @@ export function createAssistRouter({
   });
 
   router.post('/', limiter, asyncHandler(async (req, res) => {
+    const live = /\btext\/event-stream\b/.test(req.get('accept') || '') ? eventStream(res) : null;
+    try {
+      const reply = await press(req, live);
+      if (!live) { res.json(reply); return; }
+      live.send('done', reply);
+      live.end();
+    } catch (err) {
+      if (!live?.started) throw err;
+      if (!err?.expose) logger.error({ err: { name: err?.name, message: err?.message } }, 'Assist stream failed');
+      live.send('error', err?.expose ? { code: err.code, message: err.message } : { code: 'internal_error' });
+      live.end();
+    }
+  }));
+
+  // One press: the reply for the extension. `live`, when set, gets the line as it is written.
+  async function press(req, live) {
     const body = assistSchema.parse(req.body);
     // Ownership first, before any other read or any model call.
     const { ref, snap } = await ownedMeeting(req);
@@ -96,6 +136,20 @@ export function createAssistRouter({
     const screens = screenBlock(shown, { timeZone, latestTs: lines[lines.length - 1]?.ts || Date.now() });
     const usedEffort = body.effort || defaultEffort;
     let usedModel = model;
+
+    // The finished sentences of the line so far. Once a sentence is out, the user may be reading it
+    // aloud, so it is never taken back: a question that repeats an earlier one is held here instead
+    // (and asked again below), and "there is no open question" waits for the whole reply.
+    let onScreen = '';
+    function show(json, retry) {
+      const { found, question, text } = fieldsSoFar(json);
+      if (!text || (body.action === 'answer' && found?.value === false)) return;
+      const said = wholeSentences(text.value, text.closed);
+      if (said.length <= onScreen.length) return;
+      if (body.action === 'next' && !retry && isRepeatSuggestion(said, body.previous)) return;
+      onScreen = said;
+      live.send('line', { text: said, ...(body.action === 'answer' && question?.value ? { question: question.value } : {}) });
+    }
 
     // One attempt at the model call; `avoid`, when set, names a reply just rejected as a repeat
     // (Q, F9) so the retry is told explicitly not to give it again.
@@ -123,7 +177,14 @@ export function createAssistRouter({
       const startedAt = Date.now();
       let message;
       try {
-        message = await anthropic.messages.parse(params, { signal: AbortSignal.timeout(Math.round(timeoutMs * slowness({ model: usedModel, effort: usedEffort }, model))) });
+        const options = { signal: AbortSignal.timeout(Math.round(timeoutMs * slowness({ model: usedModel, effort: usedEffort }, model))) };
+        if (live) {
+          const stream = anthropic.messages.stream(params, options);
+          stream.on('text', (_, soFar) => show(soFar, !!avoid));
+          message = await stream.finalMessage();
+        } else {
+          message = await anthropic.messages.parse(params, options);
+        }
       } catch (err) {
         if (err instanceof Anthropic.APIUserAbortError || err?.name === 'TimeoutError' || err?.name === 'AbortError') {
           throw httpError(504, 'ai_timeout', AI_MESSAGES.ai_timeout);
@@ -151,8 +212,8 @@ export function createAssistRouter({
     // Q (F9): the prompt already says not to repeat <earlier_suggestions>, but a
     // fast, low-effort model sometimes does, especially when nothing new was said since the last
     // click. One retry, naming the rejected text, catches most of those; if it repeats again the
-    // reply still goes out rather than failing the click.
-    if (body.action === 'next' && isRepeatSuggestion(out.text, body.previous)) {
+    // reply still goes out rather than failing the click. A line already on the screen stays.
+    if (body.action === 'next' && !onScreen && isRepeatSuggestion(out.text, body.previous)) {
       try {
         const retried = await ask(out.text);
         if (!isRepeatSuggestion(retried.text, body.previous)) out = retried;
@@ -178,15 +239,15 @@ export function createAssistRouter({
     } catch (err) {
       logger.warn({ err: { name: err?.name, message: err?.message }, action: body.action }, 'Assist answer not saved');
     }
-    res.json({
+    return {
       action: body.action,
       ...out,
       skipped,
       model: usedModel,
       effort: usedEffort,
       context: { documents: docsBlock.used, omitted: docsBlock.omitted, cut: docsBlock.cut, lines: lines.length, behaviour: !!behaviour },
-    });
-  }));
+    };
+  }
 
   return router;
 }

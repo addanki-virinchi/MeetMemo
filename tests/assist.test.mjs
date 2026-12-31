@@ -89,3 +89,25 @@ test('ASSIST-ROLES-01: the action buttons send the account name so the backend c
   await assert.rejects(e2.run({ action: 'next', meeting: { sessionId: 's1' }, lines: [] }), { code: 'invalid_request' });
   assert.equal(once.length, 1);
 });
+
+test('LINE-06: a button asks for the line as it is written; an older server that answers with JSON still works', async () => {
+  let headers;
+  const e = engine(async (url, opts) => {
+    headers = opts.headers;
+    return sseResponse(['event: line\ndata: {"text":"It is 400.","question":"Cost?"}\n\nevent: li', 'ne\ndata: {"text":"It is 400. Shall we start?","question":"Cost?"}\n\n', 'event: done\ndata: {"action":"answer","found":true,"text":"It is 400. Shall we start?"}\n\n']);
+  });
+  const msg = { action: 'answer', meeting: { sessionId: 's1' }, lines: [] };
+  const seen = [];
+  const r = await e.run(msg, (l) => seen.push(l.text));
+  assert.equal(headers.Accept, 'text/event-stream');
+  assert.deepEqual(seen, ['It is 400.', 'It is 400. Shall we start?']);
+  assert.equal(r.text, 'It is 400. Shall we start?');
+
+  const old = engine(async () => Response.json({ action: 'answer', found: true, text: 'Two weeks.' }));
+  assert.equal((await old.run(msg, () => assert.fail('nothing to show early'))).text, 'Two weeks.');
+
+  const failed = engine(async () => sseResponse(['event: line\ndata: {"text":"It is"}\n\nevent: error\ndata: {"code":"ai_cut_off","message":"cut"}\n\n']));
+  await assert.rejects(failed.run(msg, () => {}), { code: 'ai_cut_off' });
+  const dropped = engine(async () => sseResponse(['event: line\ndata: {"text":"It is 400."}\n\n']));
+  await assert.rejects(dropped.run(msg, () => {}), { code: 'network' });
+});

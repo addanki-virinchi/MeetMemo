@@ -80,18 +80,58 @@
     return { concern: /^<?none>?$/i.test(concern) ? '' : concern.slice(0, 200), text: m[2].trim() };
   }
 
+  // The events of a text/event-stream reply, in order: handle(event, data).
+  async function readEvents(res, handle) {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (value) buf += decoder.decode(value, { stream: true });
+      if (done) buf += '\n\n';
+      let cut;
+      while ((cut = buf.indexOf('\n\n')) >= 0) {
+        const chunk = buf.slice(0, cut);
+        buf = buf.slice(cut + 2);
+        let event = 'message';
+        const data = [];
+        for (const line of chunk.split('\n')) {
+          if (line.startsWith('event:')) event = line.slice(6).trim();
+          else if (line.startsWith('data:')) data.push(line.slice(5).trimStart());
+        }
+        if (!data.length) continue; // comment / keep-alive ping
+        let parsed;
+        try { parsed = JSON.parse(data.join('\n')); } catch { continue; }
+        handle(event, parsed);
+      }
+      if (done) break;
+    }
+  }
+
   function createAssistEngine({ storage, authority, sync, baseUrl, segmentDocId, fetchImpl = (...a) => fetch(...a) }) {
-    async function call(uid, path, body, retried = false) {
+    // onLine (the four buttons, F40): asks for the line sentence by sentence and gets { text, question? }
+    // after each one. A server from before that answers with JSON, as it always did.
+    async function call(uid, path, body, onLine = null, retried = false) {
       const auth = await authority.getAuth(retried ? { forceRefresh: true } : undefined);
       if (!auth) throw fail('signed_out', 'Sign in to MeetMemo to use Claude.');
       if (auth.user.uid !== uid) throw fail('account_changed', 'The signed-in account changed. Try again.');
       const res = await fetchImpl(`${baseUrl}${path}`, {
         method: body ? 'POST' : 'GET',
-        headers: { Authorization: `Bearer ${auth.idToken}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        headers: { Authorization: `Bearer ${auth.idToken}`, ...(body ? { 'Content-Type': 'application/json' } : {}), ...(onLine ? { Accept: 'text/event-stream' } : {}) },
         body: body ? JSON.stringify(body) : undefined,
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
-      if (res.status === 401 && !retried) return call(uid, path, body, true);
+      if (res.status === 401 && !retried) return call(uid, path, body, onLine, true);
+      if (onLine && res.ok && /text\/event-stream/.test(res.headers?.get('content-type') || '')) {
+        let reply = null;
+        await readEvents(res, (event, data) => {
+          if (event === 'line') onLine(data);
+          else if (event === 'done') reply = data;
+          else if (event === 'error') throw fail(data.code || 'failed', data.message);
+        });
+        if (!reply) throw fail('network', 'The answer stopped before it was finished.');
+        return reply;
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         const code = res.status === 404 && data.error === 'route_not_found' ? 'route_not_found' : data.error || `http_${res.status}`;
@@ -100,7 +140,7 @@
       return data;
     }
 
-    async function run(msg) {
+    async function run(msg, onLine = null) {
       const user = await authority.getUser();
       if (!user) throw fail('signed_out', 'Sign in to MeetMemo to use Claude.');
       if (!msg.meeting?.sessionId) throw fail('no_meeting', 'Join the meeting first.');
@@ -142,7 +182,7 @@
         ...(timeZone ? { timeZone } : {}),
       };
       try {
-        return await call(user.uid, path, body);
+        return await call(user.uid, path, body, onLine);
       } catch (err) {
         // A server from before accountName existed rejects unknown fields: ask it again without.
         // One from before the Concerns button (F36) rejects that action: ask it as a question.
@@ -161,11 +201,11 @@
         const known = previous.filter((p) => p.action !== 'concerns');
         if (known.length < previous.length) {
           body.previous = known;
-          try { return await call(user.uid, path, body); } catch (e) { if (e?.code !== 'invalid_request') throw e; }
+          try { return await call(user.uid, path, body, onLine); } catch (e) { if (e?.code !== 'invalid_request') throw e; }
         }
         if (!body.accountName) throw err;
         const { accountName, ...older } = body;
-        return call(user.uid, path, older);
+        return call(user.uid, path, older, onLine);
       }
     }
 
@@ -261,30 +301,7 @@
         else if (event === 'done') status = data.status || 'complete';
         else if (event === 'error') throw fail(data.code || 'failed', data.message);
       };
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buf = '';
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (value) buf += decoder.decode(value, { stream: true });
-        if (done) buf += '\n\n';
-        let cut;
-        while ((cut = buf.indexOf('\n\n')) >= 0) {
-          const chunk = buf.slice(0, cut);
-          buf = buf.slice(cut + 2);
-          let event = 'message';
-          const data = [];
-          for (const line of chunk.split('\n')) {
-            if (line.startsWith('event:')) event = line.slice(6).trim();
-            else if (line.startsWith('data:')) data.push(line.slice(5).trimStart());
-          }
-          if (!data.length) continue; // comment / keep-alive ping
-          let parsed;
-          try { parsed = JSON.parse(data.join('\n')); } catch { continue; }
-          handle(event, parsed);
-        }
-        if (done) break;
-      }
+      await readEvents(res, handle);
       if (!text.trim()) throw fail('empty_answer', 'No answer came back. Try again.');
       return { text, threadId: answeredIn, questionId, status, lineCount, calcs: calcs.filter(Boolean), model: body.model, effort: body.effort, images: images.length };
     }
@@ -350,7 +367,9 @@
       };
       let reply;
       try {
-        const data = isAssist ? await engine.run(msg) : isAsk ? await engine.ask(msg, progress) : await engine.docs(msg);
+        // The four buttons: every finished sentence of the line, at once.
+        const line = ({ text, question }) => { if (open) { try { port.postMessage({ type: 'progress', reqId: msg.reqId, text, question }); } catch { /* the tab went away */ } } };
+        const data = isAssist ? await engine.run(msg, line) : isAsk ? await engine.ask(msg, progress) : await engine.docs(msg);
         reply = { type: 'result', reqId: msg.reqId, ok: true, data };
       } catch (err) {
         const code = err?.name === 'TimeoutError' ? 'timeout' : err instanceof TypeError ? 'network' : err?.code || 'failed';

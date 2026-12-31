@@ -532,6 +532,20 @@ Each entry gives what the feature does, where it lives, what must keep working, 
 
 ---
 
+### F40. The buttons' line appears sentence by sentence (2026-12-31)
+- Why: the four buttons showed nothing until the whole line was written (5 to 7 seconds). The first sentence is ready after about 3, and the user starts talking after about 4.
+- What: Q, A, Concerns and Close show each sentence as soon as Claude has finished it. The note, Copy and Regenerate come with the whole line. Same model, effort, prompt and cost.
+- Where: `backend/src/ai/lineSoFar.js` (`fieldsSoFar` reads the unfinished JSON reply, `wholeSentences`), `routes/aiAssistRouter.js` (`press`, `eventStream`), `sync/assist-worker.js` (`call` with `onLine`, `readEvents`), `sync/assist-dock.js` (`run`, `doReveal`).
+- How: a client that sends `Accept: text/event-stream` gets `line` { text so far, question? } after each finished sentence, then `done` with the whole reply, or `error` { code, message }. Every other client gets the JSON reply as before. An error before the first sentence keeps its HTTP status.
+- Must keep:
+  - Whole sentences only, never half a sentence: the user reads aloud as it appears.
+  - **A sentence on the screen is never taken back or swapped.** A Q that repeats an earlier question is held back and asked again (F9); once its first sentence was new and is showing, there is no second try. "No open question" (`found: false`) waits for the whole reply.
+  - **The words do not move while the rest is written**: under earlier answers the newest answer gets the height of the whole view (`minHeight` in `doReveal`), and the client's question (A) is above the line from the first sentence.
+  - `text` stays in front of the notes in `BUTTON_OUTPUT` (`ai/assist.js`): fields come in that order.
+  - An older extension with this server, and this extension with an older server, both work as before (JSON).
+- Known limits: if the answer breaks off after the first sentence, the error replaces it. That the words do not move has no automated test (manual check 30).
+- Tests: `LINE-01..04` (backend, through the real Anthropic client), `LINE-05`, `LINE-06`; manual check 30.
+
 ## 3. Invariants (do not break)
 
 1. **`content.js` is a minified bundle.** Change it only by replacing an exact anchor string that occurs **exactly once**; check this before and after the edit. Never reformat the file. `BUNDLE-01` checks that every component it renders is declared. New panel UI goes into a `data-meetmemo-*` placeholder that a `sync/*-dock.js` script fills in.
@@ -560,7 +574,7 @@ npm run test:backend   # backend    (cd backend && npm test; run `npm install` t
 npm run test:all       # both
 ```
 
-Baseline: **extension 240 pass, backend 145 pass, 0 fail** (2026-12-30, cost per meeting, F39). Run the extension suite one file at a time (`npm test -- --test-concurrency=1`, as CI does) when timing tests flake. `PLATFORM-04` and `SYNC-01` use real timers and can time out once under a heavily loaded machine (for example during `test:all`); they pass on re-run. A new feature adds tests with a new id prefix and updates the counts here.
+Baseline: **extension 242 pass, backend 149 pass, 0 fail** (2026-12-31, the line sentence by sentence, F40). Run the extension suite one file at a time (`npm test -- --test-concurrency=1`, as CI does) when timing tests flake. `PLATFORM-04` and `SYNC-01` use real timers and can time out once under a heavily loaded machine (for example during `test:all`); they pass on re-run. A new feature adds tests with a new id prefix and updates the counts here.
 
 Test id prefixes: `SPEND`, `BRIEF`, `CACHE`, `CUT`, `SYNC`, `PLATFORM`, `UPWORK`, `ROUTING`, `ROUTE`, `AUTH`, `GOOGLE`, `SHARE`, `VIEW`, `VIEW-LIVE`, `VIEW-AI`, `PAGES`, `PRIVACY`, `UI`, `PANEL-PAUSE`, `PANEL-FOLLOW`, `PANEL-PERF`, `SYNC-PERF`, `BUNDLE`, `EXPORT`, `FORMAT`, `BUGS`, `V2-ASK`, `V2-CALC`, `V2-PROMPT`, `V2-EXT`, `V2-RECAP`, `V2-MOD`, `MOD`, `AI-CLIENT`, `AI-ROUTE`, `ASSIST*`, `CTX`, `BEHAVIOUR*`, `LIVE*`, `CARDS*` (incl. `CARDS-INTERVAL`), `CONTEXT`, `DUAL`, `SCREEN`, `SCREEN-EXT`, `ASK-IMG`, `ASK-IMG-EXT`, `CACHE`, `SCREENSHOT`, `AI-LOG`, `AI-LOG-EXT`, `CARDS-PICK`, `CARDS-OFF`, `CARDS-USE`, `COST`, `COST-UI`, `START`, `DRIVE`, `MEET-CAPTURE`, `MEET-SYNC`, `CARDS-SORT-EXT`, `CARDS-READY-UI`, `LEARN`, `RESIZE`, `CARDS-CLOSE`, `REPORT`, `STRIP`, `CLOSE`, `CARDS-HIDE`, `CLOSE-EXT`, `HALT`, `SPACE`, `FOUR`.
 
@@ -622,6 +636,7 @@ The real panel in a live meeting, and replay runs against the real Claude API, c
 27. Lower cost (F37), in a practice meeting with the usual long documents on: the server log says `Documents brief written` with its size and time. After that press Q, A, Concerns and Close within a few minutes: in the Console logs only the first press writes the documents to the cache, the others read them (`cache_read`). Past 105 lines the cache read grows with the call. Ask for an exact price or date that is only in the full documents: the answer has it. Read the brief once against the documents (`aiBriefs` in Firestore): no wrong figure, and the prepared answers are still there.
 28. Cards off (F38), with nothing chosen in Settings: the panel shows only Transcript and Claude, and the server log has no Cards passes, only a closing check now and then. When the client asks about price, start or next steps the "!" shows on the Claude tab and on Close; press Close: both signs go. Collapse the panel during an alert: a click on the "!" opens the Claude tab. Settings → Cards on: the tab is back without a reload and Settings says how many cards you opened. Captions keep flowing the whole time.
 29. Cost per meeting (F39), with the new server deployed: hold a short call, press two buttons and ask one question. Within a minute the Meetings page shows the meeting's cost and tokens, within about 10% of the `Assist answered` log lines added up for those calls. The breakdown opens under the row. Download gives a ZIP with Transcript.txt and Claude.txt only. Captions keep flowing the whole time.
+30. First sentence right away (F40), with the new server deployed: in a call, press Q, A, Concerns and Close, one after the other. Each time the first sentence shows after about 3 seconds, the rest is added below it, and the first words stay where they are.
 
 ## 5. Change log
 - 2026-12-30: Each meeting shows its API cost and tokens (F39). Download is one ZIP with Transcript.txt and Claude.txt; the Cards and Learning log files and the file picker are gone (F4). Tests `COST-01`, `COST-UI-01`, manual check 29.

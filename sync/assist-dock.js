@@ -332,7 +332,7 @@
   let dead = false;
   let seq = 0;
   const waiting = new Map(); // reqId -> resolve
-  const progressFns = new Map(); // reqId -> streamed-text callback (ask only)
+  const progressFns = new Map(); // reqId -> streamed-text callback
   function connect() {
     if (port || dead) return port;
     try {
@@ -342,7 +342,7 @@
       return null;
     }
     port.onMessage.addListener((msg) => {
-      if (msg?.type === 'progress') { progressFns.get(msg.reqId)?.(msg.text); return; }
+      if (msg?.type === 'progress') { progressFns.get(msg.reqId)?.(msg.text, msg); return; }
       progressFns.delete(msg?.reqId);
       const done = waiting.get(msg?.reqId);
       if (!done) return;
@@ -401,6 +401,11 @@
       lines: self.MEETMEMO_SYNC?.recentLines?.(600) || [],
       userName: self.MEETMEMO_SYNC?.userName?.() || undefined,
       previous: ctx.st.previous,
+    }, (partial, { question }) => { // each finished sentence, so the user can start reading aloud (F40)
+      if (mine !== token || !current?.loading) return;
+      current.partial = partial;
+      current.heard = question;
+      render();
     });
     busy = null;
     if (mine !== token) { render(); return; } // closed while answering
@@ -684,6 +689,10 @@
     function doReveal() {
       requestAnimationFrame(() => {
         const at = current?.action === 'ask' ? thread.lastChild : response;
+        // Under earlier answers a button's answer gets the room of the whole view, so its first words
+        // stay in one place while the rest is written (F40): the user is reading them aloud.
+        const view = root.host.closest?.('.mm-claude-scroll');
+        response.style.minHeight = view && current && at === response && past.childNodes.length ? `${view.clientHeight - 8}px` : '';
         const box = scroller();
         if (!box || !current || !at?.isConnected) return;
         box.scrollTop += at.getBoundingClientRect().top - box.getBoundingClientRect().top - 8;
@@ -718,7 +727,7 @@
       const usedModel = current.data?.model || current.model;
       const usedEffort = current.data?.effort || current.effort;
       labelTime.textContent = [clock(current.at), usedModel && modelName(usedModel), usedEffort && effortName(usedEffort)].filter(Boolean).join(' · ');
-      const partial = loading && current.action === 'ask' && current.partial ? stripCites(current.partial) : '';
+      const partial = loading && current.partial ? (asking ? stripCites(current.partial) : current.partial) : '';
       if (asking) {
         drawThread();
         chatWith.textContent = labelTime.textContent;
@@ -728,8 +737,9 @@
 
       const noQuestion = d && current.action === 'answer' && d.found === false;
       const isAsk = current.action === 'ask';
-      q.hidden = isAsk || !(d && current.action === 'answer' && d.found !== false && d.question);
-      q.textContent = q.hidden ? '' : `“${d.question}”`;
+      const heard = current.action !== 'answer' ? '' : d ? d.found !== false && d.question : partial && current.heard;
+      q.hidden = !heard;
+      q.textContent = heard ? `“${heard}”` : '';
       const shown = d ? (isAsk ? stripCites(d.text) : d.text) : partial;
       text.hidden = !shown;
       shownText = shown || '';
