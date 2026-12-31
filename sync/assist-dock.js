@@ -427,7 +427,7 @@
         docsAt = Date.now();
       }
     } else {
-      current = { action, at: Date.now(), error: r.error || { code: 'failed' }, ...asked };
+      current = { action, at: Date.now(), error: r.error || { code: 'failed' }, partial: current.partial, heard: current.heard, ...asked };
     }
     ctx.st.last = current;
     render();
@@ -481,7 +481,7 @@
       current = { action: 'ask', question: text, at: Date.now(), data: r.data, ...asked };
       ctx.st.chat.push(current);
     } else {
-      current = { action: 'ask', question: text, at: Date.now(), error: r.error || { code: 'failed' }, ...asked };
+      current = { action: 'ask', question: text, at: Date.now(), error: r.error || { code: 'failed' }, partial: current.partial, ...asked };
     }
     ctx.st.last = current;
     render();
@@ -721,13 +721,13 @@
         response.dataset.action = current.action;
         labelIcon.replaceChildren(...(asking ? [] : [svg(byId[current.action].icon)]));
       }
-      labelText.textContent = err ? 'Claude couldn’t answer' : byId[current.action].result;
+      labelText.textContent = err && !current.partial ? 'Claude couldn’t answer' : byId[current.action].result;
       thinking.textContent = current.action === 'ask' ? 'Claude is reading the transcript…' : 'Claude is reading the conversation…';
       // Which model and effort produced this result, so answers can be compared.
       const usedModel = current.data?.model || current.model;
       const usedEffort = current.data?.effort || current.effort;
       labelTime.textContent = [clock(current.at), usedModel && modelName(usedModel), usedEffort && effortName(usedEffort)].filter(Boolean).join(' · ');
-      const partial = loading && current.partial ? (asking ? stripCites(current.partial) : current.partial) : '';
+      const partial = !d && current.partial ? (asking ? stripCites(current.partial) : current.partial) : '';
       if (asking) {
         drawThread();
         chatWith.textContent = labelTime.textContent;
@@ -743,7 +743,7 @@
       const shown = d ? (isAsk ? stripCites(d.text) : d.text) : partial;
       text.hidden = !shown;
       shownText = shown || '';
-      const streaming = !!partial;
+      const streaming = loading && !!partial;
       const key = `${streaming ? 1 : 0}\u0000${shownText}`;
       if (drawn !== key) {
         drawn = key;
@@ -772,7 +772,7 @@
       label.title = c ? `Based on ${c.lines} transcript line${c.lines === 1 ? '' : 's'} and ${c.documents} document${c.documents === 1 ? '' : 's'}${c.behaviour ? ' · following your AI behaviour instructions' : ''}${c.omitted?.length || c.cut?.length ? ' · some documents did not fit' : ''}` : '';
 
       error.hidden = !err;
-      errorText.textContent = err ? (err.code === 'reload' ? 'MeetMemo was updated. Refresh this page to use Claude.' : ERRORS[err.code] || err.message || 'Something went wrong. Try again.') : '';
+      errorText.textContent = err ? (err.code === 'reload' ? 'MeetMemo was updated. Refresh this page to use Claude.' : partial && err.code !== 'signed_out' ? 'The rest of this answer didn’t arrive.' : ERRORS[err.code] || err.message || 'Something went wrong. Try again.') : '';
 
       foot.hidden = loading;
       const canCopy = !!d && !noQuestion;

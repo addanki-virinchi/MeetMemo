@@ -296,13 +296,13 @@ test('SYNC-04: deleting one mapping while another is created keeps the other', a
   backend.st.holdCreate = deferred();
   const creating = engine.ensureMeeting('A', 'tab-2', { title: 't', platform: 'googlemeet' });
   await settle(10);
-  await engine.forgetMeeting('A', 'tab-1', m1.meetingId);
+  await engine.forgetMeeting('A', m1.meetingId);
   backend.st.holdCreate.resolve();
   const m2 = await creating;
   assert.equal(browser.local.data.has('meetmemo_map:A:tab-1'), false);
   assert.equal(browser.local.data.get('meetmemo_map:A:tab-2').meetingId, m2.meetingId);
-  // forgetMeeting only removes the mapping it was asked about.
-  await engine.forgetMeeting('A', 'tab-2', 'some-other-id');
+  // forgetMeeting only removes the mappings of the meeting it was asked about.
+  await engine.forgetMeeting('A', 'some-other-id');
   assert.ok(browser.local.data.has('meetmemo_map:A:tab-2'));
 });
 
@@ -405,6 +405,52 @@ test('SYNC-07: after a rejoin the lines the panel brought back are known to Clau
   blocks.push({ messageId: 'c/5', messageVersion: 1, speakerName: 'Dana', transcript: 'It worries me.', timestamp: Date.now() + 5 });
   tab.ctx.MEETMEMO_SYNC.catchUp();
   assert.equal(tab.ctx.MEETMEMO_SYNC.recentLines().at(-1).text, 'It worries me.', 'a button press looks again');
+});
+
+test('SYNC-08: the same call in a new tab goes on in the same saved meeting; after 10 minutes, or for another account, it is a new one', async () => {
+  const browser = createBrowser();
+  const backend = meetingsBackend();
+  const worker = startWorker(browser, backend);
+  await signIn(worker, 'A');
+  const lines = (id) => [...backend.meetings.get(id).segments.values()].map((s) => s.text).sort();
+  const say = async (sessionId, text, opts = {}) => {
+    const tab = meetTab(browser, { sessionId, ...opts });
+    tab.speak(`${sessionId}/@a`, text); tab.flush();
+    await waitFor(() => texts(backend).includes(text) && !queueKeys(browser).length, `"${text}" to be saved`);
+  };
+  const later = async (ms) => {
+    const st = structuredClone(status(browser));
+    for (const m of Object.values(st.meetings)) m.heardAt -= ms;
+    await browser.local.set({ meetmemo_sync_status: st });
+  };
+  await say('tab-1', 'before the crash');
+  await later(9 * 60_000);
+  await say('tab-2', 'after the crash');
+  assert.deepEqual([...backend.meetings.keys()], ['meeting-1']);
+  assert.deepEqual(lines('meeting-1'), ['after the crash', 'before the crash']);
+  await say('tab-3', 'another link', { code: 'xyz-abcd-efg' });
+  assert.deepEqual(lines('meeting-2'), ['another link']);
+  await later(11 * 60_000);
+  await say('tab-4', 'the next client on the same link');
+  assert.deepEqual(lines('meeting-3'), ['the next client on the same link']);
+  await signIn(worker, 'B');
+  await say('tab-5', 'another account');
+  assert.equal(backend.meetings.get('meeting-4').ownerId, 'B');
+});
+
+test('SYNC-09: a deleted meeting is not picked up again by a new tab', async () => {
+  const browser = createBrowser();
+  const backend = meetingsBackend();
+  const worker = startWorker(browser, backend);
+  await signIn(worker, 'A');
+  const one = meetTab(browser, { sessionId: 'tab-1' });
+  one.speak('1/@a', 'deleted later'); one.flush();
+  await waitFor(() => saved(browser, backend, ['deleted later']), 'the first line');
+  backend.meetings.delete('meeting-1');
+  const two = meetTab(browser, { sessionId: 'tab-2' });
+  two.speak('2/@a', 'kept'); two.flush();
+  await waitFor(() => saved(browser, backend, ['kept']), 'the line in a fresh meeting');
+  assert.deepEqual([...backend.meetings.keys()], ['meeting-2']);
 });
 
 test('SYNC-05: one line the backend permanently rejects is isolated and dropped; the rest still save', async () => {

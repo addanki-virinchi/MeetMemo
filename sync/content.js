@@ -139,7 +139,7 @@
       .slice(-max);
   }
 
-  // After a rejoin within a minute the panel shows the earlier lines of the call again, but this new tab
+  // After a rejoin within 10 minutes the panel shows the earlier lines of the call again, but this new tab
   // never heard them. They are taken over once per meeting (same caption ids, so nothing doubles) and
   // saved with this meeting: Claude knows what the Transcript tab shows. `all`: look again (a button press).
   let caughtUp = null;

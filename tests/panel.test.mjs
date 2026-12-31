@@ -139,3 +139,12 @@ test('PANEL-FOLLOW-03: an upward scroll the user did not make (no recent input) 
   assert.equal(content.split('className:"mm-jump-live","aria-label":"Jump to the newest captions",onClick:mmToLive}').length - 1, 1);
   assert.ok(read('ui/widget-theme.css').includes('.mm-jump-live {'));
 });
+
+test('PANEL-OPEN-01: the panel opens on Claude; a call joined again within 10 minutes gets its lines back', () => {
+  assert.equal(content.split('activeMainView:"AskMeetMemoAI",activeContentTab:"Transcript"').length - 1, 2);
+  assert.equal(content.split('p(zs("AskMeetMemoAI")),o()').length - 1, 3, 'also from the minimised bar');
+  assert.doesNotMatch(content, /activeMainView:"LiveTranscript"|zs\("LiveTranscript"\)/);
+  assert.equal(content.split('createElement(Zwt,null),ie.default.createElement(Jwt,null)),ie.default.createElement("div",{className:"mm-claude-scroll"}').length - 1, 1, 'captions that did not start are also reported on Claude');
+  assert.equal(content.split('r.transcript.id===e&&Date.now()-r.transcript.updatedAt<6e5)').length - 1, 1);
+  assert.match(read('sync/worker.js'), /const REJOIN_MS = 10 \* 60_000;/, 'the same 10 minutes');
+});

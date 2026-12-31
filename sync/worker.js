@@ -35,6 +35,7 @@
   const RETRY_MIN_MS = 2_000;
   const RETRY_MAX_MS = 60_000;
   const SWEEP_EVERY_MS = 60_000;
+  const REJOIN_MS = 10 * 60_000; // the panel brings its lines back for as long (content.js, SRt)
 
   const fail = (code, message, status) => Object.assign(new Error(message), { code, status });
   const qKey = (tab, owner) => `${Q_PREFIX}${tab}:${owner}`;
@@ -149,12 +150,32 @@
       await sessionStorage.remove(LEGACY_MAP_KEY);
     }
 
+    // The same call in a new tab, after a crash, a closed tab or a restart: this account heard it less
+    // than REJOIN_MS ago, so it goes on in the same saved meeting. Later the link may be another call.
+    async function earlierPart(uid, tab, { platform, meetingCode } = {}) {
+      const user = await authority.getUser();
+      if (!platform || !meetingCode || user?.uid !== uid) return null;
+      const heard = Object.entries(S.statusFor(await get(statusKey), user)?.meetings || {})
+        .filter(([t, m]) => t !== tab && m.platform === platform && m.meetingCode === meetingCode && now() - (m.heardAt || 0) < REJOIN_MS)
+        .sort((a, b) => b[1].heardAt - a[1].heardAt);
+      for (const [t] of heard) {
+        const mapping = await get(mapKey(uid, t));
+        if (mapping) return mapping;
+      }
+      return null;
+    }
+
     function ensureMeeting(uid, tab, meeting) {
       const ck = `${uid}:${tab}`;
       if (creating.has(ck)) return creating.get(ck);
       const p = (async () => {
         const existing = await get(mapKey(uid, tab));
         if (existing) return existing;
+        const earlier = await earlierPart(uid, tab, meeting);
+        if (earlier) {
+          await storage.set({ [mapKey(uid, tab)]: { ...earlier, at: now() } });
+          return earlier;
+        }
         const { idToken } = await authFor(uid);
         const { id } = await api(idToken, '/v1/meetings', {
           method: 'POST',
@@ -170,10 +191,12 @@
       return p;
     }
 
-    function forgetMeeting(uid, tab, meetingId) {
+    // Every tab of this account that saved to it, or a new tab would pick up the deleted meeting again.
+    function forgetMeeting(uid, meetingId) {
       return mutate(async () => {
-        const k = mapKey(uid, tab);
-        if ((await get(k))?.meetingId === meetingId) await storage.remove(k);
+        const mine = (await ownKeys()).filter((k) => k.startsWith(mapKey(uid, '')));
+        const gone = Object.entries(mine.length ? await storage.get(mine) : {}).filter(([, m]) => m?.meetingId === meetingId);
+        if (gone.length) await storage.remove(gone.map(([k]) => k));
       });
     }
 
@@ -254,7 +277,7 @@
           }
           if (err.status === 404 && !recreated) { // meeting deleted: start a fresh one for this tab session
             recreated = true;
-            await forgetMeeting(user.uid, tab, mapping.meetingId);
+            await forgetMeeting(user.uid, mapping.meetingId);
             continue;
           }
           throw err;
@@ -367,7 +390,7 @@
       try {
         const r = await engine.receive(msg);
         reply = { ok: true, queued: r.queued, signedIn: r.owner !== ANON };
-        if (r.user) await engine.setStatus(r.user, msg.meeting.sessionId, { meetingCode: msg.meeting.meetingCode, state: 'saving', queued: r.queued, dropped: r.dropped });
+        if (r.user) await engine.setStatus(r.user, msg.meeting.sessionId, { platform: msg.meeting.platform, meetingCode: msg.meeting.meetingCode, heardAt: Date.now(), state: 'saving', queued: r.queued, dropped: r.dropped });
       } catch (err) {
         reply = { ok: false, error: err.code || 'error', message: err.message };
       }

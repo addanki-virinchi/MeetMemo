@@ -355,7 +355,7 @@
       cancelMeeting(key, 'deleted');
       await dropState(job.uid, job.meetingId);
       await storage.remove(aaKey(job.uid, job.meetingId));
-      if (job.tab) await sync.forgetMeeting(job.uid, job.tab, job.meetingId);
+      await sync.forgetMeeting(job.uid, job.meetingId);
     }
 
     function refreshLater(uid, meetingId) {

@@ -1,0 +1,32 @@
+# Warns when the live server on Render stays behind the code (.github/scripts/live-server.mjs, F42).
+# Render deploys a commit only when every check on it has passed. So this must never wait for a deploy and
+# never fail: it looks once an hour, always ends green and warns with an issue. Do not run it on push.
+name: Live server check
+
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+  issues: write
+
+concurrency:
+  group: live-server-check
+
+jobs:
+  check:
+    name: Compare the live server with main
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        continue-on-error: true
+        with:
+          fetch-depth: 0
+      - run: node .github/scripts/live-server.mjs
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -243,6 +243,29 @@ test('FOUR-04: the Close button shows the "!" the Cards model raises; one press 
   assert.doesNotMatch(close.attrs['aria-label'], /Time to close/);
 });
 
+test('LINE-07: when an answer breaks off, what was on the screen stays, with one line under it', async () => {
+  let post;
+  const p = await open((m, send) => { post = send; });
+  const show = async (x) => { post(x); await settle(); };
+  const shown = () => p.ui.find('foot').childNodes.filter((b) => !b.hidden).map((b) => b.textContent);
+  await p.tap(p.buttons[1]);
+  await show({ type: 'progress', text: 'The audit is 400 dollars.', question: 'What would it cost?' });
+  await show({ ok: false, error: { code: 'network' } });
+  assert.equal(p.text(), 'The audit is 400 dollars.');
+  assert.equal(p.ui.find('q').textContent, '“What would it cost?”');
+  assert.equal(p.ui.find('error').textContent, 'The rest of this answer didn’t arrive.');
+  assert.doesNotMatch(p.ui.find('label').textContent, /couldn’t answer/);
+  assert.equal(p.ui.find('foot').hidden, false);
+  assert.deepEqual(shown(), ['Try again']);
+  await p.tap(p.named('Try again'));
+  assert.equal(p.sent[1].action, 'answer');
+  assert.deepEqual(p.sent[1].previous, [], 'half a line is not an earlier answer');
+  assert.equal(p.ui.find('skeleton').hidden, false);
+  await show({ ok: false, error: { code: 'network' } });
+  assert.match(p.ui.find('error').textContent, /Can't reach the MeetMemo server/, 'nothing on the screen yet: the reason');
+  assert.match(p.ui.find('label').textContent, /couldn’t answer/);
+});
+
 test('LINE-05: each finished sentence is on the screen while Claude still writes; the client\'s question stands above it from the start', async () => {
   let post;
   const p = await open((m, send) => { post = send; });
