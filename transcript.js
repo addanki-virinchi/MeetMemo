@@ -256,8 +256,8 @@ $('download')?.addEventListener('click', async () => {
   const note = viewLang ? 'Translated to ' + F.languageName(viewLang) + ' on this device from the saved transcript.' : '';
   $('download').disabled = true;
   try {
-    const part = await F.exportParts(api, { ...meeting, id: meetingId }, items, user.uid, { texts: currentTexts(), note });
-    if (currentUser === user && shown) F.downloadParts(F.meetingHeading(meeting).title, F.toDate(meeting.createdAt), [part]);
+    const part = await F.exportParts(api, { ...meeting, id: meetingId }, items, user, { texts: currentTexts(), note });
+    if (currentUser === user && shown) F.downloadParts(F.downloadLabel(meeting, items, user), F.toDate(meeting.createdAt), [part]);
   } catch (e) {
     if (currentUser === user && e.code !== 'account_changed') setError(explain(e));
   } finally { $('download').disabled = false; }

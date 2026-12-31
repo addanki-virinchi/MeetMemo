@@ -62,25 +62,6 @@ const el = (tag, cls, text) => {
 };
 const transcriptUrl = (id) => `transcript.html?id=${encodeURIComponent(id)}`;
 
-// Who spoke, without the user: the title of a meeting that has no title of its own. "Only you" is
-// said only when every line of the meeting was looked at.
-const words = (s) => String(s || '').replace(/\s*[([][^)\]]*[)\]]/g, '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-function isUser(speaker) {
-  const a = words(speaker);
-  if (a.length === 1 && ['you', 'me'].includes(a[0])) return true;
-  const b = words(currentUser?.displayName);
-  if (!a.length || !b.length || a[0] !== b[0]) return false;
-  const [short, long] = a.length < b.length ? [a, b] : [b, a];
-  return short.every((w) => long.includes(w));
-}
-const isNobody = (speaker) => /^(unknown( speaker)?|speaker( \d+)?|participant|guest)?$/i.test(String(speaker || '').trim());
-function peopleTitle(segments, complete) {
-  const names = [...new Set(segments.map((s) => String(s.speaker || '').trim()).filter((n) => !isNobody(n)))];
-  const others = names.filter((n) => !isUser(n));
-  if (others.length) return others.slice(0, 3).join(', ') + (others.length > 3 ? ` +${others.length - 3}` : '');
-  return names.length && complete ? 'Only you' : '';
-}
-
 // "1:01 – 1:54 PM": the half of the day is said once when both ends share it.
 function timeRange(from, to) {
   const a = F.time(from);
@@ -266,7 +247,7 @@ const spoken = (segments) => segments.filter((s) => String(s.text || '').trim())
 function gotLines(item, segments, complete) {
   item.lines = spoken(segments);
   if (complete) item.count = item.lines.length;
-  item.people = peopleTitle(item.lines, complete);
+  item.people = F.peopleTitle(item.lines, currentUser?.displayName, complete);
   item.previewText = item.lines.map((s) => `${s.speaker || ''} ${s.text}`).join(' ').toLowerCase();
   nameCard(item);
   if (!item.preview.hidden) renderPreview(item);
@@ -400,10 +381,10 @@ function exportStatus(msg, kind = '') {
 
 // The whole saved transcript of one meeting as text. A transcript too long to load completely
 // is exported with what loaded and says so in its header, never passed off as complete.
-async function meetingFiles(m, uid) {
-  const { items, complete } = await api.listAllSegments(m.id, { expectUid: uid });
+async function meetingFiles(m, user) {
+  const { items, complete } = await api.listAllSegments(m.id, { expectUid: user.uid });
   const note = complete ? '' : 'Incomplete: this transcript is too long to export completely; only the first part is included.';
-  return { parts: await F.exportParts(api, m, items, uid, { note }), complete };
+  return { parts: await F.exportParts(api, m, items, user, { note }), label: F.downloadLabel(m, items, user), complete };
 }
 
 async function downloadMeeting(item, button) {
@@ -412,9 +393,9 @@ async function downloadMeeting(item, button) {
   if (!user) return;
   button.disabled = true;
   try {
-    const { parts, complete } = await meetingFiles(item.m, user.uid);
+    const { parts, label, complete } = await meetingFiles(item.m, user);
     if (myGen !== gen) return;
-    F.downloadParts(item.heading.title, item.created, [parts]);
+    F.downloadParts(label, item.created, [parts]);
     exportStatus(complete ? '' : `${item.heading.title}: only the first part of this long transcript was exported.`, complete ? '' : 'warn');
   } catch (e) {
     if (myGen !== gen || e.code === 'account_changed') return;
@@ -454,7 +435,7 @@ async function exportAll() {
       while (at < all.length) {
         const i = at++;
         try {
-          const r = await meetingFiles(all[i], user.uid);
+          const r = await meetingFiles(all[i], user);
           texts[i] = r.parts;
           if (!r.complete) partial += 1;
         } catch (e) {

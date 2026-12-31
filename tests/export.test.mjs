@@ -131,7 +131,7 @@ test('EXPORT-01: a transcript exports as readable plain text with a header and o
   assert.match(F.transcriptText(m, [seg(1)], { texts: ['hola'], note: 'Translated' }), /Translated\n\n\[.+\] Ada: hola\n$/);
   const file = F.exportFile(['a\n', 'b\n']);
   assert.match(file, /^a\n\n={60}\n\nb\n\nExported from MeetMemo\n$/);
-  assert.equal(F.exportFileName('a/b:c?', new Date('2027-01-02T00:00:00Z')), 'MeetMemo a-b-c- 2027-01-02.txt');
+  assert.equal(F.exportFileName('a/b:c?', new Date(2027, 0, 2, 23, 30)), 'MeetMemo a-b-c- 2027-01-02.txt', 'the day on the user\'s own clock, also late in the evening');
   assert.equal(F.exportFileName('Standup', null, '(hi)'), 'MeetMemo Standup transcript (hi).txt');
 });
 
@@ -145,8 +145,9 @@ test('EXPORT-01: each meeting downloads one ZIP with its whole transcript and it
   await btn.listeners.click();
   await settle(40);
   assert.equal(h.downloads.length, 1);
-  assert.equal(h.downloads[0].name, `MeetMemo Standup ${new Date(1_790_000_000_000).toISOString().slice(0, 10)}.zip`);
+  assert.equal(h.downloads[0].name, loadFormat().exportFileName('Ada', new Date(1_790_000_000_000)).replace('.txt', '.zip'), 'named after who the call was with');
   const files = await unzip(h.downloads[0].blob);
+  for (const f of Object.values(files)) assert.equal(f.split('\n')[2], 'With: Ada', 'after the title and the date');
   assert.deepEqual(Object.keys(files), ['Transcript.txt', 'Claude.txt'], 'no Cards or Learning log');
   const transcript = files['Transcript.txt'];
   assert.equal(transcript.split('\n').filter((l) => /^\[/.test(l)).length, 1201, 'every page of segments is included');
@@ -156,6 +157,19 @@ test('EXPORT-01: each meeting downloads one ZIP with its whole transcript and it
   assert.match(files['Claude.txt'], /How\?[\s\S]*Claude reply m1/);
   assert.doesNotMatch(files['Claude.txt'], /line 1\b/);
   assert.equal(btn.disabled, false);
+});
+
+test('EXPORT-NAME-01: a download is named after the client: everybody who spoke but the user', () => {
+  const F = loadFormat();
+  const user = { uid: 'A', displayName: 'Sam Lee' };
+  const m = meeting('m1', 'Google Meet abc-defg-hij — 1/1/2027', 'googlemeet');
+  const label = (...names) => F.downloadLabel(m, names.map((n, i) => seg(i, n)), user);
+  assert.equal(label('Sam Lee', 'Dana Reed', 'Sam', 'Dana Reed'), 'Dana Reed');
+  assert.equal(label('You', 'Dana Reed', 'Omar Vale'), 'Dana Reed, Omar Vale');
+  assert.equal(label('Ann', 'Ben', 'Cy', 'Di', 'Ed'), 'Ann, Ben, Cy +2');
+  for (const nobody of [['Sam Lee'], ['Speaker 1', 'You'], []]) assert.equal(label(...nobody), m.meetingCode || 'Untitled meeting', 'no name on the lines: the meeting code');
+  assert.equal(F.downloadLabel(meeting('m2', 'Weekly review'), [seg(1, 'Sam Lee'), seg(2, 'Dana Reed')], user), 'Dana Reed', 'the client, also when the meeting has a title');
+  assert.equal(F.downloadLabel(meeting('m2', 'Weekly review'), [seg(1, 'Sam Lee')], user), 'Weekly review');
 });
 
 test('MEETINGS-01: a row is named after the people in it, searchable by their words, and opens its first lines with the total', async () => {
@@ -245,10 +259,10 @@ test('PANEL-PAUSE-01: paused shows a resume (play) icon; transcribing shows the 
 test('EXPORT-01: a server without a Claude history still gives the transcript; other failures fail the download', async () => {
   const F = loadFormat();
   const fails = (code) => ({ getClaudeLog: async () => { throw Object.assign(Error(code), { code }); } });
-  const older = await F.exportParts(fails('route_not_found'), meeting('m1', 'Café'), [seg(1)], 'A', { texts: ['Translated line'] });
+  const older = await F.exportParts(fails('route_not_found'), meeting('m1', 'Café'), [seg(1)], { uid: 'A' }, { texts: ['Translated line'] });
   assert.match(older.Transcript, /Translated line/);
   assert.match(older.Claude, /No Claude interactions were saved/);
-  await assert.rejects(F.exportParts(fails('internal_error'), meeting('m1', 'Café'), [], 'A'), /internal_error/);
+  await assert.rejects(F.exportParts(fails('internal_error'), meeting('m1', 'Café'), [], { uid: 'A' }), /internal_error/);
 });
 
 test('COST-UI-01: a meeting with a count shows its cost and tokens, with the breakdown under the row', async () => {

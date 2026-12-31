@@ -118,6 +118,7 @@ Each entry gives what the feature does, where it lives, what must keep working, 
 
 ### F4. Export (transcript and history download)
 - What: **Download** (transcript page, Meetings ⋯ menu) and **Export all** give one ZIP with two files, straight away with no picker: **Transcript.txt** and **Claude.txt** (`claudeText`, F22). No Cards or Learning log file (removed 2026-12-30); card data and the log stay on the server.
+- **Named after the client** (2026-12-31): `MeetMemo <who spoke> <day>.zip` (`downloadLabel`: everybody but the user, at most three, else the meeting's title, else its code). Under the title and date both files say `With: <names>`, for every meeting, so Export all also shows who each call was with. The day is the user's own, not UTC. Must keep: the title is line 1 and the date line 2 of each meeting (the replay tools outside this repo read them there).
 - Where: `ui/format.js` (`exportParts`, `downloadParts`, `zipSections`), `transcript.js`, `history.js` (`meetingFiles`).
 - Must keep: the transcript still downloads when the backend has no Claude history (`route_not_found` → empty Claude file); any other failure is shown, never a file with a silent gap. The transcript is never mixed into the Claude file.
 - Tests: `EXPORT-*`, `FORMAT-*`.
@@ -602,7 +603,7 @@ npm run test:backend   # backend    (cd backend && npm test; run `npm install` t
 npm run test:all       # both
 ```
 
-Baseline: **extension 256 pass, backend 149 pass, 0 fail** (2026-12-31, F41 to F43). Run the extension suite one file at a time (`npm test -- --test-concurrency=1`, as CI does) when timing tests flake. `PLATFORM-04` and `SYNC-01` use real timers and can time out once under a heavily loaded machine (for example during `test:all`); they pass on re-run. A new feature adds tests with a new id prefix and updates the counts here.
+Baseline: **extension 257 pass, backend 149 pass, 0 fail** (2026-12-31, downloads named after the client, F4). Run the extension suite one file at a time (`npm test -- --test-concurrency=1`, as CI does) when timing tests flake. `PLATFORM-04` and `SYNC-01` use real timers and can time out once under a heavily loaded machine (for example during `test:all`); they pass on re-run. A new feature adds tests with a new id prefix and updates the counts here.
 
 Test id prefixes: `SPEND`, `BRIEF`, `CACHE`, `CUT`, `SYNC`, `PLATFORM`, `UPWORK`, `ROUTING`, `ROUTE`, `AUTH`, `GOOGLE`, `SHARE`, `VIEW`, `VIEW-LIVE`, `VIEW-AI`, `PAGES`, `PRIVACY`, `UI`, `PANEL-PAUSE`, `PANEL-FOLLOW`, `PANEL-PERF`, `SYNC-PERF`, `BUNDLE`, `EXPORT`, `FORMAT`, `BUGS`, `V2-ASK`, `V2-CALC`, `V2-PROMPT`, `V2-EXT`, `V2-RECAP`, `V2-MOD`, `MOD`, `AI-CLIENT`, `AI-ROUTE`, `ASSIST*`, `CTX`, `BEHAVIOUR*`, `LIVE*`, `CARDS*` (incl. `CARDS-INTERVAL`), `CONTEXT`, `DUAL`, `SCREEN`, `SCREEN-EXT`, `ASK-IMG`, `ASK-IMG-EXT`, `CACHE`, `SCREENSHOT`, `AI-LOG`, `AI-LOG-EXT`, `CARDS-PICK`, `CARDS-OFF`, `CARDS-USE`, `COST`, `COST-UI`, `START`, `UPDATE`, `PANEL-OPEN`, `DRIVE`, `MEET-CAPTURE`, `MEET-SYNC`, `CARDS-SORT-EXT`, `CARDS-READY-UI`, `LEARN`, `RESIZE`, `CARDS-CLOSE`, `REPORT`, `STRIP`, `CLOSE`, `CARDS-HIDE`, `CLOSE-EXT`, `HALT`, `SPACE`, `FOUR`.
 
@@ -668,6 +669,7 @@ The real panel in a live meeting, and replay runs against the real Claude API, c
 31. Update between calls (F41), with the first store version after 3.1.7391: do not press Update. After Chrome has fetched it (a few hours, or a Chrome restart), it is installed by itself about 10 minutes after the last call; during a call the panel keeps working. Close a call's tab and join again within 10 minutes: Transcript shows the earlier lines, and A knows what was said before.
 
 ## 5. Change log
+- 2026-12-31: Downloads are named after the client, both files say who each call was with, and the day in the name is the user's own (F4). `peopleTitle` moved from `history.js` to `ui/format.js`. Test `EXPORT-NAME-01`.
 - 2026-12-31: A call joined again within 10 minutes goes on as the same call, also in a new tab (F1). An answer that breaks off keeps the sentences already shown (F40). Approved updates install themselves between calls (F41). GitHub warns when the live server is behind; `/healthz` says which commit it runs (F42). The panel opens on Claude, and failed captions are reported there too (F43). Tests `SYNC-08..09`, `LINE-07`, `UPDATE-01..03`, `LIVE-01..03`, `PANEL-OPEN-01`, manual check 31.
 - 2026-12-30: Each meeting shows its API cost and tokens (F39). Download is one ZIP with Transcript.txt and Claude.txt; the Cards and Learning log files and the file picker are gone (F4). Tests `COST-01`, `COST-UI-01`, manual check 29.
 - 2026-12-29: The server starts again. `app.js` used `db` without importing it, so every Render deploy from 3.1.7384 crashed on startup and the last version before it stayed live. Test `START-01`.

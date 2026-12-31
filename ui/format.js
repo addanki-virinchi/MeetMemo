@@ -21,6 +21,28 @@
     return { platform, code, title: generated ? (code || 'Untitled meeting') : raw, isCustom: !generated };
   }
 
+  // Who spoke, without the user (`userName`, the account's name): the title of a meeting that has no title
+  // of its own, and the name of its download. "Only you" is said only when every line was looked at.
+  const words = (s) => String(s || '').replace(/\s*[([][^)\]]*[)\]]/g, '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  function isUser(speaker, userName) {
+    const a = words(speaker);
+    if (a.length === 1 && ['you', 'me'].includes(a[0])) return true;
+    const b = words(userName);
+    if (!a.length || !b.length || a[0] !== b[0]) return false;
+    const [short, long] = a.length < b.length ? [a, b] : [b, a];
+    return short.every((w) => long.includes(w));
+  }
+  const isNobody = (speaker) => /^(unknown( speaker)?|speaker( \d+)?|participant|guest)?$/i.test(String(speaker || '').trim());
+  function peopleTitle(segments, userName, complete) {
+    const names = [...new Set(segments.map((s) => String(s.speaker || '').trim()).filter((n) => !isNobody(n)))];
+    const others = names.filter((n) => !isUser(n, userName));
+    if (others.length) return others.slice(0, 3).join(', ') + (others.length > 3 ? ` +${others.length - 3}` : '');
+    return names.length && complete ? 'Only you' : '';
+  }
+
+  // The client's name if anybody else spoke, else the meeting's title or code.
+  const downloadLabel = (meeting, items, user) => peopleTitle(items, user?.displayName) || meetingHeading(meeting).title;
+
   function sameDay(a, b) {
     return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
   }
@@ -93,14 +115,15 @@
   const transcriptLine = (s, text = s.text) => `[${new Date(s.ts).toLocaleTimeString()}] ${s.speaker || 'Unknown speaker'}: ${text}`;
 
   // One meeting as .txt: a short header, a blank line, then one line per saved segment.
-  // `texts` (same order as `items`) replaces the saved text, e.g. a translation; `note` is an
-  // extra header line. No "Exported from" footer here: exportFile() adds it once per file.
-  function transcriptText(meeting, items, { texts = null, note = '' } = {}) {
+  // `texts` (same order as `items`) replaces the saved text, e.g. a translation; `people` and `note`
+  // are extra header lines (the date stays the second line: the replay tools read it there). No "Exported from" footer here: exportFile() adds it once per file.
+  function transcriptText(meeting, items, { texts = null, people = '', note = '' } = {}) {
     const heading = meetingHeading(meeting);
     const created = toDate(meeting?.createdAt);
     const head = [
       heading.isCustom ? heading.title : `${heading.platform} meeting ${heading.title}`,
       created ? created.toLocaleString() : '',
+      people ? `With: ${people}` : '',
       note,
     ].filter(Boolean);
     const body = items.length ? items.map((s, i) => transcriptLine(s, texts?.[i] ?? s.text)).join('\n') : '(No transcript lines were saved for this meeting.)';
@@ -155,22 +178,25 @@
   // Several meetings' texts in one file, separated by a rule; footer once at the end.
   const exportFile = (parts) => `${parts.join(`\n${'='.repeat(60)}\n\n`)}\nExported from MeetMemo\n`;
 
-  // Safe file name: "MeetMemo <title> <yyyy-mm-dd>[ suffix].txt".
+  // Safe file name: "MeetMemo <title> <yyyy-mm-dd>[ suffix].txt". The day is the user's own: in UTC an
+  // evening call in America would be dated tomorrow.
   function exportFileName(label, date, suffix = '') {
-    const stamp = date ? date.toISOString().slice(0, 10) : 'transcript';
+    const two = (n) => String(n).padStart(2, '0');
+    const stamp = date ? `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}` : 'transcript';
     return `MeetMemo ${label} ${stamp}${suffix ? ` ${suffix}` : ''}.txt`.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '-').slice(0, 180);
   }
 
   // A download is one ZIP with these two files. The transcript is never mixed into the Claude file.
   const sections = ['Transcript', 'Claude'];
 
-  async function exportParts(api, meeting, items, uid, options = {}) {
-    const header = [meetingHeading(meeting).title, toDate(meeting.createdAt)?.toLocaleString()].filter(Boolean).join('\n');
+  async function exportParts(api, meeting, items, user, options = {}) {
+    const people = peopleTitle(items, user?.displayName);
+    const header = [meetingHeading(meeting).title, toDate(meeting.createdAt)?.toLocaleString(), people && `With: ${people}`].filter(Boolean).join('\n');
     // An older server has no Claude history: the transcript still downloads.
-    const { entries } = await api.getClaudeLog(meeting.id, { expectUid: uid })
+    const { entries } = await api.getClaudeLog(meeting.id, { expectUid: user.uid })
       .catch((err) => { if (err?.code === 'route_not_found') return { entries: [] }; throw err; });
     return {
-      Transcript: transcriptText(meeting, items, options),
+      Transcript: transcriptText(meeting, items, { people, ...options }),
       Claude: header + '\n' + (claudeText(entries, items) || '\nNo Claude interactions were saved.\n'),
     };
   }
@@ -259,7 +285,7 @@
   }
 
   self.MeetMemoFormat = {
-    PLATFORMS, LANGUAGES, languageName, PREFS_KEY, getPrefs, setPrefs, toDate, meetingHeading, dayLabel, longDate, time, clock, duration, initials, speakerSlot,
+    PLATFORMS, LANGUAGES, languageName, PREFS_KEY, getPrefs, setPrefs, toDate, meetingHeading, peopleTitle, downloadLabel, dayLabel, longDate, time, clock, duration, initials, speakerSlot,
     transcriptLine, transcriptText, claudeText, exportFile, exportFileName, downloadText, downloadBlob, exportParts, downloadParts, zipSections, usageLabel, usageDetail,
   };
 })();
